@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useLabStore } from "@/lib/store/lab-store";
 import { DeviceToolbox } from "@/components/toolbox/DeviceToolbox";
 import { TopologyCanvas } from "@/components/topology/TopologyCanvas";
@@ -214,6 +215,13 @@ export default function LabPage() {
           <PanelToggle on={panels.open.devices} onClick={() => panels.toggle("devices")} label="＋ Devices" title="Show / hide the device palette (drag a device onto the canvas)" />
           <PanelToggle on={panels.open.inspector} onClick={() => panels.toggle("inspector")} label="Inspector" title="Show / hide the device editing panel" />
           <PanelToggle on={panels.open.packets} onClick={() => panels.toggle("packets")} label="Packets" title="Show / hide the packet timeline" />
+          <Link
+            href="/architecture"
+            title="Inside a SONiC switch: hardware, software stack, ASIC pipeline, CLI → DB → ASIC flows"
+            className="rounded border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20"
+          >
+            SONiC switch architecture
+          </Link>
         </div>
         <span className="text-[11px] text-[#5f6b7a]">
           build · configure · generate traffic · watch packets · inspect · troubleshoot
