@@ -1,0 +1,7 @@
+node_modules
+.next
+.data
+public/packet-engine
+.git
+*.log
+.env*.local

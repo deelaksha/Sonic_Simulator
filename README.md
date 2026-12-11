@@ -55,6 +55,23 @@ simulated switch over a WebSocket; different IDs are fully isolated.
 | `SESSION_IDLE_MINUTES` | 15 | idle sessions (no tabs, no running traffic) are unloaded from memory |
 | `MAX_SESSIONS` / `MAX_LOADED_SESSIONS` | 200 / 30 | resource limits |
 
+### Deploying
+
+The session backend is a long-running Node process holding WebSockets and
+writing sessions to disk, so it needs a host that runs `npm start` (or the
+`Dockerfile`) as an always-on server. **Vercel / Netlify / other serverless
+hosts cannot run it** — they only build the Next.js pages, so `/api/sessions`
+returns 404 and the lab shows "No session server behind this site".
+
+- **Render** — Dashboard → New → *Blueprint* → this repo (uses `render.yaml`:
+  Docker, health check, 1 GB disk at `/data`). The disk needs a paid instance;
+  on the free plan delete the `disk:` block (sessions are then lost on restart).
+- **Railway** — New project → *Deploy from GitHub repo* (detects the
+  `Dockerfile`); add a volume mounted at `/data`.
+- **Fly.io** — `fly launch` (detects the `Dockerfile`), then
+  `fly volumes create data --size 1` and mount it at `/data`.
+- **Any Docker host** — `docker build -t sonic-lab . && docker run -p 3000:3000 -v sonic-data:/data sonic-lab`.
+
 Code: `lib/archsim/` (engine, protocol, client store), `lib/server/` (session
 manager, REST API), `components/lab/` (application shell and pages). The older
 multi-device topology lab is still available at `/topology-lab`.

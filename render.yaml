@@ -1,0 +1,21 @@
+# Render Blueprint: Dashboard → New → Blueprint → pick this repository.
+# Runs the Dockerfile as one always-on web service with WebSockets and a
+# persistent disk for sessions.
+services:
+  - type: web
+    name: sonic-virtual-hardware-lab
+    runtime: docker
+    # A persistent disk needs a paid instance ("starter" or above). On the free
+    # plan remove the `disk:` block: everything works, but sessions are lost
+    # whenever the instance restarts or sleeps.
+    plan: starter
+    healthCheckPath: /api/sessions
+    envVars:
+      - key: SESSION_DIR
+        value: /data/sessions
+      - key: SESSION_TTL_HOURS
+        value: "24"
+    disk:
+      name: sessions
+      mountPath: /data
+      sizeGB: 1
