@@ -4,6 +4,9 @@ import type { SessionMeta } from "./protocol";
 
 async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
   const r = await fetch(`/api/sessions${path}`, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
+  const isJson = r.headers.get("content-type")?.includes("application/json");
+  // Next.js alone (next dev / next start) has no session backend and answers 404 with an HTML page
+  if (!isJson && r.status === 404) throw new Error("The session server is not running. Start the app with `npm run dev` (or `npm start` after `npm run build`), not `next dev` / `next start`.");
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${r.status}`);
   return data as T;
