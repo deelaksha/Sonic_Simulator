@@ -11,7 +11,7 @@ import { FAULT_BY_ID } from "./faults";
 import { Change, Ctx, HANDLERS, pollCounters } from "./pipeline";
 import { Op, SCENARIOS, Scenario, defaultPacket } from "./scenarios";
 import { Journal, Recorder, SimState, delRow, emptyCounters, newState, setRow } from "./state";
-import { FaultId, PacketSpec, Step } from "./types";
+import { Counters, DB_NAMES, Dbs, FaultId, PacketSpec, Step } from "./types";
 import { VENDORS, VendorProfile } from "./vendors";
 
 const MAX_LOG = 4000;
@@ -115,6 +115,21 @@ export interface TranscriptEntry {
   error: boolean;
 }
 
+/** Everything needed to rebuild a switch exactly (server persistence / export / snapshots). */
+export interface SavedSim {
+  v: 1;
+  vendor: VendorProfile["id"];
+  faults: FaultId[];
+  mode: Mode;
+  idSeq: number;
+  st: Pick<SimState, "dbs" | "counters" | "routerMac" | "powered" | "observations" | "obsSeq" | "pendingRoutes" | "qosWindow" | "packetSeq">;
+}
+
+export interface SimOptions {
+  /** keep full per-step snapshots (default true; the server turns them off and ships diffs) */
+  snapshots?: boolean;
+}
+
 export class ArchSim {
   st!: SimState;
   /** Non-silent commands / packets of the last scenario or reproduction, for the terminal. */
@@ -125,10 +140,41 @@ export class ArchSim {
   mode: Mode = EXEC;
   private journal!: Journal;
   private pktSeq = 0;
+  /** never reset: makes packet / trace IDs unique for the lifetime of a session */
+  private idSeq = 0;
+  private snapshots: boolean;
+  /** One-shot hook run just before the next recorded step mutates state (server: capture the base state). */
+  baseHook?: () => void;
 
-  constructor(vendor: VendorProfile["id"] = "broadcom") {
+  constructor(vendor: VendorProfile["id"] = "broadcom", opts: SimOptions = {}) {
     this.vendor = VENDORS[vendor];
+    this.snapshots = opts.snapshots !== false;
     this.reset();
+  }
+
+  toJSON(): SavedSim {
+    const { dbs, counters, routerMac, powered, observations, obsSeq, pendingRoutes, qosWindow, packetSeq } = this.st;
+    return { v: 1, vendor: this.vendor.id, faults: [...this.faults], mode: this.mode, idSeq: this.idSeq, st: structuredClone({ dbs, counters, routerMac, powered, observations, obsSeq, pendingRoutes, qosWindow, packetSeq }) };
+  }
+
+  static fromJSON(j: SavedSim, opts: SimOptions = {}): ArchSim {
+    const sim = new ArchSim(j.vendor, opts);
+    sim.st = { ...newState(), ...structuredClone(j.st), touched: [], dirty: new Set(DB_NAMES) };
+    sim.journal = { st: sim.st, last: null, nextId: 1, snapshots: sim.snapshots };
+    sim.faults = new Set(j.faults);
+    sim.mode = j.mode;
+    sim.idSeq = j.idSeq;
+    sim.log = [];
+    return sim;
+  }
+
+  /** Live tables + counters (what a freshly connected client starts from). */
+  liveState(): { dbs: Dbs; counters: Counters } {
+    return { dbs: this.st.dbs, counters: this.st.counters };
+  }
+
+  nextId(prefix: string): string {
+    return `${prefix}-${++this.idSeq}`;
   }
 
   private ctx(rec: Recorder, faults = this.faults): Ctx {
@@ -138,7 +184,7 @@ export class ArchSim {
   /** Fresh switch. `powered` runs the boot silently so the switch starts ready. */
   reset(powered = true): void {
     this.st = newState();
-    this.journal = { st: this.st, last: null, nextId: this.journal?.nextId ?? 1 };
+    this.journal = { st: this.st, last: null, nextId: this.journal?.nextId ?? 1, snapshots: this.snapshots };
     this.log = [];
     this.mode = EXEC;
     this.pktSeq = 0;
@@ -151,11 +197,18 @@ export class ArchSim {
     this.reset();
   }
 
-  private run<T>(group: string, fn: (ctx: Ctx) => T, muted = false, faults = this.faults): { value: T; steps: Step[] } {
-    const rec = new Recorder(this.journal, group);
+  private run<T>(group: string, fn: (ctx: Ctx) => T, muted = false, faults = this.faults, trace: { traceId?: string; packetId?: string } = {}, keepLog = true): { value: T; steps: Step[] } {
+    const rec = new Recorder(this.journal, group, trace);
     rec.muted = muted;
+    if (!muted)
+      rec.onFirst = () => {
+        const h = this.baseHook;
+        this.baseHook = undefined;
+        h?.();
+      };
+    this.st.trace = { packetId: trace.packetId ?? "", traceId: trace.traceId ?? "" };
     const value = fn(this.ctx(rec, faults));
-    this.log.push(...rec.steps);
+    if (keepLog) this.log.push(...rec.steps);
     if (this.log.length > MAX_LOG) this.log = this.log.slice(-MAX_LOG);
     return { value, steps: rec.steps };
   }
@@ -166,6 +219,7 @@ export class ArchSim {
 
   cli(line: string, muted = false): CliResult {
     const out: CliOut = interpret(this.st, this.vendor, this.mode, line);
+    const trace = { traceId: this.nextId("cmd") };
     let steps: Step[] = [];
     let output = out.output;
     let error = !!out.parseError || output.some((l) => l.startsWith("%Error"));
@@ -173,25 +227,35 @@ export class ArchSim {
       steps = this.run(`cli: ${line}`, (c) =>
         c.rec.step({ kind: "error", title: `KLISH rejects "${line.trim()}"`, detail: "The input does not match the command tree or a parameter fails its type/range check. Nothing is sent to the management framework.", nodes: ["klish"] }),
         muted,
+        this.faults,
+        trace,
       ).steps;
     } else if (out.txn) {
-      const r = this.run(`cli: ${line}`, (c) => runTxn(c, out.txn!), muted);
+      const r = this.run(`cli: ${line}`, (c) => runTxn(c, out.txn!), muted, this.faults, trace);
       steps = r.steps;
       output = [...output, ...r.value];
       error = r.value.length > 0;
     } else if (out.clearCounters) {
       this.st.counters = emptyCounters();
       this.st.qosWindow = {};
-      steps = this.run("clear counters", (c) => pollCounters(c), muted).steps;
+      steps = this.run("clear counters", (c) => pollCounters(c), muted, this.faults, trace).steps;
     }
     if (out.mode && !error) this.mode = out.mode;
     return { output, steps, error, clear: out.clear, prompt: this.prompt };
   }
 
-  packet(spec: Partial<PacketSpec>, muted = false): { result: PacketResult; steps: Step[] } {
+  packet(spec: Partial<PacketSpec>, muted = false): { result: PacketResult; steps: Step[]; packetId: string } {
     const full = { ...defaultPacket, ...spec };
-    const r = this.run(`packet #${++this.pktSeq}: ${full.protocol} on ${full.inPort}`, (c) => injectPacket(c, full), muted);
-    return { result: r.value, steps: r.steps };
+    const packetId = this.nextId("pkt");
+    const r = this.run(`packet #${++this.pktSeq} ${packetId}: ${full.protocol} on ${full.inPort}`, (c) => injectPacket(c, full), muted, this.faults, { packetId, traceId: packetId });
+    return { result: r.value, steps: r.steps, packetId };
+  }
+
+  /** One aggregated batch of a traffic stream: same forwarding logic, steps are returned but not kept in the log. */
+  packetBatch(spec: PacketSpec, streamId: string): { result: PacketResult; steps: Step[]; packetId: string } {
+    const packetId = this.nextId(`${streamId}.b`);
+    const r = this.run(`stream ${streamId}`, (c) => injectPacket(c, spec), false, this.faults, { packetId, traceId: streamId }, false);
+    return { result: r.value, steps: r.steps, packetId };
   }
 
   /** Start the traffic window over (QoS congestion is computed per window). */

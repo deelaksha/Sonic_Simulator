@@ -22,6 +22,7 @@ export const HW_TABLES = [
   "HW_SAMPLER",
   "HW_TUNNEL",
   "HW_QOS",
+  "HW_MIRROR",
 ] as const;
 export const DB_NAMES = [...SONIC_DBS, ...HOST_DBS, ...HW_TABLES] as const;
 export type DbName = (typeof DB_NAMES)[number];
@@ -37,6 +38,8 @@ export interface DbDiff {
   db: DbName;
   key: string;
   op: "add" | "mod" | "del";
+  /** value after the step (null = deleted) — lets a remote client replay the change */
+  row?: Row | null;
 }
 
 export interface PortCounters {
@@ -83,9 +86,52 @@ export interface Step {
   /** API call / command / redis op performed at this step. */
   code?: string;
   diffs: DbDiff[];
-  snapshot: Snapshot;
+  /** Full state after the step (absent when the journal runs without snapshots, e.g. on the server). */
+  snapshot?: Snapshot;
+  /** Counters after the step, present only when they changed. */
+  counters?: Counters;
+  /** Correlates every step / capture / log line of one packet or one command. */
+  traceId?: string;
+  packetId?: string;
   /** The injected fault that fired here (debug mode). */
   fault?: FaultId;
+}
+
+/** Header fields of a frame as seen at one observation point. */
+export interface FrameInfo {
+  srcMac: string;
+  dstMac: string;
+  /** 802.1Q tag on the wire at this point */
+  vlan?: number;
+  ethertype: "IPv4" | "IPv6" | "ARP" | "LLDP" | "Ethernet";
+  srcIp?: string;
+  dstIp?: string;
+  ttl?: number;
+  dscp?: number;
+  proto?: "icmp" | "icmp6" | "tcp" | "udp" | "ospf";
+  l4Dst?: number;
+  len: number;
+  /** protocol line, e.g. "ICMP echo request" / "ARP, Request who-has 10.0.0.1 tell 10.0.0.2" */
+  info: string;
+  vxlan?: { srcIp: string; dstIp: string; vni: number; inner: string };
+}
+
+export type ObsPoint = "cpu" | "ingress" | "egress" | "span";
+
+/** One packet (× count) seen at one point: CPU netdev, ASIC ingress/egress, or a SPAN copy. */
+export interface Observation {
+  seq: number;
+  ts: number;
+  packetId: string;
+  traceId: string;
+  point: ObsPoint;
+  dir: "rx" | "tx";
+  /** netdev (Ethernet8, Vlan10, eth0) or front-panel port */
+  iface: string;
+  /** VLAN the packet was classified into (for -i VlanN) */
+  vid?: number;
+  count: number;
+  frame: FrameInfo;
 }
 
 export type FaultId =

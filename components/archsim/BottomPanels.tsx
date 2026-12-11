@@ -15,6 +15,7 @@ export function CliTerminal() {
   const prompt = useArch((s) => s.prompt);
   const history = useArch((s) => s.history);
   const runCli = useArch((s) => s.runCli);
+  const interrupt = useArch((s) => s.interrupt);
   const [line, setLine] = useState("");
   const [hi, setHi] = useState<number | null>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -29,7 +30,11 @@ export function CliTerminal() {
     setHi(null);
   };
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") submit();
+    if (e.ctrlKey && e.key.toLowerCase() === "c" && !window.getSelection()?.toString()) {
+      e.preventDefault();
+      interrupt();
+      setLine("");
+    } else if (e.key === "Enter") submit();
     else if (e.key === "ArrowUp" && history.length) {
       e.preventDefault();
       const i = hi === null ? history.length - 1 : Math.max(0, hi - 1);
@@ -47,11 +52,11 @@ export function CliTerminal() {
       }
     }
   };
-  const tone = { in: "text-[#e6edf3]", out: "text-[#9fb3c8]", err: "text-red-300", info: "text-amber-300/90" };
+  const tone = { in: "text-fg", out: "text-fg2", err: "text-red-300", info: "text-amber-300/90" };
   return (
-    <div className="flex h-full flex-col bg-[#05070a]" onClick={() => input.current?.focus()}>
+    <div className="flex h-full flex-col bg-sunken" onClick={() => input.current?.focus()}>
       <div className="flex items-center gap-2 border-b border-amber-600/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-        ⚠ Simulated terminal — educational model, not connected to a real SONiC DUT
+        ⚠ Simulated terminal — shared by every tab of this session · not a real SONiC DUT
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-2 py-1 font-mono text-[12px] leading-[1.45]">
         {term.map((l, i) => (
@@ -60,13 +65,13 @@ export function CliTerminal() {
           </div>
         ))}
         <div className="flex items-center" ref={end}>
-          <span className="mr-1.5 shrink-0 text-emerald-400">{prompt}</span>
-          <input ref={input} value={line} onChange={(e) => setLine(e.target.value)} onKeyDown={onKey} spellCheck={false} autoCapitalize="off" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-[#e6edf3] caret-emerald-400 outline-none" aria-label="Simulated SONiC CLI input" />
+          <span className="mr-1.5 shrink-0 text-emerald-500">{prompt || "(capturing — Ctrl+C to stop)"}</span>
+          <input ref={input} value={line} onChange={(e) => setLine(e.target.value)} onKeyDown={onKey} spellCheck={false} autoCapitalize="off" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-fg caret-emerald-400 outline-none" aria-label="Simulated SONiC CLI input" />
         </div>
       </div>
       <div className="flex gap-1 overflow-x-auto border-t border-edge px-2 py-1">
         {QUICK.map((q) => (
-          <button key={q} onClick={(e) => (e.stopPropagation(), runCli(q))} className="shrink-0 rounded border border-edge px-1.5 py-0.5 text-[10px] text-[#8b98a5] hover:border-accent-2 hover:text-accent-2">
+          <button key={q} onClick={(e) => (e.stopPropagation(), runCli(q))} className="shrink-0 rounded border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:border-accent-2 hover:text-accent-2">
             {q}
           </button>
         ))}
@@ -93,7 +98,7 @@ const PRESETS: { label: string; p: Partial<PacketSpec> }[] = [
 
 function L({ t, children }: { t: string; children: React.ReactNode }) {
   return (
-    <label className="flex flex-col gap-0.5 text-[10px] text-[#8b98a5]">
+    <label className="flex flex-col gap-0.5 text-[10px] text-muted">
       {t}
       {children}
     </label>
@@ -106,14 +111,14 @@ export function PacketGenerator() {
   const send = useArch((s) => s.sendPacket);
   const last = useArch((s) => s.lastPacket);
   const newWindow = useArch((s) => s.newTrafficWindow);
-  const f = "w-full rounded border border-edge bg-panel-2 px-1.5 py-1 text-[11px] text-[#e6edf3] outline-none focus:border-accent-2";
+  const f = "w-full rounded border border-edge bg-panel-2 px-1.5 py-1 text-[11px] text-fg outline-none focus:border-accent-2";
   const ip = p.protocol !== "lldp" && p.protocol !== "l2";
   return (
     <div className="flex h-full flex-col overflow-hidden lg:flex-row">
       <div className="min-h-0 flex-1 overflow-auto p-2">
         <div className="mb-2 flex flex-wrap gap-1">
           {PRESETS.map((x) => (
-            <button key={x.label} onClick={() => set({ ...x.p, count: x.p.count ?? 1 })} className="rounded border border-edge px-1.5 py-0.5 text-[10px] text-[#8b98a5] hover:border-accent-2 hover:text-accent-2">
+            <button key={x.label} onClick={() => set({ ...x.p, count: x.p.count ?? 1 })} className="rounded border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:border-accent-2 hover:text-accent-2">
               {x.label}
             </button>
           ))}
@@ -145,7 +150,7 @@ export function PacketGenerator() {
           <L t="VLAN ID">
             <input className={f} type="number" min={1} max={4094} value={p.vlan} onChange={(e) => set({ vlan: Number(e.target.value) })} />
           </L>
-          <label className="flex items-end gap-1.5 pb-1 text-[11px] text-[#c9d1d9]">
+          <label className="flex items-end gap-1.5 pb-1 text-[11px] text-fg2">
             <input type="checkbox" checked={p.tagged} onChange={(e) => set({ tagged: e.target.checked })} /> 802.1Q tagged
           </label>
           {ip && (
@@ -204,15 +209,15 @@ export function PacketGenerator() {
           <button onClick={newWindow} className="btn text-xs" title="QoS congestion is computed per traffic window; start a fresh one">
             New traffic window
           </button>
-          <span className="self-center text-[10px] text-[#5f6b7a]">Router MAC {ROUTER_MAC} · one representative packet is animated, counters scale by count.</span>
+          <span className="self-center text-[10px] text-faint">Router MAC {ROUTER_MAC} · one representative packet is animated, counters scale by count.</span>
         </div>
       </div>
       <div className="shrink-0 border-t border-edge p-2 text-xs lg:w-72 lg:border-l lg:border-t-0">
         <div className="panel-title mb-1">Last result</div>
-        {!last && <div className="text-[#5f6b7a]">Send a packet to see the forwarding decision.</div>}
+        {!last && <div className="text-faint">Send a packet to see the forwarding decision.</div>}
         {last && (
           <div className="space-y-1">
-            <div className="text-[11px] text-[#8b98a5]">{last.summary}</div>
+            <div className="text-[11px] text-muted">{last.summary}</div>
             <div className={`text-sm font-semibold ${last.decision === "dropped" ? "text-red-300" : last.decision === "trapped" ? "text-amber-300" : "text-cyan-300"}`}>{last.decision.toUpperCase()}</div>
             {last.egress.length > 0 && <div>Egress: {last.egress.join(", ")}</div>}
             {last.dropReason && <div className="text-red-300">Reason: {last.dropReason}</div>}
@@ -245,24 +250,24 @@ export function Timeline() {
     <div className="flex h-full flex-col">
       <div className="flex flex-wrap gap-1 border-b border-edge p-1.5">
         {(Object.keys(FLOW_COLOR) as FlowKind[]).map((k) => (
-          <button key={k} onClick={() => toggle(k)} className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${filter[k] ? "border-edge text-[#c9d1d9]" : "border-transparent text-[#5f6b7a] line-through"}`}>
+          <button key={k} onClick={() => toggle(k)} className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${filter[k] ? "border-edge text-fg2" : "border-transparent text-faint line-through"}`}>
             <span className="h-2 w-2 rounded-full" style={{ background: FLOW_COLOR[k] }} />
             {FLOW_LABEL[k]}
           </button>
         ))}
-        <span className="ml-auto self-center text-[10px] text-[#5f6b7a]">{log.length} steps</span>
+        <span className="ml-auto self-center text-[10px] text-faint">{log.length} steps</span>
       </div>
       <div className="min-h-0 flex-1 overflow-auto p-1">
-        {log.length === 0 && <div className="p-2 text-[11px] text-[#5f6b7a]">The event timeline fills as you run scenarios, commands and packets.</div>}
+        {log.length === 0 && <div className="p-2 text-[11px] text-faint">The event timeline fills as you run scenarios, commands and packets.</div>}
         {rows.map(({ s, i }) => {
           if (!filter[s.kind]) return null;
           const head = i === 0 || log[i - 1].group !== s.group;
           return (
             <div key={s.id}>
-              {head && <div className="mt-1 truncate px-1 text-[10px] font-semibold text-[#8b98a5]">{s.group}</div>}
-              <button ref={i === index ? cur : undefined} onClick={() => seek(i)} className={`flex w-full items-start gap-1.5 rounded px-1 py-0.5 text-left text-[11px] ${i === index ? "bg-accent-2/15 text-[#e6edf3]" : i < index ? "text-[#8b98a5] hover:bg-panel-3" : "text-[#5f6b7a] hover:bg-panel-3"}`}>
+              {head && <div className="mt-1 truncate px-1 text-[10px] font-semibold text-muted">{s.group}</div>}
+              <button ref={i === index ? cur : undefined} onClick={() => seek(i)} className={`flex w-full items-start gap-1.5 rounded px-1 py-0.5 text-left text-[11px] ${i === index ? "bg-accent-2/15 text-fg" : i < index ? "text-muted hover:bg-panel-3" : "text-faint hover:bg-panel-3"}`}>
                 <span className="mt-1 h-2 w-2 shrink-0 rounded-full" style={{ background: FLOW_COLOR[s.kind] }} />
-                <span className="w-8 shrink-0 tabular-nums text-[#5f6b7a]">{i + 1}</span>
+                <span className="w-8 shrink-0 tabular-nums text-faint">{i + 1}</span>
                 <span className="min-w-0 flex-1 truncate">{s.title}</span>
                 {s.fault && <span className="text-red-400">⚠</span>}
               </button>

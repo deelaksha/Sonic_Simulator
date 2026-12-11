@@ -38,8 +38,7 @@ export function AsicView() {
   const wrap = useRef<HTMLDivElement>(null);
   const init = { x: 0, y: 0, w: 1300, h: 760 };
   const { vb, svgRef, handlers, zoomIn, zoomOut, fit } = useZoomPan(init);
-  const sim = useArch((s) => s.sim);
-  const v = sim.vendor;
+  const v = useArch((s) => s.vendor);
   const step = useStep();
   const log = useArch((s) => s.log);
   const index = useArch((s) => s.index);
@@ -69,6 +68,9 @@ export function AsicView() {
 
   const color = step ? FLOW_COLOR[step.kind] : "#22d3ee";
   const current = step?.asic ?? [];
+  const traffic = useArch((s) => s.traffic);
+  const streams = useArch((s) => s.streams);
+  const streamStages = new Set(Object.entries(traffic).filter(([id, t]) => streams[id]?.running && Date.now() - t.ts < 3500).flatMap(([, t]) => t.batch.asic));
   const visited = useMemo(() => {
     const s = new Set<string>();
     if (!step) return s;
@@ -152,7 +154,7 @@ export function AsicView() {
 
         {Object.entries(pos).map(([id, p]) => {
           const on = current.includes(id);
-          const seen = visited.has(id);
+          const seen = visited.has(id) || streamStages.has(id);
           return (
             <g key={id} onMouseEnter={() => setHover(id)} onMouseLeave={() => setHover(null)} onClick={() => setHover(id)} className="cursor-pointer">
               <title>{INFO[id]}</title>
@@ -175,7 +177,7 @@ export function AsicView() {
 
         {show && INFO[show] && (
           <foreignObject x={30} y={552} width={1240} height={50}>
-            <div className="text-[12px] leading-snug text-[#c9d1d9]">
+            <div className="text-[12px] leading-snug text-fg2">
               <span className="font-semibold text-accent-2">{v.stageLabels[show]}: </span>
               {INFO[show]}
             </div>

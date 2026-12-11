@@ -90,7 +90,7 @@ export function ZoomControls({ zoomIn, zoomOut, fit, fullscreenTarget }: { zoomI
     if (document.fullscreenElement) document.exitFullscreen();
     else fullscreenTarget.current?.requestFullscreen?.();
   };
-  const btn = "flex h-7 w-7 items-center justify-center rounded border border-edge bg-panel/90 text-xs text-[#c9d1d9] hover:border-accent-2 hover:text-accent-2";
+  const btn = "flex h-7 w-7 items-center justify-center rounded border border-edge bg-panel/90 text-xs text-fg2 hover:border-accent-2 hover:text-accent-2";
   return (
     <div className="absolute right-2 top-2 z-20 flex flex-col gap-1">
       <button className={btn} onClick={zoomIn} title="Zoom in (or mouse wheel)" aria-label="Zoom in">

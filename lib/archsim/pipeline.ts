@@ -106,6 +106,7 @@ const SAI_API: Record<string, string> = {
   TUNNEL_MAP_ENTRY: "tunnel",
   ISOLATION_GROUP: "isolation_group",
   ISOLATION_GROUP_MEMBER: "isolation_group",
+  MIRROR_SESSION: "mirror",
 };
 
 export function saiCall(w: AsicWrite): string {
@@ -294,6 +295,12 @@ export function applyHw(st: SimState, w: AsicWrite): void {
       }
       setRow(st, "HW_TUNNEL", `vni|${vni}`, { vlan: vid });
       setRow(st, "HW_TUNNEL", `vlan|${vid}`, { vni });
+      return;
+    }
+    case "MIRROR_SESSION": {
+      const name = a.NAME ?? w.id;
+      if (rm) return delRow(st, "HW_MIRROR", name);
+      setRow(st, "HW_MIRROR", name, { type: "SPAN (local)", src: a.SRC, dst: portNameFromOid(a.SAI_MIRROR_SESSION_ATTR_MONITOR_PORT), direction: a.DIRECTION });
       return;
     }
     case "ISOLATION_GROUP_MEMBER": {
@@ -1073,7 +1080,30 @@ const mclagHandler: Handler = (ctx, ch) => {
   state(ctx, "iccpd", [[`MCLAG_LOCAL_INTF_TABLE|${lag}`, ch.op === "set" ? { oper_status: getRow(st, "HW_LAG", lag)?.oper ?? "down", port_isolate_peer_link: "true" } : null]]);
 };
 
+/** MirrorOrch reads MIRROR_SESSION straight from CONFIG_DB (SPAN = local mirror to a monitor port). */
+const mirrorHandler: Handler = (ctx, ch) => {
+  const { st } = ctx;
+  const old = getRow(st, "HW_MIRROR", ch.key);
+  const id = oid(OT.MIRROR_SESSION, strHash(ch.key));
+  const f = ch.fields ?? {};
+  const bind = (port: string, dir: string, val: string): AsicWrite[] => [
+    ...(dir !== "tx" ? [{ op: "set", type: "PORT", id: portOid(port), attrs: { SAI_PORT_ATTR_INGRESS_MIRROR_SESSION: val }, sdk: "port" } as AsicWrite] : []),
+    ...(dir !== "rx" ? [{ op: "set", type: "PORT", id: portOid(port), attrs: { SAI_PORT_ATTR_EGRESS_MIRROR_SESSION: val }, sdk: "port" } as AsicWrite] : []),
+  ];
+  ctx.rec.step({ kind: "control", title: `MirrorOrch picks up MIRROR_SESSION|${ch.key}`, detail: "Mirror sessions have no *mgrd: orchagent's MirrorOrch subscribes to CONFIG_DB directly.", nodes: ["config_db", "orchagent"] });
+  const writes: AsicWrite[] = [];
+  if (old) writes.push(...bind(old.src, old.direction.toLowerCase(), "0:null"), { op: "remove", type: "MIRROR_SESSION", id, attrs: { NAME: ch.key }, sdk: "port" });
+  if (ch.op === "set")
+    writes.push(
+      { op: "create", type: "MIRROR_SESSION", id, attrs: { SAI_MIRROR_SESSION_ATTR_TYPE: "SAI_MIRROR_SESSION_TYPE_LOCAL", SAI_MIRROR_SESSION_ATTR_MONITOR_PORT: portOid(f.dst_port), NAME: ch.key, SRC: f.src_port, DIRECTION: f.direction.toLowerCase() }, sdk: "port" },
+      ...bind(f.src_port, f.direction.toLowerCase(), `1:${id}`),
+    );
+  if (!asicProgram(ctx, "config_db", "MirrorOrch", writes, `MIRROR_SESSION|${ch.key}`)) return;
+  state(ctx, "orchagent", [[`MIRROR_SESSION_TABLE|${ch.key}`, ch.op === "set" ? { status: "active" } : null]]);
+};
+
 export const HANDLERS: Record<string, Handler> = {
+  MIRROR_SESSION: mirrorHandler,
   VLAN: vlanHandler,
   VLAN_MEMBER: vlanMemberHandler,
   PORT: portHandler,

@@ -17,7 +17,7 @@ export function ExplodedView() {
   const { vb, svgRef, handlers, moved, zoomIn, zoomOut, fit } = useZoomPan({ x: 0, y: 0, w: 1180, h: 1080 });
   const select = useArch((s) => s.select);
   const selected = useArch((s) => s.selected);
-  const v = useArch((s) => s.sim.vendor);
+  const v = useArch((s) => s.vendor);
   const step = useStep();
   const color = step ? FLOW_COLOR[step.kind] : "#22d3ee";
   const active = new Set([...(step?.nodes ?? []), ...(step?.extra ?? [])].map((n) => resolveNode(n, "hardware")));

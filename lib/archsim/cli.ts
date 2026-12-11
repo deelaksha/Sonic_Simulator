@@ -9,6 +9,7 @@ import { PORT_NAMES } from "./catalog";
 import { Change, aclTableOid } from "./pipeline";
 import { SimState, bridgePortName, getRow, inPrefix, ip4, isV6, keysOf, networkOf, oidNum, parsePrefix, portOid } from "./state";
 import { DB_NAMES, DbName, Row } from "./types";
+import { formatObs, matchObs, parseTcpdump } from "./tcpdump";
 import type { VendorProfile } from "./vendors";
 
 export type Mode =
@@ -167,6 +168,7 @@ function help(mode: Mode): string[] {
         "ip route <prefix> <nexthop>  |  no ip route <prefix>",
         "ip access-list <name>  |  sflow enable  |  sflow collector <ip> [port]",
         "router bgp <asn>  |  router ospf  |  mclag domain <id>",
+        "mirror-session <name> destination Ethernet<N> source Ethernet<N> [direction rx|tx|both]   (SPAN)",
         ...common,
       ];
     case "if":
@@ -314,6 +316,41 @@ function configCmd(st: SimState, line: string, t: string[]): CliOut | null {
     if (cfg(st, "OSPFV2_ROUTER|default")) return { output: [], mode: { kind: "ospf" } };
     const r = txn(line, "sonic_ospf_actioner", "PATCH", "/restconf/data/openconfig-network-instance:network-instances/network-instance=default/protocols/protocol=OSPF,ospfv2", {}, [{ op: "set", table: "OSPFV2_ROUTER", key: "default", fields: { enable: "true" } }]);
     return { ...r, mode: { kind: "ospf" } };
+  }
+  if (k0 === "mirror-session") {
+    const name = a[1];
+    if (!name || !/^[\w-]+$/.test(name)) return perr(line, t, off + 1);
+    const path = `/restconf/data/sonic-mirror-session:sonic-mirror-session/MIRROR_SESSION/MIRROR_SESSION_LIST=${name}`;
+    if (no) {
+      if (!cfg(st, `MIRROR_SESSION|${name}`)) return { output: [`%Error: mirror-session ${name} does not exist`] };
+      return txn(line, "sonic_mirror_actioner", "DELETE", path, undefined, [{ op: "del", table: "MIRROR_SESSION", key: name }]);
+    }
+    // mirror-session NAME destination IF source IF [direction rx|tx|both]
+    let i = 2;
+    if (!is(a[i], "destination", 3)) return perr(line, t, off + i);
+    const d = parseIf(a, i + 1);
+    if (!d || !d[0].startsWith("Ethernet")) return perr(line, t, off + i + 1);
+    i += 1 + d[1];
+    if (!is(a[i], "source", 3)) return perr(line, t, off + i);
+    const sIf = parseIf(a, i + 1);
+    if (!sIf || !sIf[0].startsWith("Ethernet")) return perr(line, t, off + i + 1);
+    i += 1 + sIf[1];
+    let dir = "both";
+    if (a[i]) {
+      if (!is(a[i], "direction", 3) || !["rx", "tx", "both"].includes(a[i + 1]?.toLowerCase() ?? "")) return perr(line, t, off + i);
+      dir = a[i + 1].toLowerCase();
+    }
+    const [dst, src] = [d[0], sIf[0]];
+    const cvl = !PORT_NAMES.includes(dst) || !PORT_NAMES.includes(src)
+      ? "%Error: Invalid interface"
+      : dst === src
+        ? "%Error: source and destination ports must differ"
+        : memberships(st, dst).length || lagOf(st, dst) || addrsOf(st, dst).length
+          ? `%Error: ${dst} cannot be a SPAN destination — it has VLAN / PortChannel / IP configuration`
+          : cfgKeys(st, "MIRROR_SESSION|").some((k) => k !== `MIRROR_SESSION|${name}` && cfg(st, k)!.dst_port === dst)
+            ? `%Error: ${dst} is already a mirror destination`
+            : undefined;
+    return txn(line, "sonic_mirror_actioner", "PATCH", path, { type: "SPAN", dst_port: dst, src_port: src, direction: dir.toUpperCase() }, [{ op: "set", table: "MIRROR_SESSION", key: name, fields: { type: "SPAN", dst_port: dst, src_port: src, direction: dir.toUpperCase() } }], cvl);
   }
   if (k0 === "mclag" && is(a[1], "domain", 2)) {
     const d = a[2];
@@ -656,16 +693,15 @@ function execCmd(st: SimState, v: VendorProfile, line: string, t: string[]): Cli
   if (w(0) === "clear" && is(w(1), "counters", 4)) return { output: ["Counters cleared"], clearCounters: true };
   if (w(0) === "sonic-db-cli") return dbCli(st, line, t);
   if (w(0) === "tcpdump") {
-    const i = t.indexOf("-i");
-    const ifn = t[i + 1];
-    if (i < 0 || !ifn) return { output: ["tcpdump: -i <interface> required"] };
-    const caps = st.captures.filter((c) => c.iface === ifn);
+    const o = parseTcpdump(line);
+    if ("error" in o) return { output: [o.error], parseError: false };
+    const caps = st.observations.filter((x) => matchObs(x, o, ["cpu"]));
     return {
       output: [
-        `tcpdump: listening on ${ifn}, link-type EN10MB (Ethernet)`,
-        ...caps.slice(-20).map((c, k) => `${String(k + 1).padStart(3)}  ${c.dir === "rx" ? "In " : "Out"}  ${c.summary}`),
-        `${caps.length} packets captured`,
-        "# Only CPU-bound (trapped/copied) and CPU-originated packets reach the netdev. Hardware-forwarded traffic is invisible here.",
+        `tcpdump: listening on ${o.iface}, link-type EN10MB (Ethernet), snapshot length 262144 bytes`,
+        ...caps.slice(-(o.count ?? 20)).flatMap((x) => formatObs(x, o).split("\n")),
+        `${caps.reduce((a, x) => a + x.count, 0)} packets captured (recent buffer)`,
+        "# Only CPU-bound (trapped/copied) and CPU-originated packets reach a netdev. Hardware-forwarded traffic is invisible here.",
       ],
     };
   }
@@ -857,6 +893,10 @@ export function showRun(st: SimState): string[] {
     out.push(`interface vxlan ${n}`, ` source-ip ${cfg(st, k)!.src_ip}`);
     for (const m of cfgKeys(st, `VXLAN_TUNNEL_MAP|${n}|`)) out.push(` map vni ${cfg(st, m)!.vni} vlan ${cfg(st, m)!.vlan.slice(4)}`);
     out.push("!");
+  }
+  for (const k of cfgKeys(st, "MIRROR_SESSION|")) {
+    const f = cfg(st, k)!;
+    out.push(`mirror-session ${k.slice(15)} destination ${f.dst_port} source ${f.src_port} direction ${f.direction.toLowerCase()}`);
   }
   for (const k of cfgKeys(st, "MCLAG_DOMAIN|")) {
     const f = cfg(st, k)!;

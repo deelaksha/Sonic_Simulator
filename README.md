@@ -40,6 +40,25 @@ UNDERSTAND WHY → MODIFY → EXPERIMENT AGAIN
   read/write ONE network state. Change an IP in the GUI and `ip addr` reflects it.
 - **Save / load** — export and import a lab as JSON.
 
+## SONiC Virtual Hardware Lab (shared server-side sessions)
+
+`npm run dev` / `npm start` run `server.ts`: Next.js **plus** the simulation
+backend on the same port. Open `/lab`, create a session, and share its URL
+(`/lab/session/{id}/{page}`) — every tab or browser on that ID drives the same
+simulated switch over a WebSocket; different IDs are fully isolated.
+
+| Env var | Default | Meaning |
+|---------|---------|---------|
+| `PORT` | 3000 | HTTP + WebSocket port |
+| `SESSION_DIR` | `.data/sessions` | where sessions are persisted (JSON, atomic writes) |
+| `SESSION_TTL_HOURS` | 24 | sessions are deleted this long after **creation** |
+| `SESSION_IDLE_MINUTES` | 15 | idle sessions (no tabs, no running traffic) are unloaded from memory |
+| `MAX_SESSIONS` / `MAX_LOADED_SESSIONS` | 200 / 30 | resource limits |
+
+Code: `lib/archsim/` (engine, protocol, client store), `lib/server/` (session
+manager, REST API), `components/lab/` (application shell and pages). The older
+multi-device topology lab is still available at `/topology-lab`.
+
 ## Quick start
 
 ```bash

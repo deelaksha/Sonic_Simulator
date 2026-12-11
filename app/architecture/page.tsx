@@ -1,6 +1,6 @@
-"use client";
-import { ArchLab } from "@/components/archsim/ArchLab";
+import { redirect } from "next/navigation";
 
+/** The single-switch simulator now lives in session workspaces under /lab. */
 export default function ArchitecturePage() {
-  return <ArchLab />;
+  redirect("/lab");
 }

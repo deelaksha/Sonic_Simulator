@@ -71,8 +71,8 @@ describe("archsim: CLI → DBs → hardware stay in sync", () => {
     const steps = run(sim, "configure terminal", "vlan 100")[1].steps;
     const cfgStep = steps.find((s) => s.diffs.some((d) => d.db === "CONFIG_DB" && d.key === "VLAN|Vlan100"))!;
     expect(cfgStep).toBeDefined();
-    expect(cfgStep.snapshot.dbs.HW_VLAN["100"]).toBeUndefined(); // hardware not yet programmed at that point
-    expect(steps[steps.length - 1].snapshot.dbs.HW_VLAN["100"]).toBeDefined();
+    expect(cfgStep.snapshot!.dbs.HW_VLAN["100"]).toBeUndefined(); // hardware not yet programmed at that point
+    expect(steps[steps.length - 1].snapshot!.dbs.HW_VLAN["100"]).toBeDefined();
   });
 });
 

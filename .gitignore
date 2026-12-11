@@ -28,3 +28,6 @@ next-env.d.ts
 
 # vendored packet engine runtime (scripts/vendor-packet-engine.mjs)
 /public/packet-engine/
+
+# server-side simulation sessions (lib/server, SESSION_DIR)
+/.data/

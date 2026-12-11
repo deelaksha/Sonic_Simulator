@@ -5,11 +5,11 @@
  * SONiC software stack. The hardware / software / combined views are viewBox
  * crops; the current step's path is animated as a coloured token.
  */
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CABLED, COMP, COMPONENTS, Comp, LINKS, PORT_NAMES, SW_FRAMES, VIEWBOX, center, compName, portRect, resolveNode } from "@/lib/archsim/catalog";
 import { useArch, useSnapshot, useStep } from "@/lib/archsim/store";
 import { FLOW_COLOR, KIND_STYLE } from "./theme";
-import { ZoomControls, useZoomPan } from "./zoom";
+import { Box, ZoomControls, useZoomPan } from "./zoom";
 
 type BoardMode = "combined" | "hardware" | "software";
 
@@ -45,16 +45,53 @@ export function FlowToken({ pts, color, filter = "url(#glow)" }: { pts: { x: num
   );
 }
 
-export function BoardView({ mode }: { mode: BoardMode }) {
+const fmtRate = (pps: number) => (pps >= 1e6 ? `${(pps / 1e6).toFixed(1)}M` : pps >= 1e3 ? `${(pps / 1e3).toFixed(0)}k` : String(pps));
+
+/** Continuous streams: one animated dashed path per running stream (aggregated, not per packet). */
+export function TrafficOverlay({ mode }: { mode: BoardMode }) {
+  const traffic = useArch((s) => s.traffic);
+  const streams = useArch((s) => s.streams);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const live = Object.entries(traffic).filter(([id, t]) => streams[id]?.running && now - t.ts < 3500);
+  return (
+    <g pointerEvents="none">
+      {live.map(([id, t], i) => {
+        const pts = t.batch.nodes.map((n) => resolveNode(n, mode)).filter((n, k, a) => COMP[n] && n !== a[k - 1]).map(center);
+        if (pts.length < 2) return null;
+        const c = FLOW_COLOR[t.kind];
+        const off = (i % 4) * 4;
+        const lbl = pts[0];
+        const extra = t.batch.extra.slice(1).map((p) => center(p));
+        return (
+          <g key={id}>
+            <polyline points={pts.map((p) => `${p.x + off},${p.y + off}`).join(" ")} fill="none" stroke={c} strokeWidth={4} className="flow-dash" opacity={0.9} />
+            {extra.map((p, k) => (
+              <line key={k} x1={center("asic").x + off} y1={center("asic").y + off} x2={p.x} y2={p.y} stroke={c} strokeWidth={2} className="flow-dash" opacity={0.6} />
+            ))}
+            <rect x={lbl.x - 70} y={lbl.y + 26 + i * 20} width={140} height={17} rx={4} fill="#020617" stroke={c} opacity={0.92} />
+            <text x={lbl.x} y={lbl.y + 38 + i * 20} textAnchor="middle" fontSize={10} fill={c}>
+              {id} · {fmtRate(streams[id].pps)} pps · {t.batch.decision}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+export function BoardView({ mode, focus }: { mode: BoardMode; focus?: Box }) {
   const wrap = useRef<HTMLDivElement>(null);
-  const vbInit = VIEWBOX[mode];
+  const vbInit = focus ?? VIEWBOX[mode];
   const { vb, svgRef, handlers, moved, zoomIn, zoomOut, fit } = useZoomPan(vbInit);
   const step = useStep();
   const selected = useArch((s) => s.selected);
   const select = useArch((s) => s.select);
-  const sim = useArch((s) => s.sim);
   const snap = useSnapshot();
-  const v = sim.vendor;
+  const v = useArch((s) => s.vendor);
 
   const color = step ? FLOW_COLOR[step.kind] : "#22d3ee";
   const { path, active } = useMemo(() => {
@@ -474,6 +511,7 @@ export function BoardView({ mode }: { mode: BoardMode }) {
 
         {/* ===================================================== FLOW */}
         {pts.length > 1 && <polyline points={pts.map((p) => `${p.x},${p.y}`).join(" ")} fill="none" stroke={color} strokeWidth={2.5} strokeDasharray="7 5" opacity={0.55} />}
+        <TrafficOverlay mode={mode} />
         <FlowToken pts={pts} color={color} />
       </svg>
       <ZoomControls zoomIn={zoomIn} zoomOut={zoomOut} fit={fit} fullscreenTarget={wrap} />

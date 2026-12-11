@@ -4,6 +4,46 @@
 
 :root {
   color-scheme: dark;
+  --canvas: 11 14 20;
+  --panel: 15 20 25;
+  --panel-2: 22 27 34;
+  --panel-3: 28 34 48;
+  --edge: 42 50 66;
+  --sunken: 5 7 10;
+  --fg: 230 237 243;
+  --fg2: 201 209 217;
+  --muted: 139 152 165;
+  --faint: 95 107 122;
+  --code: 165 214 255;
+  --accent-2: 34 211 238;
+}
+
+/* Light theme for the lab shell (diagrams keep their dark "device" canvas). */
+[data-theme="light"] {
+  color-scheme: light;
+  --canvas: 243 245 248;
+  --panel: 255 255 255;
+  --panel-2: 246 248 250;
+  --panel-3: 232 236 241;
+  --edge: 208 215 222;
+  --sunken: 255 255 255;
+  --fg: 28 33 40;
+  --fg2: 52 61 71;
+  --muted: 87 96 106;
+  --faint: 125 135 146;
+  --code: 9 105 218;
+  --accent-2: 8 128 160;
+}
+
+/* animated dashes for continuous traffic streams on the diagrams */
+.flow-dash {
+  stroke-dasharray: 12 9;
+  animation: flowdash 0.7s linear infinite;
+}
+@keyframes flowdash {
+  to {
+    stroke-dashoffset: -21;
+  }
 }
 
 @layer components {

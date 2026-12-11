@@ -6,21 +6,20 @@
  * diff the UI highlights for the current step.
  */
 import { CABLED, PORT_NAMES } from "./catalog";
-import { Counters, DB_NAMES, DbDiff, DbName, Dbs, FlowKind, PortCounters, Row, Snapshot, Step } from "./types";
+import { Counters, DB_NAMES, DbDiff, DbName, Dbs, FlowKind, FrameInfo, Observation, ObsPoint, PortCounters, Row, Snapshot, Step } from "./types";
 
-export interface Capture {
-  iface: string;
-  dir: "rx" | "tx";
-  summary: string;
-}
+const MAX_OBS = 400;
 
 export interface SimState {
   dbs: Dbs;
   counters: Counters;
   routerMac: string;
   powered: boolean;
-  /** kernel-visible packets only (what tcpdump on a front-panel netdev can see) */
-  captures: Capture[];
+  /** recent packet observations (CPU netdev, ASIC ingress/egress, SPAN) — the capture ring */
+  observations: Observation[];
+  obsSeq: number;
+  /** packet / trace being processed right now (stamped onto observations) */
+  trace: { packetId: string; traceId: string };
   /** RouteOrch m_toSync: routes waiting for their next-hop neighbour */
   pendingRoutes: { prefix: string; nexthop: string; ifname: string }[];
   /** offered load per egress port / queue (Gbps) inside the current traffic window */
@@ -56,13 +55,21 @@ export function newState(): SimState {
     counters: emptyCounters(),
     routerMac: ROUTER_MAC,
     powered: false,
-    captures: [],
+    observations: [],
+    obsSeq: 0,
+    trace: { packetId: "", traceId: "" },
     pendingRoutes: [],
     qosWindow: {},
     packetSeq: 0,
     touched: [],
     dirty: new Set(),
   };
+}
+
+/** Record a packet at an observation point. Purely passive: observing never creates traffic. */
+export function observe(st: SimState, point: ObsPoint, dir: "rx" | "tx", iface: string, frame: FrameInfo, count = 1, vid?: number): void {
+  st.observations.push({ seq: ++st.obsSeq, ts: Date.now(), packetId: st.trace.packetId, traceId: st.trace.traceId, point, dir, iface, vid, count, frame });
+  if (st.observations.length > MAX_OBS) st.observations.splice(0, st.observations.length - MAX_OBS);
 }
 
 const sameRow = (a: Row | undefined, b: Row) => !!a && Object.keys(a).length === Object.keys(b).length && Object.keys(b).every((k) => a[k] === b[k]);
@@ -104,19 +111,31 @@ export interface Journal {
   st: SimState;
   last: Snapshot | null;
   nextId: number;
+  /** false on the server: steps carry diffs (+ row values) instead of full snapshots */
+  snapshots?: boolean;
+  /** JSON of the counters at the last emitted step (to attach counters only when they change) */
+  lastCounters?: string;
 }
 
 /** Records steps; `muted` applies mutations without producing steps (setup / initial boot). */
 export class Recorder {
   steps: Step[] = [];
   muted = false;
+  /** called once, just before the first recorded (non-muted) step mutates state */
+  onFirst?: () => void;
   constructor(
     private j: Journal,
     public group: string,
+    public trace: { traceId?: string; packetId?: string } = {},
   ) {}
 
   step(spec: StepSpec, mutate?: () => void): void {
     const st = this.j.st;
+    if (!this.muted && this.onFirst) {
+      const f = this.onFirst;
+      this.onFirst = undefined;
+      f();
+    }
     mutate?.();
     if (this.muted) {
       st.touched = [];
@@ -129,16 +148,23 @@ export class Recorder {
       // add then del inside one step = nothing to show; add then mod = add
       if (prev?.op === "add" && d.op === "del") seen.delete(k);
       else if (prev?.op === "add") continue;
-      else seen.set(k, d);
+      else seen.set(k, { db: d.db, key: d.key, op: d.op });
     }
-    const prev = this.j.last;
-    const dbs = {} as Dbs;
-    for (const n of DB_NAMES) dbs[n] = !prev || st.dirty.has(n) ? { ...st.dbs[n] } : prev.dbs[n];
-    const snapshot: Snapshot = { dbs, counters: structuredClone(st.counters) };
+    const diffs = [...seen.values()].map((d) => ({ ...d, row: st.dbs[d.db][d.key] ?? null }));
+    const cj = JSON.stringify(st.counters);
+    const counters = cj !== this.j.lastCounters ? (JSON.parse(cj) as Counters) : undefined;
+    this.j.lastCounters = cj;
+    let snapshot: Snapshot | undefined;
+    if (this.j.snapshots !== false) {
+      const prev = this.j.last;
+      const dbs = {} as Dbs;
+      for (const n of DB_NAMES) dbs[n] = !prev || st.dirty.has(n) ? { ...st.dbs[n] } : prev.dbs[n];
+      snapshot = { dbs, counters: counters ?? structuredClone(st.counters) };
+      this.j.last = snapshot;
+    }
     st.dirty.clear();
     st.touched = [];
-    this.j.last = snapshot;
-    this.steps.push({ id: this.j.nextId++, group: this.group, ...spec, diffs: [...seen.values()], snapshot });
+    this.steps.push({ id: this.j.nextId++, group: this.group, ...this.trace, ...spec, diffs, snapshot, counters });
   }
 }
 
@@ -168,6 +194,7 @@ export const OT = {
   BRIDGE_PORT: 0x3a,
   TUNNEL_MAP_ENTRY: 0x3b,
   ISOLATION_GROUP: 0x5c,
+  MIRROR_SESSION: 0x1e,
 } as const;
 
 export const oid = (type: number, n: number) => `oid:0x${type.toString(16)}${n.toString(16).padStart(12, "0")}`;

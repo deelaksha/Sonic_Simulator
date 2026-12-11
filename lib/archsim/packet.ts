@@ -4,10 +4,10 @@
  * hardware tables (HW_*). Hardware-forwarded traffic never touches the CPU;
  * trapped / copied / sampled packets take the PCIe → driver → kernel path.
  */
-import { FaultId, PacketSpec } from "./types";
+import { FaultId, FrameInfo, PacketSpec } from "./types";
 import type { IngressStage } from "./vendors";
 import { Ctx, fdbLearnFlow, frrRoute, localAddrs, neighLearnFlow, pollCounters } from "./pipeline";
-import { getRow, inPrefix, isBroadcast, isLinkLocalMac, isMulticastMac, isV6, keysOf, networkOf, normMac, setRow } from "./state";
+import { SimState, getRow, inPrefix, isBroadcast, isLinkLocalMac, isMulticastMac, isV6, keysOf, networkOf, normMac, observe, setRow } from "./state";
 import { CABLED } from "./catalog";
 
 type Ctrl = "lldp" | "arp-req" | "arp-reply" | "nd" | "bgp" | "ospf" | "vxlan" | undefined;
@@ -17,6 +17,8 @@ interface Egress {
   tagged: boolean;
   vid?: number;
   rewrite: string;
+  /** header changes on the wire at this egress (tag, VXLAN outer) */
+  frame?: Partial<FrameInfo>;
 }
 
 interface PC {
@@ -36,6 +38,8 @@ interface PC {
   learned?: { vid: number; mac: string; port: string; wrong: boolean };
   fromVtep?: string;
   neighTarget?: { ip: string; rif: string };
+  /** L3 header rewrite applied to every egress copy */
+  rw?: Partial<FrameInfo>;
 }
 
 export interface PacketResult {
@@ -90,6 +94,68 @@ export function describe(p: PacketSpec): string {
   }
 }
 
+const SPORT = 49152;
+
+/** The frame exactly as it arrives on the ingress wire. */
+export function frameOf(p: PacketSpec): FrameInfo {
+  const base = { srcMac: normMac(p.srcMac), dstMac: normMac(p.dstMac), vlan: p.tagged ? p.vlan : undefined, len: p.size };
+  const ip = (proto: FrameInfo["proto"], info: string, extra: Partial<FrameInfo> = {}): FrameInfo => ({
+    ...base,
+    ethertype: isV6(p.dstIp) ? "IPv6" : "IPv4",
+    srcIp: p.srcIp,
+    dstIp: p.dstIp,
+    ttl: p.ttl,
+    dscp: p.dscp,
+    proto,
+    info,
+    ...extra,
+  });
+  switch (p.protocol) {
+    case "lldp":
+      return { ...base, dstMac: "01:80:c2:00:00:0e", vlan: undefined, ethertype: "LLDP", info: `LLDP, length ${p.size - 14}: chassis ${normMac(p.srcMac)}` };
+    case "arp-request":
+      return { ...base, ethertype: "ARP", srcIp: p.srcIp, dstIp: p.dstIp, info: `ARP, Request who-has ${p.dstIp} tell ${p.srcIp}, length 46` };
+    case "arp-reply":
+      return { ...base, ethertype: "ARP", srcIp: p.srcIp, dstIp: p.dstIp, info: `ARP, Reply ${p.srcIp} is-at ${normMac(p.srcMac)}, length 46` };
+    case "ipv6-ns":
+      return ip("icmp6", `ICMP6, neighbor solicitation, who has ${p.dstIp}, length 32`, { ethertype: "IPv6", ttl: 255 });
+    case "icmpv6":
+      return ip("icmp6", `ICMP6, echo request, id 1, seq 1, length ${p.size - 54}`, { ethertype: "IPv6" });
+    case "icmp":
+      return ip("icmp", `ICMP echo request, id 1, seq 1, length ${p.size - 34}`);
+    case "tcp":
+      return ip("tcp", `Flags [S], seq 1000, win 64240, length 0`, { l4Dst: p.l4Dst });
+    case "udp":
+      return ip("udp", `UDP, length ${p.size - 42}`, { l4Dst: p.l4Dst });
+    case "bgp":
+      return ip("tcp", `Flags [P.], length ${p.size - 54}: BGP, UPDATE Message, NLRI ${p.bgpPrefix}`, { l4Dst: 179 });
+    case "ospf":
+      return ip("ospf", `OSPFv2, Hello, length 44`, { dstIp: "224.0.0.5", dstMac: "01:00:5e:00:00:05" });
+    case "vxlan":
+      return ip("udp", `VXLAN, flags [I] (0x08), vni ${p.vni}`, {
+        l4Dst: 4789,
+        vxlan: { srcIp: p.srcIp, dstIp: p.dstIp, vni: p.vni, inner: `${normMac(p.innerSrcMac)} > ${normMac(p.innerDstMac)}` },
+      });
+    case "l2":
+      return { ...base, ethertype: "Ethernet", info: `ethertype Unknown (0x88b5), length ${p.size}` };
+  }
+}
+
+/** SPAN: copy what a mirrored port sends/receives onto the analyzer (destination) port. */
+function mirrorCopy(st: SimState, port: string, dir: "rx" | "tx", frame: FrameInfo, count: number): void {
+  for (const k of keysOf(st, "HW_MIRROR")) {
+    const m = getRow(st, "HW_MIRROR", k)!;
+    if (m.src !== port || (m.direction !== "both" && m.direction !== dir)) continue;
+    if (getRow(st, "HW_PORT", m.dst)?.oper !== "up") continue;
+    observe(st, "span", "tx", m.dst, frame, count);
+    const c = st.counters.ports[m.dst];
+    if (c) {
+      c.txPkts += count;
+      c.txBytes += count * frame.len;
+    }
+  }
+}
+
 export function injectPacket(ctx: Ctx, spec: PacketSpec): PacketResult {
   const { st, rec, v, faults } = ctx;
   const N = Math.max(1, Math.floor(spec.count));
@@ -140,6 +206,10 @@ export function injectPacket(ctx: Ctx, spec: PacketSpec): PacketResult {
       c.rxPkts += N;
       c.rxBytes += N * spec.size;
       if (runt || giant) c.rxDrops += N;
+      else {
+        observe(st, "ingress", "rx", spec.inPort, frameOf(spec), N);
+        mirrorCopy(st, spec.inPort, "rx", frameOf(spec), N);
+      }
     },
   );
   if (runt || giant) {
@@ -205,12 +275,13 @@ export function injectPacket(ctx: Ctx, spec: PacketSpec): PacketResult {
         pc.drop = { stage: "a_l2", reason: u };
         return undefined;
       }
-      return { port: u.port, tagged: false, vid, rewrite: u.rewrite };
+      const src = hw("HW_TUNNEL", "vtep")?.src ?? "?";
+      return { port: u.port, tagged: false, vid, rewrite: u.rewrite, frame: { vxlan: { srcIp: src, dstIp: member.slice(5), vni: Number(hw("HW_TUNNEL", `vlan|${vid}`)?.vni ?? 0), inner: `${pc.smac} > ${pc.dmac}` } } };
     }
     const phys = resolveMember(member);
     if (!phys) return undefined;
     const t = tagRewrite(vid, member, !!extra);
-    return { port: phys, tagged: t.tagged, vid, rewrite: `${extra}${t.rewrite}${member !== phys ? ` (via ${member} hash → ${phys})` : ""}` };
+    return { port: phys, tagged: t.tagged, vid, rewrite: `${extra}${t.rewrite}${member !== phys ? ` (via ${member} hash → ${phys})` : ""}`, frame: { vlan: t.tagged ? vid : undefined } };
   };
   const floodTargets = (vid: number) => {
     const out: Egress[] = [];
@@ -419,6 +490,7 @@ export function injectPacket(ctx: Ctx, spec: PacketSpec): PacketResult {
       const rr = hw("HW_RIF", n.rif);
       const newTtl = pc.ttl - 1;
       const rewrite = `L3 rewrite: DMAC ${pc.dmac} → ${n.mac}, SMAC → ${st.routerMac}, TTL ${pc.ttl} → ${newTtl}${isV6(dst) ? "" : ", IPv4 checksum updated"}. `;
+      pc.rw = { dstMac: n.mac, srcMac: st.routerMac, ttl: newTtl };
       if (rr?.type === "vlan") {
         const vid = Number(rr.vid);
         const fe = hw("HW_FDB", `${vid}|${n.mac}`);
@@ -431,7 +503,7 @@ export function injectPacket(ctx: Ctx, spec: PacketSpec): PacketResult {
         }
       } else if (rr) {
         const eg = resolveMember(rr.port);
-        if (eg) pc.egress = [{ port: eg, tagged: false, rewrite: rewrite + "sent untagged (routed port)" }];
+        if (eg) pc.egress = [{ port: eg, tagged: false, rewrite: rewrite + "sent untagged (routed port)", frame: { vlan: undefined } }];
       }
       if (!pc.egress.length && !pc.drop) pc.drop = { stage: "a_l3", reason: `egress for ${n.rif} has no active port` };
       rec.step({ kind: "data", title: `L3: LPM ${r} → next hop ${nhIp === dst ? "(directly connected)" : nhIp} via ${n.rif}`, detail: `Host table hit: ${nhIp} is at ${n.mac}. ${rewrite}`, nodes: ["asic"], asic: ["a_l3"] });
@@ -586,6 +658,12 @@ export function injectPacket(ctx: Ctx, spec: PacketSpec): PacketResult {
           q.pkts += served[e.port];
           q.drops += N - served[e.port];
           outPorts.push(e.port);
+          if (served[e.port] > 0) {
+            const inner: Partial<FrameInfo> = pc.fromVtep ? { srcMac: pc.smac, dstMac: pc.dmac, vxlan: undefined, info: "ICMP echo request (decapsulated inner frame)" } : {};
+            const f: FrameInfo = { ...frameOf(spec), ...inner, ...pc.rw, ...e.frame };
+            observe(st, "egress", "tx", e.port, f, served[e.port]);
+            mirrorCopy(st, e.port, "tx", f, served[e.port]);
+          }
         }
       },
     );
@@ -613,7 +691,7 @@ export function injectPacket(ctx: Ctx, spec: PacketSpec): PacketResult {
 
 /* =============================================================== CPU side */
 
-function cpuTx(ctx: Ctx, app: string, ports: string[], summary: string): void {
+function cpuTx(ctx: Ctx, app: string, ports: string[], summary: string, frame: FrameInfo): void {
   const { st } = ctx;
   const live = ports.filter((p) => getRow(st, "HW_PORT", p)?.oper === "up");
   if (!live.length) return;
@@ -629,10 +707,11 @@ function cpuTx(ctx: Ctx, app: string, ports: string[], summary: string): void {
     () => {
       for (const p of live) {
         st.counters.ports[p].txPkts += 1;
-        st.counters.ports[p].txBytes += 64;
-        st.captures.push({ iface: p, dir: "tx", summary });
+        st.counters.ports[p].txBytes += frame.len;
+        observe(st, "cpu", "tx", p, frame);
+        observe(st, "egress", "tx", p, frame);
+        mirrorCopy(st, p, "tx", frame, 1);
       }
-      st.captures = st.captures.slice(-200);
     },
   );
 }
@@ -671,8 +750,7 @@ function deliverToCpu(ctx: Ctx, spec: PacketSpec, pc: PC, N: number): string {
     () => {
       const q = (st.counters.cpu[qname] ??= { pkts: 0, drops: 0 });
       q.pkts += N;
-      st.captures.push({ iface: spec.inPort, dir: "rx", summary: describe(spec) });
-      st.captures = st.captures.slice(-200);
+      observe(st, "cpu", "rx", spec.inPort, frameOf(spec), N, pc.vid);
     },
   );
   const ownOn = (ip: string) => localAddrs(st).find((a) => a.ip === ip && (a.ifn === ifn || pc.vid === undefined));
@@ -691,7 +769,19 @@ function deliverToCpu(ctx: Ctx, spec: PacketSpec, pc: PC, N: number): string {
         return "copied to CPU, ignored by kernel";
       }
       neighLearnFlow(ctx, own.ifn, spec.srcIp, pc.smac);
-      cpuTx(ctx, "netdev", [spec.inPort], cpu.trap === "arp_request" ? `ARP reply ${spec.dstIp} is-at ${st.routerMac}` : `ICMPv6 NA ${spec.dstIp} is-at ${st.routerMac}`);
+      const v6 = cpu.trap !== "arp_request";
+      cpuTx(ctx, "netdev", [spec.inPort], v6 ? `ICMPv6 NA ${spec.dstIp} is-at ${st.routerMac}` : `ARP reply ${spec.dstIp} is-at ${st.routerMac}`, {
+        srcMac: st.routerMac,
+        dstMac: pc.smac,
+        vlan: spec.tagged ? spec.vlan : undefined,
+        ethertype: v6 ? "IPv6" : "ARP",
+        srcIp: spec.dstIp,
+        dstIp: spec.srcIp,
+        proto: v6 ? "icmp6" : undefined,
+        ttl: v6 ? 255 : undefined,
+        len: v6 ? 86 : 60,
+        info: v6 ? `ICMP6, neighbor advertisement, tgt is ${spec.dstIp}, length 32` : `ARP, Reply ${spec.dstIp} is-at ${st.routerMac}, length 46`,
+      });
       return `kernel answered and learned ${spec.srcIp}`;
     }
     case "arp_response": {
@@ -725,16 +815,30 @@ function deliverToCpu(ctx: Ctx, spec: PacketSpec, pc: PC, N: number): string {
       rec.step({ kind: "control", title: `ospfd: neighbour ${spec.srcIp} → Init`, detail: "Hello received; the state becomes 2-Way once the neighbour lists our router-id in its own hello, then DBD/LSA exchange and SPF follow.", nodes: ["netdev", "ospfd"] }, () =>
         setRow(st, "DAEMON", `ospf|neighbor|${spec.srcIp}`, { state: "Init", area: getRow(st, "DAEMON", net)!.area }),
       );
-      cpuTx(ctx, "ospfd", [spec.inPort], "OSPF Hello (CPU-originated) to 224.0.0.5");
+      const own = localAddrs(st).find((a) => inPrefix(spec.srcIp, networkOf(a.prefix)));
+      cpuTx(ctx, "ospfd", [spec.inPort], "OSPF Hello (CPU-originated) to 224.0.0.5", { srcMac: st.routerMac, dstMac: "01:00:5e:00:00:05", ethertype: "IPv4", srcIp: own?.ip ?? "0.0.0.0", dstIp: "224.0.0.5", ttl: 1, dscp: 48, proto: "ospf", len: 82, info: "OSPFv2, Hello, length 48" });
       return "ospfd neighbour Init";
     }
     case "ip2me": {
       const icmp = spec.protocol === "icmp" || spec.protocol === "icmpv6";
-      cpuTx(ctx, "netdev", [spec.inPort], icmp ? `ICMP echo reply ${spec.dstIp} → ${spec.srcIp}` : `TCP RST / ICMP port-unreachable to ${spec.srcIp}`);
+      cpuTx(ctx, "netdev", [spec.inPort], icmp ? `ICMP echo reply ${spec.dstIp} → ${spec.srcIp}` : `TCP RST / ICMP port-unreachable to ${spec.srcIp}`, {
+        srcMac: st.routerMac,
+        dstMac: pc.smac,
+        vlan: spec.tagged ? spec.vlan : undefined,
+        ethertype: isV6(spec.srcIp) ? "IPv6" : "IPv4",
+        srcIp: spec.dstIp,
+        dstIp: spec.srcIp,
+        ttl: 64,
+        proto: icmp ? "icmp" : "tcp",
+        l4Dst: icmp ? undefined : SPORT,
+        len: icmp ? spec.size : 54,
+        info: icmp ? `ICMP echo reply, id 1, seq 1, length ${spec.size - 34}` : "Flags [R.], seq 0, ack 1001, win 0, length 0",
+      });
       return icmp ? "kernel replied to ping" : "kernel: no listener";
     }
     case "ttl_error":
-      cpuTx(ctx, "netdev", [spec.inPort], `ICMP Time Exceeded → ${spec.srcIp}`);
+      const gw = localAddrs(st).find((a) => inPrefix(spec.srcIp, networkOf(a.prefix)));
+      cpuTx(ctx, "netdev", [spec.inPort], `ICMP Time Exceeded → ${spec.srcIp}`, { srcMac: st.routerMac, dstMac: pc.smac, vlan: spec.tagged ? spec.vlan : undefined, ethertype: "IPv4", srcIp: gw?.ip ?? "0.0.0.0", dstIp: spec.srcIp, ttl: 64, proto: "icmp", len: 70, info: `ICMP time exceeded in-transit, length 36` });
       return "kernel sent ICMP Time Exceeded";
     case "glean": {
       const t = pc.neighTarget!;
@@ -742,7 +846,19 @@ function deliverToCpu(ctx: Ctx, spec: PacketSpec, pc: PC, N: number): string {
       rec.step({ kind: "cpu", title: `Kernel: neighbour ${t.ip} INCOMPLETE — resolving`, detail: "The punted packet is queued in the kernel while it sends ARP/NS. Until the reply arrives and NeighOrch programs the host entry, every such packet is punted (CoPP protects the CPU).", nodes: ["netdev"] }, () =>
         setRow(st, "KERNEL", `neigh|${t.ip}`, { lladdr: "", dev: t.rif, state: "INCOMPLETE" }),
       );
-      cpuTx(ctx, "netdev", ports, isV6(t.ip) ? `ICMPv6 NS who-has ${t.ip}` : `ARP who-has ${t.ip} tell ${localAddrs(st).find((a) => a.ifn === t.rif)?.ip ?? "?"}`);
+      const me = localAddrs(st).find((a) => a.ifn === t.rif && isV6(a.ip) === isV6(t.ip))?.ip ?? "?";
+      const vtag = (p: string) => (t.rif.startsWith("Vlan") && getRow(st, "HW_VLAN", `${t.rif.slice(4)}|${p}`)?.mode === "tagged" ? Number(t.rif.slice(4)) : undefined);
+      cpuTx(ctx, "netdev", ports, isV6(t.ip) ? `ICMPv6 NS who-has ${t.ip}` : `ARP who-has ${t.ip} tell ${me}`, {
+        srcMac: st.routerMac,
+        dstMac: isV6(t.ip) ? "33:33:ff:00:00:01" : "ff:ff:ff:ff:ff:ff",
+        vlan: ports.length ? vtag(ports[0]) : undefined,
+        ethertype: isV6(t.ip) ? "IPv6" : "ARP",
+        srcIp: me,
+        dstIp: t.ip,
+        proto: isV6(t.ip) ? "icmp6" : undefined,
+        len: isV6(t.ip) ? 86 : 60,
+        info: isV6(t.ip) ? `ICMP6, neighbor solicitation, who has ${t.ip}, length 32` : `ARP, Request who-has ${t.ip} tell ${me}, length 46`,
+      });
       return `punted: resolving ${t.ip}`;
     }
   }
@@ -766,6 +882,8 @@ function exportSamples(ctx: Ctx, n: number): void {
     },
     () => {
       st.counters.sflowDatagrams += cols.length;
+      for (const c of cols)
+        observe(st, "cpu", "tx", "eth0", { srcMac: "0c:42:a1:5e:00:00", dstMac: "00:00:5e:00:01:01", ethertype: "IPv4", srcIp: "10.250.0.10", dstIp: c.ip, ttl: 64, proto: "udp", l4Dst: Number(c.port), len: 90 + n * 128, info: `sFlowv5, IPv4 agent 10.250.0.10, agent-id 0, seqnum ${st.counters.sflowDatagrams}, uptime 0, samples ${n}, length ${48 + n * 128}` });
       setRow(st, "DAEMON", "hsflowd|stats", { samples: String(st.counters.sflowSamples), datagrams: String(st.counters.sflowDatagrams) });
     },
   );
