@@ -15,7 +15,7 @@ export default function LabHome() {
       </header>
       <main className="mx-auto max-w-6xl p-4">
         <p className="mb-3 text-xs text-muted">
-          Each session is one simulated SONiC switch running on the server. Open the same session in as many tabs or browsers as you like — CLI, hardware views, captures and tables all stay in sync.
+          Each session is one simulated SONiC switch. Open the same session in as many tabs as you like — CLI, hardware views, captures and tables all stay in sync.
         </p>
         <SessionDirectory />
       </main>

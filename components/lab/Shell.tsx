@@ -179,6 +179,7 @@ function GlobalSearch({ sessionId }: { sessionId: string }) {
 function Header({ sessionId, theme, setTheme, onMenu }: { sessionId: string; theme: string; setTheme(t: string): void; onMenu(): void }) {
   const meta = useArch((s) => s.meta);
   const conn = useArch((s) => s.conn);
+  const mode = useArch((s) => s.mode);
   const vendor = useArch((s) => s.vendor);
   const faults = useArch((s) => s.faults);
   const ready = useArch((s) => s.live.dbs.STATE_DB?.["FEATURE|system"]?.state === "ready");
@@ -229,7 +230,16 @@ function Header({ sessionId, theme, setTheme, onMenu }: { sessionId: string; the
         {meta && <Countdown until={meta.expiresAt} />}
       </div>
       <div className="ml-auto flex items-center gap-2">
-        <span className="flex items-center gap-1.5 text-[11px] text-muted" title={`WebSocket: ${conn}`} data-testid="conn-status">
+        {mode === "local" && (
+          <span
+            className="rounded border border-sky-500/50 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-500"
+            title="No session server behind this site (e.g. Vercel), so the switch runs in your browser. Tabs of this browser share the session; other browsers/devices do not, and traffic streams run only while a tab of the session is open. Deploy with the Dockerfile / render.yaml for full server-side sessions."
+            data-testid="browser-mode"
+          >
+            BROWSER MODE
+          </span>
+        )}
+        <span className="flex items-center gap-1.5 text-[11px] text-muted" title={mode === "local" ? `browser tabs: ${conn}` : `WebSocket: ${conn}`} data-testid="conn-status">
           <span className={`h-2 w-2 rounded-full ${connCls}`} />
           {connTxt}
         </span>

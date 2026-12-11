@@ -7,6 +7,7 @@
  */
 import { create } from "zustand";
 import { SessionConnection, ConnStatus } from "./client";
+import { LocalConnection, backendMode } from "./local";
 import type { PacketResult } from "./packet";
 import type { CaptureInfo, CaptureMode, ClientMsg, FullState, LiveState, SessionEvent, SessionMeta, StreamInfo, TermLine, TrafficBatch, WireStep } from "./protocol";
 import { defaultPacket } from "./scenarios";
@@ -41,6 +42,8 @@ interface ArchState {
   sessionId: string | null;
   meta: SessionMeta | null;
   conn: ConnStatus | "idle";
+  /** "server": shared via the session server · "local": browser mode (no session server, e.g. Vercel) */
+  mode: "server" | "local" | null;
   connDetail?: string;
   error?: string;
   loaded: boolean;
@@ -100,7 +103,7 @@ interface ArchState {
   toggleKind(k: string): void;
 }
 
-let conn: SessionConnection | null = null;
+let conn: SessionConnection | LocalConnection | null = null;
 
 const empty: Snapshot = { dbs: {} as Dbs, counters: { ports: {}, queues: {}, cpu: {}, acl: {}, sflowSamples: 0, sflowDatagrams: 0, sampleSeq: {} } };
 
@@ -179,6 +182,7 @@ export const useArch = create<ArchState>((set, get) => {
     sessionId: null,
     meta: null,
     conn: "idle",
+    mode: null,
     loaded: false,
     vendor: VENDORS.broadcom,
     faults: [],
@@ -206,12 +210,18 @@ export const useArch = create<ArchState>((set, get) => {
     connect(sessionId) {
       if (get().sessionId === sessionId && conn) return;
       conn?.close();
+      conn = null;
       set({ sessionId, loaded: false, conn: "connecting", log: [], events: [], term: [], meta: null, error: undefined });
-      conn = new SessionConnection(sessionId, {
+      const handlers = {
         welcome,
         event,
-        status: (c, d) => set({ conn: c, connDetail: d }),
-        error: (m) => set({ error: m }),
+        status: (c: ConnStatus, d?: string) => set({ conn: c, connDetail: d }),
+        error: (m: string) => set({ error: m }),
+      };
+      void backendMode().then((mode) => {
+        if (get().sessionId !== sessionId || conn) return;
+        set({ mode });
+        conn = mode === "server" ? new SessionConnection(sessionId, handlers) : new LocalConnection(sessionId, handlers);
       });
     },
     disconnect() {

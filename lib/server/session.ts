@@ -73,6 +73,7 @@ export class Session {
   private fg?: string;
   private obsSeen = 0;
   private timer?: ReturnType<typeof setInterval>;
+  private lastTick?: number;
   private nid = 0;
 
   constructor(
@@ -426,6 +427,7 @@ export class Session {
       clearInterval(this.timer);
       this.timer = undefined;
     }
+    if (!need) this.lastTick = undefined;
   }
 
   /** One traffic window: every running stream injects one aggregated batch (counters stay exact). */
@@ -433,7 +435,10 @@ export class Session {
     const running = [...this.streams.values()].filter((s) => s.running);
     if (!running.length) return this.ensureTimer();
     this.sim.newTrafficWindow();
-    const dt = this.limits.tickMs / 1000;
+    // real elapsed time, so throttled timers (background browser tabs) still send the right packet count
+    const now = Date.now();
+    const dt = Math.min(60, Math.max(0.05, (now - (this.lastTick ?? now - this.limits.tickMs)) / 1000));
+    this.lastTick = now;
     for (const s of running) {
       let n = Math.max(1, Math.round(s.pps * dt));
       if (s.limit) n = Math.min(n, s.limit - s.sent);

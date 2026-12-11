@@ -17,6 +17,7 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
   const router = useRouter();
   const [list, setList] = useState<SessionMeta[] | null>(null);
   const [ttl, setTtl] = useState(24);
+  const [local, setLocal] = useState(false);
   const [err, setErr] = useState<string>();
   const [name, setName] = useState("");
   const [vendor, setVendor] = useState("broadcom");
@@ -28,6 +29,7 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
       .then((r) => {
         setList(r.sessions);
         setTtl(r.server.ttlHours);
+        setLocal(r.server.mode === "local");
       })
       .catch((e) => setErr(String(e.message ?? e)));
   }, []);
@@ -92,7 +94,7 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
             <button onClick={doJoin} className="btn w-full text-center">
               Join
             </button>
-            <p className="text-[11px] text-muted">Any tab or browser that opens the same ID connects to the same virtual switch.</p>
+            <p className="text-[11px] text-muted">{local ? "Any tab of this browser that opens the same ID connects to the same virtual switch." : "Any tab or browser that opens the same ID connects to the same virtual switch."}</p>
           </div>
         </Section>
         <Section title="Import">
@@ -103,7 +105,12 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
           <p className="mt-2 text-[11px] text-muted">Restores a previously exported session as a new session with a new ID and a fresh {ttl}-hour lifetime.</p>
         </Section>
       </div>
-      <Section title={`Sessions on this server (${list?.length ?? "…"})`} actions={<button className="text-[11px] text-muted hover:text-accent-2" onClick={load}>refresh</button>}>
+      {local && (
+        <div className="rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-600 dark:text-sky-400" data-testid="browser-mode-note">
+          <b>Browser mode:</b> this site has no session server (for example it is hosted on Vercel), so each switch runs inside your browser and is saved there. Tabs of this browser share a session; other browsers and devices don&apos;t see it, and traffic streams run only while one of its tabs is open. Deploy with the Dockerfile / render.yaml for shared server-side sessions.
+        </div>
+      )}
+      <Section title={`Sessions ${local ? "in this browser" : "on this server"} (${list?.length ?? "…"})`} actions={<button className="text-[11px] text-muted hover:text-accent-2" onClick={load}>refresh</button>}>
         {!list ? (
           <div className="text-xs text-muted">Loading…</div>
         ) : !list.length ? (
