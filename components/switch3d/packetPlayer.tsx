@@ -91,6 +91,37 @@ export function PacketCaption({ p, idleHint }: { p: PacketPlayer; idleHint: stri
   );
 }
 
+/** Compact one-row toolbar: current hop (while animating), speed, replay and an optional extra control. */
+export function PacketToolbar({ p, extra }: { p: PacketPlayer; extra?: React.ReactNode }) {
+  return (
+    <div className="flex h-7 max-w-full items-center gap-1.5 rounded-md border border-edge bg-panel/90 px-1.5 text-[11px] shadow">
+      {p.hop && (
+        <>
+          <span className="shrink-0 whitespace-nowrap rounded px-1.5 font-semibold text-black" style={{ background: p.hop.color }}>
+            {p.hop.label}
+          </span>
+          <span className="min-w-0 max-w-[420px] truncate font-mono text-[#c9d3de]" title={p.hop.text}>
+            {p.index + 1}/{p.hops.length} · {p.hop.text}
+          </span>
+        </>
+      )}
+      <span className="flex shrink-0 overflow-hidden rounded border border-edge" role="group" aria-label="Animation speed">
+        {[0.5, 1, 2].map((v) => (
+          <button key={v} onClick={() => p.setSpeed(v)} title={`Animation speed ${v}×`} className={`px-1.5 ${p.speed === v ? "bg-accent-2/20 text-accent-2" : "text-[#8b98a5] hover:text-[#e6edf3]"}`}>
+            {v}×
+          </button>
+        ))}
+      </span>
+      {p.hops.length > 0 && (
+        <button onClick={p.replay} title={`Replay the last command's ${p.hops.length} hops`} className="shrink-0 whitespace-nowrap rounded border border-edge px-1.5 text-[#8b98a5] hover:text-accent-2">
+          ↻
+        </button>
+      )}
+      {extra}
+    </div>
+  );
+}
+
 /** The moving labelled packet on an SVG path (forward = from the path's start). */
 export function PacketOnPath({ hop, path, forward, ms, animKey }: { hop: PacketHop; path: string; forward: boolean; ms: number; animKey: string }) {
   return (

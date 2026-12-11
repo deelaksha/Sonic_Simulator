@@ -11,7 +11,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
 import { ChassisKind, chassisKind, peerOf, portViews, PortView, routeSummary } from "@/lib/switch3d/model";
-import { PacketCaption, PacketOnPath, usePacketPlayer } from "./packetPlayer";
+import { PacketOnPath, PacketToolbar, usePacketPlayer } from "./packetPlayer";
+import { ConfigChangesPanel } from "./ConfigChangesPanel";
 import { CableColorPicker } from "./CableColorPicker";
 import { CSS } from "./styles";
 import { FaceProps, InternetFace, RouterFace, ServerRear, SwitchFace } from "./faces";
@@ -80,6 +81,10 @@ export function RealisticScene() {
   // Click a cable to recolour it.
   const [picker, setPicker] = useState<{ id: string; x: number; y: number; title: string } | null>(null);
   const { active, sent } = useActivity();
+  const [showChanges, setShowChanges] = useState(false);
+  const [showRoute, setShowRoute] = useState(true);
+  const changeCount = useLabStore((s) => s.configChanges.length);
+  const maximized = useLabStore((s) => s.mainMaximized);
 
   // Packet animation (shared with the topology view): replay the last command hop by hop.
   const player = usePacketPlayer();
@@ -133,7 +138,8 @@ export function RealisticScene() {
     const content = wrap.current;
     if (!vp || !content) return;
     const z = Math.max(0.25, Math.min(1, (vp.clientWidth - 24) / content.scrollWidth, (vp.clientHeight - 24) / content.scrollHeight));
-    setView({ z, x: (vp.clientWidth - content.scrollWidth * z) / 2, y: 12 });
+    // centred both ways (the toolbar row on top stays clear)
+    setView({ z, x: (vp.clientWidth - content.scrollWidth * z) / 2, y: Math.max(12, (vp.clientHeight - content.scrollHeight * z) / 2) });
   };
   const zoomAt = (factor: number, cx?: number, cy?: number) =>
     setView((v) => {
@@ -212,12 +218,14 @@ export function RealisticScene() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [net.connections, devices.length, sceneOrder]);
 
-  // Fit the scene when it opens and whenever devices are added or removed.
+  // Fit the scene when it opens, whenever devices are added or removed, and when
+  // entering / leaving full screen (the viewport size changes).
   useEffect(() => {
-    const t = setTimeout(fit, 50);
-    return () => clearTimeout(t);
+    // fit again once side panels have finished their 300 ms width transition
+    const ts = [50, 400].map((ms) => setTimeout(fit, ms));
+    return () => ts.forEach(clearTimeout);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [devices.length]);
+  }, [devices.length, maximized]);
 
   if (!devices.length) {
     return <div className="flex h-full items-center justify-center text-sm text-[#6b7789]">Load a lab to see it as real hardware.</div>;
@@ -258,27 +266,60 @@ export function RealisticScene() {
           Fit
         </button>
       </div>
-      <div data-overlay className="absolute bottom-3 left-3 z-30 rounded border border-edge bg-panel/80 px-2 py-1 text-[10px] text-[#8b98a5]">
-        drag background to pan · scroll to zoom · drag a unit / PC to rearrange · click a device to select · click a cable to colour it
+      <div
+        data-overlay
+        className="absolute bottom-3 left-3 z-30 flex h-6 w-6 cursor-help items-center justify-center rounded-full border border-edge bg-panel/80 text-[11px] text-[#8b98a5]"
+        title="Drag the background to pan · scroll to zoom · drag a unit / PC to rearrange · click a device to select it (the terminal follows) · click a cable to colour it"
+        aria-label="How to use this view"
+      >
+        ?
       </div>
-      <div data-overlay className="absolute left-1/2 top-12 z-30 w-[min(820px,92%)] -translate-x-1/2">
-          <PacketCaption p={player} idleHint="Run ping (or traceroute) in the terminal to watch the packets travel and the route light up. Click a device to select it." />
-          {route.length > 0 && (
-            <div className="mt-1.5 rounded-md border border-edge bg-panel/90 px-3 py-1.5 text-[11px] shadow">
-              <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#5f6b7a]">Route (numbers on the cables = order of first use)</div>
-              {route.map((r) => (
-                <div key={r.label} className="flex gap-2">
-                  <span className="w-24 shrink-0 font-semibold" style={{ color: r.color }}>
-                    {r.label}
-                  </span>
-                  <span className="font-mono text-[#c9d3de]">{r.paths.join("  ·  ")}</span>
-                </div>
-              ))}
-            </div>
-          )}
+      {/* compact toolbar: packet animation (hop, speed, replay) + route toggle */}
+      <div data-overlay className="absolute left-1/2 top-2.5 z-30 flex max-w-[calc(100%-440px)] min-w-0 -translate-x-1/2 flex-col items-center">
+        <PacketToolbar
+          p={player}
+          extra={
+            route.length > 0 && (
+              <button onClick={() => setShowRoute(!showRoute)} className={`shrink-0 rounded border px-1.5 ${showRoute ? "border-accent-2/60 text-accent-2" : "border-edge text-[#8b98a5]"}`} title="Show / hide the route of the last command">
+                route
+              </button>
+            )
+          }
+        />
+        {showRoute && route.length > 0 && (
+          <div className="mt-1 max-w-full rounded-md border border-edge bg-panel/90 px-2.5 py-1 text-[10.5px] shadow">
+            <div className="mb-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#5f6b7a]">Route (numbers on the cables = order of first use)</div>
+            {route.map((r) => (
+              <div key={r.label} className="flex gap-2">
+                <span className="w-24 shrink-0 font-semibold" style={{ color: r.color }}>
+                  {r.label}
+                </span>
+                <span className="truncate font-mono text-[#c9d3de]" title={r.paths.join("  ·  ")}>
+                  {r.paths.join("  ·  ")}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
+      {/* configuration changes (top-right, under the full-screen button) */}
+      <button
+        data-overlay
+        onClick={() => setShowChanges(!showChanges)}
+        className={`absolute right-3 top-11 z-30 flex items-center gap-1 rounded border px-2 py-1 text-[11px] shadow ${showChanges ? "border-accent-2 bg-accent-2/15 text-accent-2" : "border-edge bg-panel/90 text-[#8b98a5] hover:border-accent-2 hover:text-accent-2"}`}
+        title="Configuration changes made in this session"
+        data-testid="config-changes-btn"
+      >
+        ⚙ Config Changes
+        {changeCount > 0 && <span className="rounded bg-accent-2/25 px-1 text-[10px] text-accent-2">{changeCount}</span>}
+      </button>
+      {showChanges && (
+        <div onWheel={(e) => e.stopPropagation()}>
+          <ConfigChangesPanel onClose={() => setShowChanges(false)} />
+        </div>
+      )}
       <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
-      <div ref={wrap} className="relative flex min-w-max flex-col items-center gap-6 px-10 pb-10 pt-28">
+      <div ref={wrap} className="relative flex min-w-max flex-col items-center gap-6 px-10 pb-10 pt-12">
         {/* rack */}
         <div ref={rackRef} className="relative flex flex-col items-center rounded-md border border-[#1f2633] bg-[#090b0f] px-7 pb-4 pt-3 shadow-2xl">
           <div className="absolute inset-y-2 left-2 w-3 rounded-sm bg-[repeating-linear-gradient(180deg,#2a313d_0_6px,#0a0c10_6px_10px)]" />

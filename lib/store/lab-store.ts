@@ -30,7 +30,11 @@ import { isValidMac, isUnicast, normalizeMac } from "../models/mac";
 import { CloudSyncStatus } from "../firebase/types";
 import { saveSession, loadSession, deleteSession } from "../firebase/session-service";
 import { getAppStorage } from "../firebase/storage-fallback";
+import { ConfigChange, diffConfig, projectConfig } from "./config-changes";
 
+const CONFIG_CHANGE_LIMIT = 500;
+let configChangeSeq = 0;
+const nextConfigChangeId = () => ++configChangeSeq;
 const CAPTURE_LIMIT = 4000; // room for steady control traffic (STP BPDUs, LLDP, OSPF…) plus the last commands
 
 export interface TerminalLine {
@@ -127,6 +131,9 @@ interface LabState {
   /** Run KLISH lines on a switch from a fresh `exec` stack (GUI-driven config);
    *  the transcript is echoed into that switch's terminal (unless `silent`). Returns error lines. */
   runCliScript(deviceId: string, lines: string[], opts?: { silent?: boolean }): OutputLine[];
+  /** Configuration changes made in this lab (newest last), for the Config Changes panel. */
+  configChanges: ConfigChange[];
+  clearConfigChanges(): void;
 
   // traffic generator + sFlow agent (wall-clock driven)
   /** Start generating traffic; returns an error message or null. */
@@ -725,6 +732,10 @@ export const useLabStore = create<LabState>((set, get) => {
   deviceViewId: null,
   canvasMode: "topology",
   mainMaximized: false,
+  configChanges: [],
+  clearConfigChanges() {
+    set({ configChanges: [] });
+  },
   packetAnim: { index: -1, speed: 1, run: 0 },
   sceneOrder: [],
   events: [],
@@ -939,6 +950,7 @@ export const useLabStore = create<LabState>((set, get) => {
     const device = draft.devices[deviceId];
     if (!device) return { output: [], clear: false };
 
+    const before = projectConfig(state.network.devices[deviceId]);
     const captures = [...state.captures];
     const fresh: CaptureRecord[] = [];
     const ctx: CommandContext = {
@@ -986,8 +998,16 @@ export const useLabStore = create<LabState>((set, get) => {
       nextStack = r.toBash ? [] : r.stack;
     }
 
+    const changes = diffConfig(
+      before,
+      projectConfig(device),
+      { deviceId, deviceName: device.name, command: input, ts: Date.now(), inConfigMode: stack.length > 1, output },
+      nextConfigChangeId,
+    );
+
     // Side effects only — the shell renders the output itself (possibly streamed).
     set({
+      configChanges: changes.length ? [...state.configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) : state.configChanges,
       network: draft,
       captures: captures.slice(-CAPTURE_LIMIT),
       events: events ?? state.events,
@@ -1008,6 +1028,7 @@ export const useLabStore = create<LabState>((set, get) => {
     const draft = structuredClone(get().network);
     const device = draft.devices[deviceId];
     if (!device) return [];
+    const before = projectConfig(get().network.devices[deviceId]);
     const ctx: CommandContext = {
       device,
       network: draft,
@@ -1032,7 +1053,8 @@ export const useLabStore = create<LabState>((set, get) => {
       }
       stack = r.toBash ? ["exec"] : r.stack;
     }
-    set({ network: draft });
+    const changes = diffConfig(before, projectConfig(device), { deviceId, deviceName: device.name, command: `${lines.join(" ; ")}  (applied from the GUI)`, ts: Date.now(), inConfigMode: true, output: errors }, nextConfigChangeId);
+    set({ network: draft, configChanges: changes.length ? [...get().configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) : get().configChanges });
     if (!opts?.silent) get().appendTerminal(deviceId, transcript);
     return errors;
   },
@@ -1221,6 +1243,7 @@ export const useLabStore = create<LabState>((set, get) => {
       terminals: {},
       terminalHistory: {},
       cliMode: {},
+      configChanges: [],
       selectedDeviceId: undefined,
       selectedEventId: undefined,
       playback: { index: 0, playing: false },
@@ -1415,6 +1438,7 @@ export const useLabStore = create<LabState>((set, get) => {
         captures: [],
         terminals: {},
         terminalHistory: {},
+        configChanges: [],
         selectedDeviceId: undefined,
         selectedEventId: undefined,
         playback: { index: 0, playing: false },

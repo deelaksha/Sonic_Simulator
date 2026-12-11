@@ -112,6 +112,84 @@ function EdgeTab({ open, onClick, label }: { open: boolean; onClick(): void; lab
   );
 }
 
+const FS_TERM_KEY = "lab-fs-terminal";
+
+/**
+ * Terminal docked at the bottom of the full-screen realistic view: the same
+ * <Terminal/> (same store, history and selected device), collapsible and
+ * resizable, with a device picker so you never have to leave full screen.
+ */
+function FullscreenTerminalDock() {
+  const devices = useLabStore((s) => s.network.devices);
+  const selectedId = useLabStore((s) => s.selectedDeviceId);
+  const select = useLabStore((s) => s.selectDevice);
+  const [st, setSt] = useState({ open: true, h: 260 });
+  useEffect(() => {
+    try {
+      setSt((x) => ({ ...x, ...JSON.parse(localStorage.getItem(FS_TERM_KEY) ?? "{}") }));
+    } catch {}
+  }, []);
+  const save = (next: { open: boolean; h: number }) => {
+    setSt(next);
+    try {
+      localStorage.setItem(FS_TERM_KEY, JSON.stringify(next));
+    } catch {}
+  };
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = st.h;
+    let last = startH;
+    const move = (ev: PointerEvent) => {
+      last = Math.min(window.innerHeight - 160, Math.max(120, startH + startY - ev.clientY));
+      setSt((x) => ({ ...x, h: last }));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.style.userSelect = "";
+      save({ open: true, h: Math.round(last) });
+    };
+    document.body.style.userSelect = "none";
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const list = Object.values(devices)
+    .filter((d) => d.type !== "internet")
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <div className="relative flex shrink-0 flex-col border-t border-edge bg-[#0a0d12]" style={st.open ? { height: st.h } : undefined} data-testid="fs-terminal">
+      {st.open && <div onPointerDown={startDrag} title="Drag to resize" className="absolute inset-x-0 -top-1 z-40 h-2 cursor-row-resize hover:bg-accent-2/40" />}
+      <div className="flex items-center gap-2 border-b border-edge bg-panel px-3 py-1">
+        <span className="text-xs font-semibold uppercase tracking-wider text-[#8b98a5]">Terminal</span>
+        <select
+          value={selectedId ?? ""}
+          onChange={(e) => select(e.target.value || undefined)}
+          className="rounded border border-edge bg-panel-2 px-1.5 py-0.5 text-[11px] text-[#e6edf3]"
+          aria-label="Device for the terminal"
+          title="Device the terminal runs on (clicking a device in the view selects it too)"
+        >
+          <option value="">— select a device —</option>
+          {list.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name} ({d.type})
+            </option>
+          ))}
+        </select>
+        <span className="hidden truncate text-[10px] text-[#5f6b7a] md:inline">click a switch or PC in the view to switch device · traffic you run here animates above</span>
+        <button onClick={() => save({ ...st, open: !st.open })} className="ml-auto rounded border border-edge px-2 text-[11px] text-[#8b98a5] hover:text-accent-2" title={st.open ? "Collapse terminal" : "Expand terminal"} aria-label="Toggle terminal">
+          {st.open ? "▾" : "▴ terminal"}
+        </button>
+      </div>
+      {st.open && (
+        <div className="min-h-0 flex-1">
+          <Terminal />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PanelHeader({ title, hint }: { title: string; hint?: string }) {
   return (
     <div className="flex items-center justify-between border-b border-edge bg-panel px-3 py-1.5">
@@ -125,6 +203,12 @@ export default function LabPage() {
   const canvasMode = useLabStore((s) => s.canvasMode);
   const setCanvasMode = useLabStore((s) => s.setCanvasMode);
   const mainMaximized = useLabStore((s) => s.mainMaximized);
+  // Full-screen realistic view: terminal docked inside it, inspector hidden by default for space.
+  const fsTerm = mainMaximized && canvasMode === "realistic";
+  const [fsInspector, setFsInspector] = useState(false);
+  useEffect(() => {
+    if (fsTerm) setFsInspector(false);
+  }, [fsTerm]);
   const setMainMaximized = useLabStore((s) => s.setMainMaximized);
 
   // Esc leaves the full-screen main area (like the terminal's restore).
@@ -288,7 +372,8 @@ export default function LabPage() {
 
         {/* center + right + bottom */}
         <main className="flex min-w-0 flex-1 flex-col">
-          <div className={mainMaximized ? "fixed inset-0 z-[60] flex bg-[#0b0d11]" : "relative flex min-h-0 flex-1"}>
+          <div className={mainMaximized ? "fixed inset-0 z-[60] flex flex-col bg-[#0b0d11]" : "relative flex min-h-0 flex-1 flex-col"}>
+          <div className="relative flex min-h-0 flex-1">
             <section className="relative min-w-0 flex-1">
               {canvasMode === "realistic" ? <RealisticScene /> : <TopologyCanvas />}
               <div className="absolute left-3 top-3 z-30 flex overflow-hidden rounded border border-edge bg-panel/90 text-[11px] shadow">
@@ -310,11 +395,11 @@ export default function LabPage() {
               >
                 {mainMaximized ? "⤡ Restore (Esc)" : "⤢ Full screen"}
               </button>
-              <EdgeTab open={panels.open.inspector} onClick={() => panels.toggle("inspector")} label="Inspector" />
+              <EdgeTab open={fsTerm ? fsInspector : panels.open.inspector} onClick={() => (fsTerm ? setFsInspector(!fsInspector) : panels.toggle("inspector"))} label="Inspector" />
             </section>
             <aside
-              className={`shrink-0 overflow-hidden bg-panel transition-[max-width] duration-300 ease-out ${panels.open.inspector ? "max-w-[30rem] border-l border-edge" : "max-w-0"}`}
-              aria-hidden={!panels.open.inspector}
+              className={`shrink-0 overflow-hidden bg-panel transition-[max-width] duration-300 ease-out ${(fsTerm ? fsInspector : panels.open.inspector) ? "max-w-[30rem] border-l border-edge" : "max-w-0"}`}
+              aria-hidden={!(fsTerm ? fsInspector : panels.open.inspector)}
             >
               <Inspector />
             </aside>
@@ -322,6 +407,8 @@ export default function LabPage() {
             <DeviceView />
             {/* one clock for the packet animation shown in every view */}
             <PacketClock />
+          </div>
+          {fsTerm && <FullscreenTerminalDock />}
           </div>
 
           {/* bottom: terminal + packet timeline */}
@@ -342,7 +429,8 @@ export default function LabPage() {
                 hint={selectedDevice ? selectedDevice.config.hostname : "no device selected"}
               />
               <div className="min-h-0 flex-1">
-                <Terminal />
+                {/* one Terminal at a time: in full-screen realistic view it lives in the dock */}
+                {fsTerm ? <div className="p-3 text-[11px] text-[#5f6b7a]">The terminal is docked in the full-screen view.</div> : <Terminal />}
               </div>
             </section>
             <section
