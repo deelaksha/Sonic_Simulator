@@ -94,6 +94,7 @@ function coreIfLines(dev: Device, i: NetInterface): string[] {
   if (owner) out.push(` channel-group ${owner.name.replace(/^PortChannel/, "")}`);
   // Physical ports always carry admin_status (" no shutdown"/" shutdown"); logical ones print shutdown only.
   const physical = name.startsWith("Ethernet") && !name.includes(".");
+  if (i.mtu) out.push(` mtu ${i.mtu}`);
   if (i.adminState === "down") out.push(" shutdown");
   else if (physical || i.management) out.push(" no shutdown");
   return out;
@@ -101,6 +102,7 @@ function coreIfLines(dev: Device, i: NetInterface): string[] {
 
 function ipLines(i: NetInterface): string[] {
   const out = i.ipv4.map((a, n) => ` ip address ${a.address}/${a.prefix}${n > 0 ? " secondary" : ""}`);
+  if (i.proxyArp) out.push(" ip proxy-arp enable all"); // render_proxy_arp_line
   // The kernel's link-local is not configuration (no INTERFACE key, like config-db.ts).
   for (const a of i.ipv6) if (!isLinkLocal6(a.address)) out.push(` ipv6 address ${a.address}/${a.prefix}`);
   return out;

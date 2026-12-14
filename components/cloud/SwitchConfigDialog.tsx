@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Copy, Download } from "lucide-react";
 import { SwitchConfigDetail } from "@/lib/firebase/types";
 import { Grid } from "@/components/inspector/fields";
-import { downloadText } from "@/components/shell/lab-files";
+import { downloadFile } from "@/components/shell/lab-files";
 import { Dialog, TabBar } from "@/components/ui/kit";
 
 type View = "config" | "ports" | "vlans" | "terminal";
@@ -28,7 +28,7 @@ export function SwitchConfigDialog({ name, switches, onClose }: { name: string; 
         <button className="btn flex items-center gap-1.5 text-xs" onClick={copy}>
           <Copy size={13} /> {copied ? "Copied" : "Copy"}
         </button>
-        <button className="btn flex items-center gap-1.5 text-xs" onClick={() => downloadText(`${sw.hostname || sw.name}_running.cfg`, sw.runningConfigText)}>
+        <button className="btn flex items-center gap-1.5 text-xs" onClick={() => downloadFile(`${sw.hostname || sw.name}_running.cfg`, sw.runningConfigText)}>
           <Download size={13} /> Download
         </button>
       </div>

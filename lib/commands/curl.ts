@@ -1,151 +1,81 @@
 /**
- * HTTP client command (`curl`) — tests web connectivity across the network.
- *
- * Resolves hostnames via DNS (if configured), checks IP routing, verifies reachability,
- * and renders realistic HTTP/1.1 request/response flows.
+ * `curl` — an HTTP/1.1 GET or HEAD over the simulated TCP stack: SYN, request,
+ * answer, FIN are real segments on the cables, and the page is what the server's
+ * nginx sent (lib/protocols/tcp-stack.ts). TLS is not simulated.
  */
 import { CommandHandler, CommandResult, OutputLine, line, err, muted } from "./types";
 import { isValidIpv4 } from "../models/ip";
-import { longestPrefixMatch } from "../models/route";
+import { SimEvent } from "../engine/events";
+import { tcpClose, tcpConnect, tcpSend } from "../protocols/tcp-stack";
+
+const WHY = { refused: "Connection refused", timeout: "Connection timed out", "arp-failed": "No route to host", "no-route": "Network is unreachable", "iface-down": "Network is unreachable", "no-src-ip": "Network is unreachable" };
 
 export const curlCommand: CommandHandler = {
   name: "curl",
-  summary: "Transfer data from or to a server (HTTP client)",
-  usage: "curl [-I|--head] [-v|--verbose] <url>",
+  summary: "Transfer data from a server (HTTP over the simulated TCP)",
+  usage: "curl [-I|--head] [-v|--verbose] [-s|--silent] <url>",
   help: [
     "CURL",
     "",
     "Usage:",
-    "  curl [-I] [-v] <url>",
+    "  curl [-I] [-v] [-s] <url>",
     "",
     "Options:",
     "  -I, --head      Show response headers only",
     "  -v, --verbose   Make the operation talkative (show request and response headers)",
-    "  -s, --silent    Silent mode",
+    "  -s, --silent    Silent mode (no error text)",
+    "",
+    "Servers run nginx on TCP/80. Only http:// works: TLS is not simulated.",
   ],
   run(args, ctx): CommandResult {
-    if (args.length === 0) {
-      return { output: [err("curl: try 'curl --help' for more information")] };
-    }
+    const has = (...names: string[]) => args.some((a) => names.includes(a));
+    const bad = args.find((a) => a.startsWith("-") && !["-I", "--head", "-v", "--verbose", "-s", "--silent"].includes(a));
+    if (bad) return { output: [err(`curl: option ${bad}: is unknown`), err("curl: try 'curl --help' for more information")] };
+    const url = args.find((a) => !a.startsWith("-"));
+    if (!url) return { output: [err("curl: try 'curl --help' for more information")] };
 
-    let headOnly = false;
-    let verbose = false;
-    let url = "";
+    const fail = (code: number, text: string, events?: SimEvent[]): CommandResult => ({ output: has("-s", "--silent") ? [] : [err(`curl: (${code}) ${text}`)], events });
+    const m = /^(?:(\w+):\/\/)?([^/:?#]+)(?::(\d+))?([^#]*)/.exec(url);
+    if (!m) return fail(3, "URL rejected: Malformed input to a URL function");
+    const [, scheme = "http", host, portText, rest] = m;
+    if (scheme.toLowerCase() === "https") return fail(35, "(simulator) TLS is not simulated — use http://");
+    if (scheme.toLowerCase() !== "http") return fail(1, `Protocol "${scheme}" not supported`);
+    const port = Number(portText ?? 80);
+    const path = rest.startsWith("/") ? rest : `/${rest}`;
 
-    for (const a of args) {
-      if (a === "-I" || a === "--head") headOnly = true;
-      else if (a === "-v" || a === "--verbose") verbose = true;
-      else if (a === "-s" || a === "--silent") {
-        /* silent */
-      } else if (!a.startsWith("-")) {
-        url = a;
-      }
-    }
-
-    if (!url) {
-      return { output: [err("curl: no URL specified")] };
-    }
-
-    // Parse host from URL
-    let host = url.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0];
-    let path = "/" + (url.replace(/^https?:\/\//i, "").split("/").slice(1).join("/") || "");
-
-    let targetIp = host;
-
-    // If host is a hostname, resolve via DNS
+    const events: SimEvent[] = [];
+    let ip = host;
     if (!isValidIpv4(host)) {
-      const { value: dnsRes } = ctx.runSim((sim) => sim.runDnsResolve(ctx.device.id, host));
-      if (dnsRes.ok && dnsRes.address) {
-        targetIp = dnsRes.address;
-      } else {
-        // Check if there is a device with this name
-        const matchDev = Object.values(ctx.network.devices).find(
-          (d) => d.name.toLowerCase() === host.toLowerCase() || d.config.hostname.toLowerCase() === host.toLowerCase(),
-        );
-        const ifaceWithIp = matchDev?.interfaces.find((i) => i.ipv4.length > 0);
-        if (ifaceWithIp && ifaceWithIp.ipv4[0]) {
-          targetIp = ifaceWithIp.ipv4[0].address;
-        } else {
-          return { output: [err(`curl: (6) Could not resolve host: ${host}`)] };
-        }
-      }
+      const dns = ctx.runSim((sim) => sim.runDnsResolve(ctx.device.id, host));
+      events.push(...dns.events);
+      if (!dns.value.ok || !dns.value.address) return fail(6, `Could not resolve host: ${host}`, events);
+      ip = dns.value.address;
     }
 
-    // Check routing table
-    const routeMatch = longestPrefixMatch(ctx.device.routingTable, targetIp);
-    if (!routeMatch) {
-      return { output: [err(`curl: (7) Failed to connect to ${host}: Network is unreachable`)] };
-    }
-
-    // Verify reachability via ping probe
-    const { value: pingRes, events } = ctx.runSim((sim) => {
-      const p = sim.runPing(ctx.device.id, targetIp, { count: 1 });
-      if (p.received > 0) {
-        sim.emit({
-          type: "HTTP_REQUEST",
-          deviceId: ctx.device.id,
-          deviceName: ctx.device.name,
-          message: `${ctx.device.name}: HTTP GET http://${host}${path} (TCP/80)`,
-          osiLayers: [7],
-        });
-        sim.emit({
-          type: "HTTP_RESPONSE",
-          deviceId: ctx.device.id,
-          deviceName: ctx.device.name,
-          message: `${ctx.device.name}: HTTP/1.1 200 OK from ${host} (${targetIp})`,
-          osiLayers: [7],
-        });
-      }
-      return p;
+    const head = has("-I", "--head");
+    const request = [`${head ? "HEAD" : "GET"} ${path} HTTP/1.1`, `Host: ${host}${portText ? `:${port}` : ""}`, "User-Agent: curl/8.5.0", "Accept: */*"];
+    const r = ctx.runSim((sim) => {
+      const c = tcpConnect(sim, ctx.device, ip, port);
+      if (!c.ok) return c;
+      tcpSend(sim, ctx.device, c.conn, `${request.join("\r\n")}\r\n\r\n`);
+      tcpClose(sim, ctx.device, c.conn);
+      return { ok: true as const, rx: c.conn.rx, timedOut: c.conn.timedOut };
     });
+    events.push(...r.events);
+    if (!r.value.ok) return fail(r.value.reason === "timeout" ? 28 : 7, `Failed to connect to ${host} port ${port}: ${WHY[r.value.reason]}`, events);
 
-    if (pingRes.received === 0) {
-      return { output: [err(`curl: (7) Failed to connect to ${host} port 80: Connection refused`)], events };
-    }
-
+    const { rx } = r.value;
     const out: OutputLine[] = [];
-    const dateStr = new Date().toUTCString();
-    const serverName = `nginx/1.24.0 (SONiC Lab)`;
-    const contentLength = 186;
-
-    if (verbose) {
-      out.push(muted(`* Connected to ${host} (${targetIp}) port 80`));
-      out.push(muted(`> GET ${path} HTTP/1.1`));
-      out.push(muted(`> Host: ${host}`));
-      out.push(muted(`> User-Agent: curl/8.5.0`));
-      out.push(muted(`> Accept: */*`));
-      out.push(muted(`>`));
-      out.push(muted(`< HTTP/1.1 200 OK`));
-      out.push(muted(`< Server: ${serverName}`));
-      out.push(muted(`< Date: ${dateStr}`));
-      out.push(muted(`< Content-Type: text/html; charset=UTF-8`));
-      out.push(muted(`< Content-Length: ${contentLength}`));
-      out.push(muted(`< Connection: keep-alive`));
-      out.push(muted(`<`));
-    }
-
-    if (headOnly) {
-      if (!verbose) {
-        out.push(line("HTTP/1.1 200 OK"));
-        out.push(line(`Server: ${serverName}`));
-        out.push(line(`Date: ${dateStr}`));
-        out.push(line(`Content-Type: text/html; charset=UTF-8`));
-        out.push(line(`Content-Length: ${contentLength}`));
-        out.push(line(`Connection: keep-alive`));
-      }
-      return { output: out, events };
-    }
-
-    out.push(line("<!DOCTYPE html>"));
-    out.push(line("<html>"));
-    out.push(line("<head><title>Welcome to SONiC Lab</title></head>"));
-    out.push(line("<body>"));
-    out.push(line(`<h1>Welcome to SONiC Simulator Web Server!</h1>`));
-    out.push(line(`<p>Host: ${host} (${targetIp})</p>`));
-    out.push(line("<p>Networking Lab simulation active.</p>"));
-    out.push(line("</body>"));
-    out.push(line("</html>"));
-
+    const verbose = has("-v", "--verbose");
+    if (verbose) out.push(muted(`* Connected to ${host} (${ip}) port ${port}`), ...request.map((t) => muted(`> ${t}`)), muted(">"));
+    if (!rx && r.value.timedOut) return { output: [...out, ...fail(28, "Operation timed out with 0 bytes received").output], events };
+    if (!rx) return { output: [...out, ...fail(52, "Empty reply from server").output], events };
+    const end = rx.indexOf("\r\n\r\n");
+    if (!rx.startsWith("HTTP/") || end < 0) return { output: [...out, ...fail(1, "Received HTTP/0.9 when not allowed").output], events };
+    const headers = rx.slice(0, end).split("\r\n");
+    if (verbose) out.push(...headers.map((t) => muted(`< ${t}`)), muted("<"));
+    if (head) out.push(...headers.map((t) => line(t)));
+    else out.push(...rx.slice(end + 4).replace(/\n$/, "").split("\n").map((t) => line(t)));
     return { output: out, events };
   },
 };

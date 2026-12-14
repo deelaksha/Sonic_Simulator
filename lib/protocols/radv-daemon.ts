@@ -31,6 +31,7 @@
  * Every IPv6-enabled interface also gets its EUI-64 link-local, and connected
  * IPv6 routes are kept in sync (switches included) — see ipv6.ts.
  */
+import { mtuOf } from "../models/mtu";
 import { registerDaemon } from "../control/daemon";
 import { Device, findInterface, isHost, isRouter, isSwitch } from "../models/device";
 import { NetInterface } from "../models/interface";
@@ -417,7 +418,7 @@ export function renderIp6Addr(d: Device, nowMs: number): string[] {
     const flags = ["BROADCAST", "MULTICAST"];
     if (iface.adminState === "up") flags.push("UP");
     if (iface.operState === "up") flags.push("LOWER_UP");
-    out.push(`${idx + 1}: ${iface.name}: <${flags.join(",")}> mtu ${isSwitch(d.type) ? 9100 : 1500} state ${iface.operState.toUpperCase()} qlen 1000`);
+    out.push(`${idx + 1}: ${iface.name}: <${flags.join(",")}> mtu ${mtuOf(d, iface)} state ${iface.operState.toUpperCase()} qlen 1000`);
     const sorted = [...iface.ipv6].sort((a, b) => Number(isLinkLocal6(a.address)) - Number(isLinkLocal6(b.address)));
     for (const a of sorted) {
       const ll = isLinkLocal6(a.address);

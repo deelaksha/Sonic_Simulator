@@ -4,8 +4,8 @@ import { openLab } from "./open-lab";
 
 const act = useLabStore.getState;
 
-export function downloadText(name: string, text: string, type = "text/plain") {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+export function downloadFile(name: string, content: string | Uint8Array, type = "text/plain") {
+  const url = URL.createObjectURL(new Blob([content as BlobPart], { type }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
@@ -13,7 +13,7 @@ export function downloadText(name: string, text: string, type = "text/plain") {
   URL.revokeObjectURL(url);
 }
 
-export const exportLab = () => downloadText(`${act().labName.replace(/[^\w.-]+/g, "_") || "lab"}.json`, act().exportLab(), "application/json");
+export const exportLab = () => downloadFile(`${act().labName.replace(/[^\w.-]+/g, "_") || "lab"}.json`, act().exportLab(), "application/json");
 
 /** Choose a lab file and open it. `fail` gets a message when the file is not a lab. */
 export function importLab(fail: (message: string) => void) {

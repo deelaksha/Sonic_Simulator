@@ -73,7 +73,7 @@ describe("ss / netstat & curl commands", () => {
 
     // Test curl GET (full body)
     const resGet = execute("curl http://192.168.1.50", ctx as any);
-    expect(resGet.output.some((o) => o.text.includes("Welcome to SONiC Simulator Web Server!"))).toBe(true);
+    expect(resGet.output.some((o) => o.text.includes("Welcome to nginx!"))).toBe(true);
 
     // Test curl unreachable host
     const resFail = execute("curl http://10.254.254.254", ctx as any);

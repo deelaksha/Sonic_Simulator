@@ -124,10 +124,11 @@ export function transmitIpv4(ctx: SimContext, device: Device, iface: NetInterfac
 
 /** Send a non-IP L2 control frame (e.g. LLDP, EtherType 0x88CC) out of an interface. */
 export function transmitL2(ctx: SimContext, device: Device, iface: NetInterface, dstMac: string, etherType: number, payload: number[], summary: string): void {
+  const id = nextFrameId();
   const frame: Frame = {
-    id: nextFrameId(),
+    id,
     ethernet: { srcMac: iface.mac, dstMac, etherType: "Other", typeCode: etherType },
-    meta: { sizeBytes: Math.max(MIN_FRAME_BYTES, 14 + payload.length + ETH_FCS_BYTES), summary },
+    meta: { sizeBytes: Math.max(MIN_FRAME_BYTES, 14 + payload.length + ETH_FCS_BYTES), summary, packetId: id },
     rawL3: payload,
   };
   ctx.transmit(device.id, iface.id, frame);

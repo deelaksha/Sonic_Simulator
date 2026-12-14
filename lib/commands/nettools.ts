@@ -177,14 +177,15 @@ function ncConnect(o: Opts, ctx: CommandContext): CommandResult {
     if (!ports) return { output: [err(`nc: port range not valid: ${portSpec}`)] };
     for (const port of ports) {
       if (udp) {
-        // No ICMP port-unreachable is generated in the simulator: UDP always "succeeds", like nc -zu with no reply.
         const r = ctx.runSim((sim) => {
           const src = sourceFor(dev, host);
           if (!src.ip) return false;
           return sendIpv4(sim, dev, { src: src.ip, dst: host, udp: { sport: allocPort(dev), dport: port }, payload: [], summary: `UDP probe → ${port}` }).ok;
         });
         collect(events, r.events);
-        if (verbose && r.value) out.push(line(`Connection to ${host} ${port} port [udp/${svc(port)}] succeeded!`, "success"));
+        // No answer means open (or filtered); ICMP port unreachable means closed, and nc says nothing.
+        const closed = r.events.some((e) => e.type === "FRAME_RECEIVED" && e.deviceId === dev.id && e.frame?.icmp?.type === "dest-unreachable");
+        if (verbose && r.value && !closed) out.push(line(`Connection to ${host} ${port} port [udp/${svc(port)}] succeeded!`, "success"));
         continue;
       }
       const r = ctx.runSim((sim) => {

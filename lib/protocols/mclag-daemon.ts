@@ -494,7 +494,7 @@ function applyRemoteArp(d: Device, rt: MclagRt, op: number, ip: string, mac: str
   const iface = ifByName(d, ifname);
   if (!iface || !iface.ipv4.length) return; // no such L3 interface here
   if (iface.ipv4.some((a) => a.address === ip)) return; // "ignoring ARP sync for self ip"
-  const local = d.arpTable.find((e) => e.ip === ip);
+  const local = d.arpTable.find((e) => e.ip === ip && e.interfaceId === iface.id);
   if (local && !installed[ip] && local.state !== "incomplete") return; // learned locally
   learnArp(d, ip, mac, iface.id, { now: nowMs });
   installed[ip] = true;

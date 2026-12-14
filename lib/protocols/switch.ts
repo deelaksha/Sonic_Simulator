@@ -33,16 +33,18 @@ function macTableSnapshot(sw: Device, highlightMac?: string): MacTableRow[] {
 function classifyIngress(iface: NetInterface, frame: Frame): { vid: number | null; drop?: string } {
   const cfg = iface.vlan;
   if (cfg.mode === "access") {
-    if (frame.vlan) return { vid: null, drop: "tagged frame arrived on access port" };
+    // VLAN ID 0 is a priority tag, not a VLAN (802.1Q §6.9.1); the port's own VLAN is accepted tagged too.
+    if (frame.vlan && frame.vlan.vlanId !== 0 && frame.vlan.vlanId !== cfg.accessVlan) return { vid: null, drop: "tagged frame arrived on access port" };
     return { vid: cfg.accessVlan };
   }
   // trunk
-  if (frame.vlan) {
+  if (frame.vlan && frame.vlan.vlanId !== 0) {
     if (!cfg.allowedVlans.includes(frame.vlan.vlanId)) {
       return { vid: null, drop: `VLAN ${frame.vlan.vlanId} not allowed on trunk` };
     }
     return { vid: frame.vlan.vlanId };
   }
+  if (!cfg.allowedVlans.includes(cfg.nativeVlan)) return { vid: null, drop: `untagged frame, VLAN ${cfg.nativeVlan} not allowed on trunk` };
   return { vid: cfg.nativeVlan };
 }
 
@@ -75,7 +77,7 @@ function egressFrame(frame: Frame, egress: NetInterface, vid: number, bridged = 
     }
   } else {
     // Tagged on the wire.
-    out.vlan = { vlanId: vid, priority: 0 };
+    out.vlan = { vlanId: vid, priority: out.vlan?.priority ?? 0 };
     if (!wasTagged) out.meta.sizeBytes += DOT1Q_BYTES;
   }
   return out;
@@ -141,7 +143,7 @@ export function switchForward(
           macTable: macTableSnapshot(sw, src),
         },
       });
-    } else if (existing.interfaceId !== ingress.id) {
+    } else if (existing.interfaceId !== ingress.id && !existing.static) {
       existing.interfaceId = ingress.id; // MAC moved to a new port
       ctx.emit({
         type: "MAC_LEARNED",
@@ -277,7 +279,7 @@ export function bridgeInput(ctx: SimContext, sw: Device, virtualId: string, vid:
   if (!isBroadcast(src) && !isMulticast(src) && src !== NULL_MAC) {
     const existing = sw.macTable.find((e) => normalizeMac(e.mac) === src && e.vlan === vid);
     if (!existing) sw.macTable.push({ mac: src, interfaceId: virtualId, vlan: vid, lastSeenMs: ctx.wallNow() });
-    else {
+    else if (!existing.static) {
       existing.interfaceId = virtualId;
       existing.lastSeenMs = ctx.wallNow();
     }
@@ -308,12 +310,14 @@ function forwardInVlan(ctx: SimContext, sw: Device, ingress: NetInterface | null
       allowBridgeEgress(ctx, sw, ingressId, i, vid, frame),
   );
   const broadcast = isBroadcast(dst) || isMulticast(dst);
+  // intfsorch.cpp setIntfProxyArp: the ASIC does not flood in a VLAN with proxy ARP (the kernel bridge still does).
+  const noFlood = !!ingress && !!sviFor(sw, vid)?.proxyArp;
   const normDst = normalizeMac(dst);
   const known = broadcast ? undefined : sw.macTable.find((e) => normalizeMac(e.mac) === normDst && e.vlan === vid);
 
   let egressPorts: NetInterface[];
   if (broadcast || !known) {
-    egressPorts = candidates;
+    egressPorts = noFlood ? [] : candidates;
     const reason = broadcast ? (dst === BROADCAST_MAC ? "broadcast" : "multicast") : "unknown unicast";
     ctx.emit({
       type: "FRAME_FLOODED",
@@ -324,7 +328,9 @@ function forwardInVlan(ctx: SimContext, sw: Device, ingress: NetInterface | null
       message:
         egressPorts.length > 0
           ? `${sw.name}: flood (${reason}) → ${egressPorts.map((p) => p.name).join(", ")} [VLAN ${vid}]`
-          : `${sw.name}: ${reason} but no other ports in VLAN ${vid}`,
+          : noFlood
+            ? `${sw.name}: ${reason} not flooded: VLAN ${vid} has proxy ARP`
+            : `${sw.name}: ${reason} but no other ports in VLAN ${vid}`,
       osiLayers: [2],
       frame,
       detail: {
@@ -343,20 +349,27 @@ function forwardInVlan(ctx: SimContext, sw: Device, ingress: NetInterface | null
     const port = sw.interfaces.find((i) => i.id === known.interfaceId);
     // A MAC learned behind a virtual port (VXLAN tunnel): hand it to that port's owner.
     if (!port && known.interfaceId !== virtualIngress && forwardVirtual(ctx, sw, known.interfaceId, vid, frame)) return;
-    if (
-      !port ||
-      port.id === ingress?.id ||
-      !participates(sw, port, vid) ||
-      getStpPortState(sw, port.id, ctx.state) === "BLOCKING" ||
-      !allowBridgeEgress(ctx, sw, ingressId, port, vid, frame)
-    ) {
+    const why = !port
+      ? "its port no longer exists"
+      : port.id === ingress?.id
+        ? "known on ingress port"
+        : port.adminState !== "up" || port.operState !== "up"
+          ? `known on ${port.name}, and ${port.name} is down`
+          : !participates(sw, port, vid)
+            ? `known on ${port.name}, which is not in VLAN ${vid}`
+            : getStpPortState(sw, port.id, ctx.state) === "BLOCKING"
+              ? `known on ${port.name} (STP port in BLOCKING state)`
+              : !allowBridgeEgress(ctx, sw, ingressId, port, vid, frame)
+                ? `known on ${port.name}, isolated from the ingress port`
+                : undefined;
+    if (!port || why) {
       ctx.emit({
         type: "FRAME_DROPPED",
         deviceId: sw.id,
         deviceName: sw.name,
         interfaceId: at?.id,
         interfaceName: at?.name,
-        message: `${sw.name}: ${dst} known on ingress port — not forwarded`,
+        message: `${sw.name}: ${dst} ${why} — not forwarded`,
         osiLayers: [2],
         frame,
       });
@@ -391,5 +404,5 @@ function forwardInVlan(ctx: SimContext, sw: Device, ingress: NetInterface | null
     ctx.transmit(sw.id, port.id, egressFrame(frame, port, vid, bridged));
   }
   // Broadcast / unknown unicast also go to virtual ports (remote VTEPs).
-  if (broadcast || !known) floodVirtual(ctx, sw, ingressId, vid, frame);
+  if ((broadcast || !known) && !noFlood) floodVirtual(ctx, sw, ingressId, vid, frame);
 }

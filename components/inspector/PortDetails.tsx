@@ -4,7 +4,7 @@ import { ChevronRight } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device, findInterface, isHost, isRouter, isSwitch } from "@/lib/models/device";
 import { NetInterface } from "@/lib/models/interface";
-import { isValidIpv4, isValidPrefix } from "@/lib/models/ip";
+import { isValidIpv4, isValidPrefix, unusableHostAddress } from "@/lib/models/ip";
 import { fmtBps, portViews, recentFrames, speedLabel } from "@/lib/switch3d/model";
 import { EditField, Facts, Grid, Title } from "./fields";
 
@@ -40,6 +40,8 @@ export function AddressFields({ device, i }: { device: Device; i: NetInterface }
           const [a, p] = v.split("/");
           if (!isValidIpv4(a)) return "That is not an IPv4 address.";
           if (!p || !isValidPrefix(Number(p))) return "Add the mask length, for example /24.";
+          const odd = unusableHostAddress(a, Number(p));
+          if (odd) return odd;
           act().setInterfaceIp(device.id, i.id, a, Number(p));
         }}
       />

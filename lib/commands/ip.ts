@@ -11,13 +11,14 @@
  *   ip neigh [show]                      ip route add <cidr|default> via <gw> [dev <if>]
  *                                        ip route del <cidr|default>
  */
+import { MTU_MAX, MTU_MIN, mtuOf } from "../models/mtu";
 import { isPermanent, addStaticArp, deleteArp } from "../protocols/arp";
 import { isValidMac, isUnicast, normalizeMac } from "../models/mac";
 import { CommandHandler, CommandContext, CommandResult, OutputLine, line, err, muted } from "./types";
 import { Device, findInterface, interfaceByName } from "../models/device";
 import { NetInterface } from "../models/interface";
 import { Route } from "../models/route";
-import { broadcastAddress, isValidIpv4, isValidPrefix, networkAddress } from "../models/ip";
+import { broadcastAddress, isValidIpv4, isValidPrefix, networkAddress, unusableHostAddress } from "../models/ip";
 import { rebuildConnectedRoutes } from "../models/factory";
 import { markStatic } from "../models/auto-dhcp";
 import { renderIp6Addr, renderIp6Route } from "../protocols/radv-daemon";
@@ -38,14 +39,17 @@ export function formatRouteLine(device: Device, r: Route): string {
   return `${r.destination}/${r.prefix} via ${r.nextHop} ${dev}`.trim();
 }
 
-function showAddr(device: Device, withAddr: boolean): OutputLine[] {
+function showAddr(device: Device, withAddr: boolean, args: string[] = []): OutputLine[] {
+  const only = args[args[0] === "dev" ? 1 : 0];
+  if (only && !device.interfaces.some((i) => i.name === only)) return [err(`Device "${only}" does not exist.`)];
   const out: OutputLine[] = [];
   device.interfaces.forEach((iface, idx) => {
+    if (only && iface.name !== only) return;
     const flags = ["BROADCAST", "MULTICAST"];
     if (iface.adminState === "up") flags.push("UP");
     if (iface.operState === "up") flags.push("LOWER_UP");
     else if (iface.adminState === "up") flags.unshift("NO-CARRIER"); // as iproute2: up, but no link
-    out.push(line(`${idx + 1}: ${iface.name}: <${flags.join(",")}> mtu 1500 state ${iface.operState.toUpperCase()}`));
+    out.push(line(`${idx + 1}: ${iface.name}: <${flags.join(",")}> mtu ${mtuOf(device, iface)} state ${iface.operState.toUpperCase()}`));
     out.push(muted(`    link/ether ${iface.mac} brd ff:ff:ff:ff:ff:ff`));
     if (withAddr) {
       for (const a of iface.ipv4) {
@@ -69,7 +73,7 @@ function showNeigh(device: Device): OutputLine[] {
     const iface = findInterface(device, e.interfaceId);
     const dev = iface ? `dev ${iface.name}` : "";
     if (e.state === "incomplete") return line(`${e.ip} ${dev}  INCOMPLETE`);
-    const state = isPermanent(device, e.ip) ? "PERMANENT" : e.state.toUpperCase();
+    const state = isPermanent(device, e.ip, e.interfaceId) ? "PERMANENT" : e.state.toUpperCase();
     return line(`${e.ip} ${dev} lladdr ${e.mac.toLowerCase()} ${state}`);
   });
 }
@@ -105,7 +109,8 @@ function addrAdd(ctx: CommandContext, args: string[]): CommandResult {
   iface.ipv4.push(parsed);
   markStatic(ctx.device, iface.id); // set by hand: automatic DHCP leaves this port alone
   rebuildConnectedRoutes(ctx.device);
-  return { output: [muted(`added ${parsed.address}/${parsed.prefix} to ${iface.name}`)] };
+  const odd = unusableHostAddress(parsed.address, parsed.prefix); // Linux takes it all the same
+  return { output: [muted(`added ${parsed.address}/${parsed.prefix} to ${iface.name}`), ...(odd ? [muted(`(simulator) ${odd}`)] : [])] };
 }
 
 function addrDel(ctx: CommandContext, args: string[]): CommandResult {
@@ -189,7 +194,7 @@ function addrFlush(ctx: CommandContext, args: string[]): CommandResult {
 
 function linkSet(ctx: CommandContext, args: string[]): CommandResult {
   if (args.length === 0) {
-    return { output: [err("Usage: ip link set [dev] <iface> [up|down] [address <mac>]")] };
+    return { output: [err("Usage: ip link set [dev] <iface> [up|down] [mtu <bytes>] [address <mac>]")] };
   }
   let i = 0;
   if (args[i] === "dev") i++;
@@ -204,6 +209,11 @@ function linkSet(ctx: CommandContext, args: string[]): CommandResult {
       iface.adminState = token;
       iface.operState = token === "up" && iface.connectedTo ? "up" : "down";
       msgs.push(`${iface.name} set ${token}`);
+    } else if (token === "mtu") {
+      const mtu = Number(args[i++]);
+      if (!Number.isInteger(mtu) || mtu < MTU_MIN || mtu > MTU_MAX) return { output: [err(`Error: mtu ${mtu < MTU_MIN ? "less than device minimum" : "greater than device maximum"}.`)] };
+      iface.mtu = mtu;
+      msgs.push(`${iface.name} mtu set to ${mtu}`);
     } else if (token === "address" || token === "addr") {
       const mac = args[i++];
       if (!mac || !isValidMac(mac) || !isUnicast(mac)) {
@@ -217,7 +227,7 @@ function linkSet(ctx: CommandContext, args: string[]): CommandResult {
   }
 
   if (msgs.length === 0) {
-    return { output: [err("Usage: ip link set [dev] <iface> [up|down] [address <mac>]")] };
+    return { output: [err("Usage: ip link set [dev] <iface> [up|down] [mtu <bytes>] [address <mac>]")] };
   }
 
   rebuildConnectedRoutes(ctx.device);
@@ -294,7 +304,7 @@ function neighAddOrReplace(ctx: CommandContext, args: string[], replace = false)
   if (!iface) {
     return { output: [err(`ip neigh ${replace ? "replace" : "add"}: valid interface required after 'dev'`)] };
   }
-  const existing = ctx.device.arpTable.find((e) => e.ip === ip);
+  const existing = ctx.device.arpTable.find((e) => e.ip === ip && e.interfaceId === iface.id);
   if (existing && !replace) {
     return { output: [err(`ip neigh add: entry for ${ip} already exists (use replace)`)] };
   }
@@ -307,11 +317,13 @@ function neighDel(ctx: CommandContext, args: string[]): CommandResult {
   if (!ip || !isValidIpv4(ip)) {
     return { output: [err("Usage: ip neigh del <ip> [dev <iface>]")] };
   }
-  const exists = ctx.device.arpTable.some((e) => e.ip === ip);
-  if (!exists) {
+  const devName = args.includes("dev") ? args[args.indexOf("dev") + 1] : undefined;
+  const iface = devName ? interfaceByName(ctx.device, devName) : undefined;
+  if (devName && !iface) return { output: [err(`Cannot find device "${devName}"`)] };
+  if (!ctx.device.arpTable.some((e) => e.ip === ip && (!iface || e.interfaceId === iface.id))) {
     return { output: [err(`ip neigh del: no entry found for ${ip}`)] };
   }
-  deleteArp(ctx.device, ip);
+  deleteArp(ctx.device, ip, iface?.id);
   return { output: [muted(`ip neigh: deleted entry for ${ip}`)] };
 }
 
@@ -321,12 +333,12 @@ function neighFlush(ctx: CommandContext, args: string[]): CommandResult {
   if (ifaceName) {
     const iface = interfaceByName(ctx.device, ifaceName);
     if (!iface) return { output: [err(`ip neigh flush: interface "${ifaceName}" not found`)] };
-    const toDelete = ctx.device.arpTable.filter((e) => e.interfaceId === iface.id && !isPermanent(ctx.device, e.ip));
-    for (const e of toDelete) deleteArp(ctx.device, e.ip);
+    const toDelete = ctx.device.arpTable.filter((e) => e.interfaceId === iface.id && !isPermanent(ctx.device, e.ip, e.interfaceId));
+    for (const e of toDelete) deleteArp(ctx.device, e.ip, e.interfaceId);
     return { output: [muted(`ip neigh: flushed ${toDelete.length} dynamic entries on ${iface.name}`)] };
   }
-  const toDelete = ctx.device.arpTable.filter((e) => !isPermanent(ctx.device, e.ip));
-  for (const e of toDelete) deleteArp(ctx.device, e.ip);
+  const toDelete = ctx.device.arpTable.filter((e) => !isPermanent(ctx.device, e.ip, e.interfaceId));
+  for (const e of toDelete) deleteArp(ctx.device, e.ip, e.interfaceId);
   return { output: [muted(`ip neigh: flushed ${toDelete.length} dynamic entries`)] };
 }
 
@@ -341,7 +353,7 @@ export const ipCommand: CommandHandler = {
     "  ip addr [show]                 ip addr add <cidr> dev <if>",
     "  ip link [show]                 ip addr del <cidr> dev <if>",
     "                                 ip addr flush dev <if>",
-    "  ip route [show]                ip link set <if> up|down [address <mac>]",
+    "  ip route [show]                ip link set <if> up|down|mtu <bytes>",
     "  ip neigh [show]                ip route add <cidr|default> via <gw>",
     "                                 ip route del <cidr|default>",
     "                                 ip neigh add <ip> lladdr <mac> dev <if>",
@@ -377,14 +389,14 @@ export const ipCommand: CommandHandler = {
       case "a":
       case "addr":
       case "address":
-        if (isShow) return { output: showAddr(ctx.device, true) };
+        if (isShow) return { output: showAddr(ctx.device, true, rest) };
         if (action === "add") return addrAdd(ctx, rest);
         if (action === "del" || action === "delete") return addrDel(ctx, rest);
         if (action === "flush") return addrFlush(ctx, rest);
         return { output: [err(`ip addr: unknown action "${action}"`)] };
       case "l":
       case "link":
-        if (isShow) return { output: showAddr(ctx.device, false) };
+        if (isShow) return { output: showAddr(ctx.device, false, rest) };
         if (action === "set") return linkSet(ctx, rest);
         return { output: [err(`ip link: unknown action "${action}"`)] };
       case "r":

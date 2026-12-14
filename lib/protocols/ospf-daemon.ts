@@ -66,14 +66,16 @@
  * initial SPF delay is 0), a flushed MaxAge LSA is removed right after it is
  * flooded, no virtual links/transit areas, no NSSA ranges or type-7 defaults,
  * range discard routes are listed in `show ip ospf route` but not installed in
- * the RIB, no authentication, MTU is not checked in DBDs.
+ * the RIB, no authentication.
  */
 import { registerDaemon } from "../control/daemon";
 import { transmitIpv4, multicastMac, ipPayload } from "../control/packet";
 import { bfd } from "../control/bfd-api";
 import { applyRouteMap, policySig } from "./bgp-policy";
 import { logEvent } from "../control/syslog";
-import { Device, findInterface } from "../models/device";
+import { Device, findInterface, interfaceByName } from "../models/device";
+import { HOST_MTU, mtuOf } from "../models/mtu";
+import { cpRunningLines } from "../commands/sonic-cli/config-plane";
 import { NetInterface } from "../models/interface";
 import { Frame } from "../models/packet";
 import { Route, carryInstallTime, isSelectedRoute } from "../models/route";
@@ -580,14 +582,19 @@ function enterExStart(d: D, oif: OspfIf, n: OspfNbr): void {
 }
 
 function sendDbd(d: D, oif: OspfIf, n: OspfNbr, flags: number, headers: number[][]): void {
-  const body = encodeDbd({ mtu: mtuOf(d.device), options: areaOptions(d.cfg, oif.area), flags, seq: n.ddSeq ?? 0, headers });
+  const body = encodeDbd({ mtu: ospfMtu(d.device, oif.name), options: areaOptions(d.cfg, oif.area), flags, seq: n.ddSeq ?? 0, headers });
   n.lastDbd = body;
   n.moreSent = !!(flags & DD_M);
   n.ddRxmtDue = n.master ? d.now + oif.rxmt * 1000 : undefined;
   send(d, oif, n, T_DBD, body);
 }
 
-export const mtuOf = (device: Device) => (device.type === "switch" ? 9100 : 1500);
+export function ospfMtu(device: Device, ifname: string): number {
+  const iface = interfaceByName(device, ifname);
+  return iface ? mtuOf(device, iface) : HOST_MTU;
+}
+/** Is this interface-view line configured (commands kept as running-config lines)? */
+export const ospfIfLine = (device: Device, ifname: string, text: string): boolean => cpRunningLines(device).some((l) => l.ctx === ifname && l.line === text);
 
 function areaDb(rt: OspfRt, area: string): Record<string, LsaEntry> {
   return (rt.lsdb[area] ??= {});
@@ -764,6 +771,11 @@ function processHeaders(d: D, oif: OspfIf, n: OspfNbr, headers: LsaHeader[]): vo
 function recvDbd(d: D, oif: OspfIf, n: OspfNbr, body: number[]): void {
   const dd = decodeDbd(body);
   if (!dd) return;
+  // RFC 2328 §10.6: a DD packet larger than we could receive is rejected (ospfd: "MTU … larger than …'s MTU").
+  if (dd.mtu > ospfMtu(d.device, oif.name) && !ospfIfLine(d.device, oif.name, "ip ospf mtu-ignore")) {
+    emit(d, oif, "OSPF_NEIGHBOR", `OSPF: Database Description from ${n.rid} rejected — its MTU ${dd.mtu} is larger than the MTU ${ospfMtu(d.device, oif.name)} of ${oif.name}`);
+    return;
+  }
   if (n.state === "Init") {
     // RFC 10.6: in Init, a DD packet implies 2-WayReceived.
     if (shouldAdj(oif, n)) enterExStart(d, oif, n);

@@ -6,6 +6,7 @@
  *   show ip interfaces          show running-config [vlan|interfaces]
  *   show version
  */
+import { mtuOf } from "../../models/mtu";
 import { CommandContext, CommandResult, OutputLine, line, muted, err } from "../types";
 import { SonicFeatureModule, SonicCmd, positional } from "./types";
 import { findInterface, interfaceByName, isSwitch, isHost, isRouter } from "../../models/device";
@@ -24,7 +25,7 @@ import { lagConfigs } from "../../protocols/lacp-daemon";
  * member, else "routed" (get_interface_sw_mode_dict :95-113). No FEC / pfc_asym in
  * APPL_DB and no transceiver in STATE_DB → "N/A".
  */
-function ifaceStatus(ctx: CommandContext): OutputLine[] {
+function ifaceStatus(ctx: CommandContext, only?: string): OutputLine[] {
   const d = ctx.device;
   const lags = lagConfigs(d);
   const vlanPorts = new Set(listVlans(d).flatMap((v) => vlanMembers(d, v.id).map((m) => m.port)));
@@ -34,13 +35,15 @@ function ifaceStatus(ctx: CommandContext): OutputLine[] {
   for (const p of d.interfaces.filter((i) => !i.management && !i.logical)) {
     const n = Number(/\d+$/.exec(p.name)?.[0] ?? 0);
     const oper = p.adminState === "up" ? p.operState : "down";
-    rows.push([p.name, String(n + 1), speed(p.speed), "9100", "N/A", `etp${n + 1}`, mode(p.name), oper, p.adminState, "N/A", "N/A"]);
+    rows.push([p.name, String(n + 1), speed(p.speed), String(mtuOf(d, p)), "N/A", `etp${n + 1}`, mode(p.name), oper, p.adminState, "N/A", "N/A"]);
   }
   for (const l of lags) {
     const pc = d.interfaces.find((i) => i.name === l.name);
     const sp = l.members.reduce((s, m) => s + (d.interfaces.find((i) => i.name === m)?.speed ?? 0), 0);
-    rows.push([l.name, "N/A", sp ? speed(sp) : "N/A", "9100", "N/A", "N/A", vlanPorts.has(l.name) ? "trunk" : "routed", pc?.operState ?? "down", pc?.adminState ?? "up", "N/A", "N/A"]);
+    rows.push([l.name, "N/A", sp ? speed(sp) : "N/A", pc ? String(mtuOf(d, pc)) : "9100", "N/A", "N/A", vlanPorts.has(l.name) ? "trunk" : "routed", pc?.operState ?? "down", pc?.adminState ?? "up", "N/A", "N/A"]);
   }
+  if (only && !rows.some((r) => r[0] === only)) return [err(`Invalid interface name ${only}`)];
+  if (only) rows.splice(0, rows.length, rows.find((r) => r[0] === only)!);
   rows.sort((a, b) => natCompare(a[0], b[0]));
   const hdr = ["Interface", "Lanes", "Speed", "MTU", "FEC", "Alias", "Vlan", "Oper", "Admin", "Type", "Asym PFC"];
   const w = hdr.map((h, c) => Math.max(h.length, ...rows.map((r) => r[c].length)));
@@ -123,8 +126,8 @@ function runningConfig(ctx: CommandContext, section?: string): OutputLine[] {
 }
 
 const show: SonicCmd[] = [
-  { path: ["interfaces", "status"], summary: "Interface status", run: (_a, ctx) => ({ output: ifaceStatus(ctx) }) },
-  { path: ["interface", "status"], summary: "Interface status", run: (_a, ctx) => ({ output: ifaceStatus(ctx) }) },
+  { path: ["interfaces", "status"], summary: "Interface status [<interface>]", run: (a, ctx) => ({ output: ifaceStatus(ctx, positional(a)[0]) }) },
+  { path: ["interface", "status"], summary: "Interface status [<interface>]", run: (a, ctx) => ({ output: ifaceStatus(ctx, positional(a)[0]) }) },
   { path: ["mac", "address-table"], summary: "MAC address table", run: (a, ctx) => ({ output: macTable(ctx, a) }) },
   { path: ["mac"], summary: "MAC address table", run: (a, ctx) => ({ output: macTable(ctx, a) }) },
   { path: ["ip", "interfaces"], summary: "IPv4 interface addresses", run: (_a, ctx) => ({ output: ipintutil(ctx, "ipv4") }) },

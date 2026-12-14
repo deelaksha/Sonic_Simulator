@@ -119,7 +119,7 @@ export function remoteVteps(device: Device): { name: string; sip: string; dip: s
   const rt = peekVxlanRuntime(device);
   if (!cfg || !rt) return [];
   // L2 flood-list VTEPs plus L3 VNI next hops (vxlanorch creates EVPN_<dip> for both).
-  return [...new Set([...Object.keys(rt.vteps), ...Object.keys(rt.nhs ?? {})])]
+  return [...new Set([...Object.keys(rt.vteps), ...Object.keys(rt.nhs ?? {}).map((k) => k.split("|")[0])])]
     .sort(natural)
     .map((dip) => ({ name: `EVPN_${dip}`, sip: cfg.sourceIp, dip, src: "EVPN", oper: longestPrefixMatch(device.routingTable, dip) ? "up" : "down" }));
 }
@@ -306,10 +306,15 @@ export function renderEvpnVni(device: Device, arg?: string): string[] {
   const f = (c: string[]) => `${c[0].padEnd(10)} ${c[1].padEnd(4)} ${c[2].padEnd(21)} ${c[3].padEnd(8)} ${c[4].padEnd(8)} ${c[5].padEnd(15)} ${c[6].padEnd(37)}`;
   const l3Rows = l3s.map((l) => {
     const rmacs = Object.keys(rt?.rmacs ?? {}).filter((k) => k.startsWith(`${l.vrf}|`)).length;
-    const nhs = Object.keys(rt?.nhs ?? {}).filter((ip) => rt!.rmacs[`${l.vrf}|${ip}`]).length;
+    const nhs = vrfNextHops(device, l).length;
     return f([String(l.vni), "L3", vxlanNetdev(cfg, l.vid), String(rmacs), String(nhs), "n/a", l.vrf]);
   });
   return [f(["VNI", "Type", "VxLAN IF", "# MACs", "# ARPs", "# Remote VTEPs", "Tenant VRF"]), ...views.map((v) => f([String(v.vni), "L2", v.ifname, String(v.local.length + v.remote.length), String(v.neighs.length), String(v.vteps.length), v.vrf])), ...l3Rows];
+}
+
+/** Next-hop neighbours of one VRF: [VTEP address, router MAC], on the SVI of the VRF's L3 VNI. */
+function vrfNextHops(device: Device, l3: { svi?: { id: string } }): [string, { rmac: string }][] {
+  return Object.entries(peekVxlanRuntime(device)?.nhs ?? {}).filter(([, n]) => n.sviId === l3.svi?.id).map(([k, n]) => [k.split("|")[0], n]);
 }
 
 /** show evpn rmac vni <vni>|all. */
@@ -330,13 +335,12 @@ export function renderEvpnRmac(device: Device, vniArg: string): string[] {
 export function renderEvpnNextHops(device: Device, vniArg: string): string[] {
   const cfg = evpnEnabled(device);
   if (!cfg) return [];
-  const rt = peekVxlanRuntime(device);
   const l3s = l3Vnis(device, cfg);
-  const rows = (vrf: string) => Object.entries(rt?.nhs ?? {}).filter(([ip]) => rt!.rmacs[`${vrf}|${ip}`]).map(([ip, n]) => `${ip.padEnd(15)} ${n.rmac.toLowerCase().padEnd(17)}`);
-  if (vniArg === "all") return l3s.flatMap((l) => (rows(l.vrf).length ? ["", `VNI ${l.vni} #Next-Hops ${rows(l.vrf).length}`, "", `${"IP".padEnd(15)} ${"RMAC".padEnd(17)}`, ...rows(l.vrf)] : []));
+  const rows = (l: (typeof l3s)[number]) => vrfNextHops(device, l).map(([ip, n]) => `${ip.padEnd(15)} ${n.rmac.toLowerCase().padEnd(17)}`);
+  if (vniArg === "all") return l3s.flatMap((l) => (rows(l).length ? ["", `VNI ${l.vni} #Next-Hops ${rows(l).length}`, "", `${"IP".padEnd(15)} ${"RMAC".padEnd(17)}`, ...rows(l)] : []));
   const l = l3s.find((x) => x.vni === Number(vniArg));
   if (!l) return [`% L3-VNI ${vniArg} does not exist`];
-  const r = rows(l.vrf);
+  const r = rows(l);
   return r.length ? [`Number of NH Neighbors known for this VNI: ${r.length}`, `${"IP".padEnd(15)} ${"RMAC".padEnd(17)}`, ...r] : [];
 }
 

@@ -104,7 +104,6 @@ import { EsPeer, LocalEs, aliasVteps, localEss, setEsPeers } from "./evpn-mh";
 
 export const VXLAN_PORT = 4789;
 export const VXLAN_OVERHEAD = 50;
-export const UNDERLAY_MTU = 9100;
 const TTL = 64;
 
 export interface RemoteMac {
@@ -275,7 +274,6 @@ function encapsulate(ctx: SimContext, sw: Device, cfg: VxlanConfig, remote: stri
   }
   const innerBytes = Array.from(frameToBytes(inner));
   const ipLen = innerBytes.length - 14;
-  if (inner.ipv4 && ipLen + VXLAN_OVERHEAD > UNDERLAY_MTU) return drop(ctx, sw, frame, `encap to ${remote}: inner packet ${ipLen} B exceeds MTU ${UNDERLAY_MTU} - ${VXLAN_OVERHEAD}`);
   const payload = [...vxlanHeader(vni), ...innerBytes];
   const sport = entropyPort(inner);
   const udpLen = 8 + payload.length;
@@ -283,7 +281,8 @@ function encapsulate(ctx: SimContext, sw: Device, cfg: VxlanConfig, remote: stri
   const rawL3 = ipv4Packet({ src: cfg.sourceIp, dst: remote, proto: IPPROTO.UDP, ttl: TTL, payload: udp });
   tunnelled.set(rawL3, inner);
   const summary = `VXLAN vni ${vni} ${cfg.sourceIp} → ${remote} [${inner.meta.summary}]`;
-  const r = ipOutput(ctx, sw, { srcIp: cfg.sourceIp, dstIp: remote, ttl: TTL, protocol: "UDP", identification: 0, udp: { srcPort: sport, dstPort: VXLAN_PORT, length: udpLen }, rawL3, upperBytes: 0, summary });
+  const r = ipOutput(ctx, sw, { srcIp: cfg.sourceIp, dstIp: remote, ttl: TTL, protocol: "UDP", identification: 0, udp: { srcPort: sport, dstPort: VXLAN_PORT, length: udpLen }, rawL3, dontFragment: true, upperBytes: 0, summary });
+  if (r.reason === "too-big") return drop(ctx, sw, frame, `encap to ${remote}: inner packet ${ipLen} B exceeds MTU ${r.mtu} - ${VXLAN_OVERHEAD}`);
   if (!r.ok) return drop(ctx, sw, frame, `encap to ${remote} failed (${r.reason})`);
   const st = tunnel(runtime(sw), remote, Math.floor(ctx.wallNow()));
   st.txPkts++;
@@ -571,16 +570,18 @@ function program(device: Device, rt: VxlanRt, d: Desired, now: number): void {
     else device.macTable.push({ mac, interfaceId: target, vlan: r.vid });
   }
   // Next-hop neighbours: VTEP IP → remote router MAC on the L3 SVI.
+  // Keyed by address and SVI: several VRFs may reach the same VTEP, each over its own L3 VNI.
   const wantNh: Record<string, { rmac: string; sviId: string }> = {};
-  for (const e of d.routes.values()) for (const nh of e.nhs) if (d.rmacs[`${e.vrf}|${nh}`]) wantNh[nh] ??= { rmac: normalizeMac(d.rmacs[`${e.vrf}|${nh}`]), sviId: e.svi.id };
-  for (const [ip, old] of Object.entries(rt.nhs)) {
-    const w = wantNh[ip];
-    if (w && w.rmac === old.rmac && w.sviId === old.sviId) continue;
-    if (device.arpTable.some((a) => a.ip === ip && a.interfaceId === old.sviId) && isPermanent(device, ip)) deleteArp(device, ip);
+  for (const e of d.routes.values()) for (const nh of e.nhs) if (d.rmacs[`${e.vrf}|${nh}`]) wantNh[`${nh}|${e.svi.id}`] ??= { rmac: normalizeMac(d.rmacs[`${e.vrf}|${nh}`]), sviId: e.svi.id };
+  for (const [k, old] of Object.entries(rt.nhs)) {
+    const ip = k.split("|")[0];
+    if (wantNh[`${ip}|${old.sviId}`]?.rmac === old.rmac) continue;
+    if (isPermanent(device, ip, old.sviId)) deleteArp(device, ip, old.sviId);
   }
-  for (const [ip, w] of Object.entries(wantNh)) {
-    const cur = device.arpTable.find((a) => a.ip === ip);
-    if (!cur || normalizeMac(cur.mac) !== w.rmac || cur.interfaceId !== w.sviId) addStaticArp(device, ip, w.rmac, w.sviId, now);
+  for (const [k, w] of Object.entries(wantNh)) {
+    const ip = k.split("|")[0];
+    const cur = device.arpTable.find((a) => a.ip === ip && a.interfaceId === w.sviId);
+    if (!cur || normalizeMac(cur.mac) !== w.rmac) addStaticArp(device, ip, w.rmac, w.sviId, now);
   }
   // VRF routes: B>* prefix via VTEP, Vlan<L3> onlink.
   const mine = new Set(Object.keys(rt.vrfRoutes));

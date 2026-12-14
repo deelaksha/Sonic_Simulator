@@ -16,6 +16,8 @@ const TYPE_COLOR: Partial<Record<SimEventType, string>> = {
   ARP_REPLY: "#a78bfa",
   ARP_RESOLVED: "#a78bfa",
   IP_PACKET_CREATED: "#3b82f6",
+  IP_FRAGMENTED: "#f59e0b",
+  IP_REASSEMBLED: "#3b82f6",
   ROUTE_LOOKUP: "#3b82f6",
   ROUTE_MATCH: "#3b82f6",
   TTL_DECREMENT: "#f59e0b",

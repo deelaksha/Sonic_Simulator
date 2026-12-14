@@ -23,6 +23,11 @@ export function vrfNames(device: Device): string[] {
   return [DEFAULT_VRF, ...(st?.vrfs.map((v) => v.name) ?? [])];
 }
 
+/** An address of this device itself: one it owns in the VRF, or loopback. */
+export function isOwnAddress(device: Device, ip: string, vrf = DEFAULT_VRF): boolean {
+  return ip.startsWith("127.") || ownsIpInVrf(device, ip, vrf);
+}
+
 /**
  * Does any interface in `vrf` own `ip`? (local delivery is per VRF). An
  * admin-down interface's addresses are not local any more (Linux flushes their

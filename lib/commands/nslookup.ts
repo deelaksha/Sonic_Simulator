@@ -35,7 +35,9 @@ export const nslookupCommand: CommandHandler = {
             ? `no route to nameserver ${r.server}`
             : r.reason === "timeout"
               ? `no response from ${r.server}`
-              : r.reason ?? "resolution failed";
+              : r.reason === "nxdomain"
+                ? "NXDOMAIN (the server knows no such name)"
+                : r.reason ?? "resolution failed";
       return { output: [err(`nslookup: can't resolve '${name}': ${why}`)], events };
     }
     const out: OutputLine[] = [

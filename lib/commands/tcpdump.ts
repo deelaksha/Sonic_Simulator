@@ -10,7 +10,7 @@
  */
 import { CommandHandler, CommandContext, CommandResult, OutputLine, line, err, muted } from "./types";
 import { Device, interfaceByName, isSwitch } from "../models/device";
-import { Frame } from "../models/packet";
+import { Frame, IcmpPayload } from "../models/packet";
 import { CaptureRecord } from "../engine";
 import { compileFilter, BpfSyntaxError } from "./bpf";
 import { frameToBytes, wireLength } from "../sflow/wire";
@@ -67,6 +67,28 @@ function sflowLines(f: Frame, verbose: boolean): { head: string; extra: string[]
   }
 }
 
+/** print-icmp.c: destination unreachable, by code. */
+function unreachableText({ code, original: o, mtu }: IcmpPayload): string {
+  const to = o?.dstIp ?? "";
+  if (code === 0) return `ICMP net ${to} unreachable`;
+  if (code === 1) return `ICMP host ${to} unreachable`;
+  if (code === 2) return `ICMP ${to} protocol ${o?.protocol.toLowerCase() ?? ""} unreachable`;
+  if (code === 3) return `ICMP ${to} ${o?.protocol.toLowerCase() ?? ""} port ${o?.dstPort ?? 0} unreachable`;
+  if (code === 4) return `ICMP ${to} unreachable - need to frag${mtu ? ` (mtu ${mtu})` : ""}`;
+  if (code === 13) return `ICMP host ${to} unreachable - admin prohibited filter`;
+  return `ICMP ${to} unreachable, code ${code}`;
+}
+
+const PROTO_NAMES: Record<number, string> = { 1: "ICMP", 2: "IGMP", 6: "TCP", 17: "UDP", 46: "RSVP", 47: "GRE", 89: "OSPF", 103: "PIM", 112: "VRRP" };
+
+/** print-ip.c with -v: the fields of the IPv4 header, on a line of their own. */
+function ipHeaderText(f: Frame): string {
+  const h = frameToBytes(f).slice(f.vlan ? 18 : 14);
+  const u16 = (n: number) => (h[n] << 8) | h[n + 1];
+  const flags = [h[6] & 0x20 ? "+" : "", h[6] & 0x40 ? "DF" : ""].filter(Boolean).join(", ") || "none";
+  return `(tos 0x${h[1].toString(16)}, ttl ${h[8]}, id ${u16(4)}, offset ${(u16(6) & 0x1fff) * 8}, flags [${flags}], proto ${PROTO_NAMES[h[9]] ?? "unknown"} (${h[9]}), length ${u16(2)})`;
+}
+
 /** One tcpdump packet line (plus -v / -X continuation lines). */
 export function formatPacket(f: Frame, opts: { showEther?: boolean; verbose?: boolean; hex?: boolean } = {}): string[] {
   let body: string;
@@ -84,7 +106,9 @@ export function formatPacket(f: Frame, opts: { showEther?: boolean; verbose?: bo
     const ipLen = f.rawL3 && f.rawL3.length >= 4 ? (f.rawL3[2] << 8) | f.rawL3[3] : wireLength(f) - 14 - (f.vlan ? 4 : 0);
     let what: string;
     const control = describeControl(f, !!opts.verbose);
-    if (control) {
+    if (ip.fragmentOffset) {
+      what = `ip-proto-${frameToBytes(f)[f.vlan ? 27 : 23]}`; // only the first fragment has the next header
+    } else if (control) {
       what = control;
     } else if (f.icmp) {
       const ic = f.icmp;
@@ -96,7 +120,7 @@ export function formatPacket(f: Frame, opts: { showEther?: boolean; verbose?: bo
             ? `ICMP echo reply, id ${ic.identifier}, seq ${ic.sequence}, length ${icmpLen}`
             : ic.type === "time-exceeded"
               ? `ICMP time exceeded in-transit, length ${icmpLen}`
-              : `ICMP ${ip.dstIp} unreachable, length ${icmpLen}`;
+              : `${unreachableText(ic)}, length ${icmpLen}`;
     } else if (f.sflow) {
       const s = sflowLines(f, !!opts.verbose);
       what = s.head;
@@ -113,13 +137,13 @@ export function formatPacket(f: Frame, opts: { showEther?: boolean; verbose?: bo
     } else {
       what = `${ip.protocol}, length ${ipLen - 20}`;
     }
-    body = `${opts.showEther ? "" : "IP "}${src} > ${dst}: ${what}`;
+    body = `${opts.showEther ? "" : "IP "}${opts.verbose ? `${ipHeaderText(f)}\n    ` : ""}${src} > ${dst}: ${what}`;
   } else {
     body = describeControl(f, !!opts.verbose) ?? f.meta.summary;
   }
   // Packets built by the packet engine: -v adds the engine's full decode.
   if (opts.verbose && f.rawL3 && !f.sflow) extra.push(`\t[decoded] ${f.meta.summary}`);
-  const out = [(opts.showEther ? etherPrefix(f) : "") + body, ...extra];
+  const out = [...((opts.showEther ? etherPrefix(f) : "") + body).split("\n"), ...extra];
   if (opts.hex) out.push(...hexDump(f));
   return out;
 }
@@ -165,7 +189,7 @@ export function formatCaptureRecord(
   return [prefix + first, ...rest];
 }
 
-const UNSUPPORTED = new Set(["-w", "-r", "-z", "-Z", "-F", "-C", "-G", "-W", "-V"]);
+const UNSUPPORTED = new Set(["-r", "-z", "-Z", "-F", "-C", "-G", "-W", "-V"]);
 const VALUE_FLAGS = new Set(["-i", "-c", "-s", "-Q", "-B", "-y", "-j", "-E", "-T", "-M"]);
 
 export const tcpdumpCommand: CommandHandler = {
@@ -208,6 +232,7 @@ export const tcpdumpCommand: CommandHandler = {
         filterTokens.push(a);
         continue;
       }
+      if (a === "-w") return { output: [err("tcpdump: option -w is not available in the simulator (no file system). To save a PCAP file, open the Capture panel and choose Save PCAP.")] };
       if (UNSUPPORTED.has(a)) return { output: [err(`tcpdump: option ${a} is not available in the simulator (no file system / exec)`)] };
       if (VALUE_FLAGS.has(a)) {
         const v = args[++i];

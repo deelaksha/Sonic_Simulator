@@ -32,6 +32,9 @@ export interface SimContext {
    */
   transmit(deviceId: string, interfaceId: string, frame: Frame): void;
 
+  /** Hand a packet a device sends to one of its own addresses back to its IP stack; nothing leaves the device. */
+  loopback(deviceId: string, interfaceId: string, frame: Frame): void;
+
   /** Mark the received copies of a frame on a device as trapped to its CPU. */
   markTrapped(deviceId: string, frameId: string): void;
 

@@ -229,7 +229,7 @@ describe("KLISH ↔ Click configuration reaches CONFIG_DB and both running confi
     expect(run.VLAN_MEMBER["Vlan100|Ethernet3"]).toEqual({ tagging_mode: "untagged" });
     expect(run.VLAN_INTERFACE).toHaveProperty(["Vlan100|10.100.0.1/24"]);
     expect(run.BGP_NEIGHBOR["default|10.100.0.2"].asn).toBe("65100");
-    expect(bash("S1", "show vlan brief")).toMatch(/\| 100\s+\|.*\| Ethernet3\s+\| untagged/);
+    expect(bash("S1", "show vlan brief")).toMatch(/\|\s+100 \|.*\| Ethernet3\s+\| untagged/);
     // the VLAN member port is no longer routed in intfutil's Vlan column
     expect(clickStatus("S1", "Ethernet3").vlan).toBe("trunk");
     expect(clickStatus("S1", "Ethernet0").vlan).toBe("routed");

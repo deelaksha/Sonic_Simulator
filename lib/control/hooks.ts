@@ -48,7 +48,7 @@ export interface DataPlaneHook {
   forwardVirtual?(ctx: SimContext, sw: Device, entryInterfaceId: string, vid: number, frame: Frame): boolean;
   isLocalMac?(device: Device, iface: NetInterface, mac: string): boolean;
   isLocalIp6?(device: Device, ip: string): boolean;
-  toCpu?(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame): boolean | string;
+  toCpu?(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame, trapId?: string): boolean | string;
   l3Ingress?(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame, vrf: string): Frame | null | undefined;
   hostIngress?(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame): boolean;
 }
@@ -105,9 +105,9 @@ export function forwardVirtual(ctx: SimContext, sw: Device, entryInterfaceId: st
  * A frame reaches the switch CPU. Marks its captures as trapped; returns false
  * if a hook (CoPP) dropped it.
  */
-export function trapToCpu(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame): boolean {
+export function trapToCpu(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame, trapId?: string): boolean {
   for (const h of HOOKS) {
-    const r = h.toCpu?.(ctx, device, iface, frame) ?? true;
+    const r = h.toCpu?.(ctx, device, iface, frame, trapId) ?? true;
     if (r !== true) {
       ctx.emit({
         type: "FRAME_DROPPED",

@@ -15,6 +15,9 @@
  *   - Static entries (`config arp add` / KLISH `ip arp`) are PERMANENT: ARP never
  *     changes them and aging / `clear` never removes them.
  *
+ * An entry belongs to an address AND an interface (arp_hashfn: key + dev), so two
+ * VRFs may hold the same address with different MACs.
+ *
  * Aging + gratuitous ARP run in the ARP daemon (./arp-daemon.ts). Per-entry
  * timers live in device.config.features["arp"] (the ArpEntry model has none).
  */
@@ -26,6 +29,8 @@ import { SimContext } from "../engine/context";
 import { ownsVipAsMaster, masteredVips, acceptsVMac } from "./vrrp";
 import { ArpTableRow } from "../engine/events";
 import { buildFrame } from "./ethernet";
+import { vrfOf } from "../models/vrf";
+import { longestPrefixMatch } from "../models/route";
 import { featureState, peekFeatureState } from "../models/feature-state";
 
 /** Linux neigh defaults (Documentation/networking/ip-sysctl.rst). */
@@ -33,7 +38,7 @@ export const DELAY_FIRST_PROBE_MS = 5_000;
 export const RETRANS_MS = 1_000;
 export const UCAST_PROBES = 3;
 
-/** Per-entry timing kept beside the ArpEntry (keyed by IP, like device.arpTable). */
+/** Per-entry timing kept beside the ArpEntry (keyed by neighKey). */
 export interface NeighTimer {
   /** Wall ms of the last state change / update (neigh->updated). */
   t: number;
@@ -61,29 +66,46 @@ export function arpRuntime(device: Device): ArpRuntime {
   rt.nb ??= {};
   rt.ifs ??= {};
   rt.timeouts ??= {};
+  // Labs saved before entries were kept per interface have timers keyed by address only.
+  for (const ip of Object.keys(rt.nb)) {
+    if (ip.includes("%")) continue;
+    for (const e of device.arpTable) if (e.ip === ip) rt.nb[neighKey(ip, e.interfaceId)] ??= rt.nb[ip];
+    delete rt.nb[ip];
+  }
   return rt;
+}
+
+export const neighKey = (ip: string, interfaceId: string) => `${ip}%${interfaceId}`;
+
+/** The timer of a neighbour entry, without creating the runtime. */
+export function neighTimer(device: Device, ip: string, interfaceId: string): NeighTimer | undefined {
+  const nb = peekArpRuntime(device)?.nb;
+  return nb?.[neighKey(ip, interfaceId)] ?? nb?.[ip];
 }
 
 export function peekArpRuntime(device: Device): ArpRuntime | undefined {
   return peekFeatureState<ArpRuntime>(device, ARP_RT);
 }
 
-export function isPermanent(device: Device, ip: string): boolean {
-  return !!peekArpRuntime(device)?.nb?.[ip]?.perm;
+/** Static entry for `ip` (on one interface, or on any when `interfaceId` is left out). */
+export function isPermanent(device: Device, ip: string, interfaceId?: string): boolean {
+  return device.arpTable.some((e) => e.ip === ip && (interfaceId === undefined || e.interfaceId === interfaceId) && !!neighTimer(device, ip, e.interfaceId)?.perm);
 }
 
 /** Install a static (PERMANENT) neighbour, replacing any dynamic one. */
 export function addStaticArp(device: Device, ip: string, mac: string, interfaceId: string, now: number): void {
-  device.arpTable = device.arpTable.filter((e) => e.ip !== ip);
+  deleteArp(device, ip, interfaceId);
   device.arpTable.push({ ip, mac, interfaceId, state: "reachable" });
-  arpRuntime(device).nb[ip] = { t: now, perm: true };
+  arpRuntime(device).nb[neighKey(ip, interfaceId)] = { t: now, perm: true };
 }
 
-/** Remove a neighbour and its timer. */
-export function deleteArp(device: Device, ip: string): void {
-  device.arpTable = device.arpTable.filter((e) => e.ip !== ip);
-  const rt = peekArpRuntime(device);
-  if (rt?.nb) delete rt.nb[ip];
+/** Remove a neighbour and its timer (on one interface, or on every one when `interfaceId` is left out). */
+export function deleteArp(device: Device, ip: string, interfaceId?: string): void {
+  const gone = device.arpTable.filter((e) => e.ip === ip && (interfaceId === undefined || e.interfaceId === interfaceId));
+  if (!gone.length) return;
+  device.arpTable = device.arpTable.filter((e) => !gone.includes(e));
+  const rt = arpRuntime(device);
+  for (const e of gone) delete rt.nb[neighKey(ip, e.interfaceId)];
 }
 
 /** Snapshot the neighbour cache with interface names for the inspector (spec §11). */
@@ -162,35 +184,34 @@ export function learnArp(device: Device, ip: string, mac: string, interfaceId: s
   const now = opts.now ?? 0;
   const state = opts.state ?? "reachable";
   const rt = arpRuntime(device);
-  if (rt.nb[ip]?.perm) return false; // NUD_PERMANENT is never updated by ARP
-  const existing = device.arpTable.find((e) => e.ip === ip);
+  const key = neighKey(ip, interfaceId);
+  if (rt.nb[key]?.perm) return false; // NUD_PERMANENT is never updated by ARP
+  const existing = device.arpTable.find((e) => e.ip === ip && e.interfaceId === interfaceId);
   if (existing) {
     // A STALE update with the same lladdr keeps a valid entry's state (neigh_update).
     if (state === "stale" && existing.state !== "incomplete" && normalizeMac(existing.mac) === normMac) return false;
-    const changed = normalizeMac(existing.mac) !== normMac || existing.state !== state || existing.interfaceId !== interfaceId;
+    const changed = normalizeMac(existing.mac) !== normMac || existing.state !== state;
     existing.mac = mac;
-    existing.interfaceId = interfaceId;
     existing.state = state;
-    rt.nb[ip] = { t: now, used: rt.nb[ip]?.used };
+    rt.nb[key] = { t: now, used: rt.nb[key]?.used };
     return changed;
   }
   if (opts.create === false) return false;
   const entry: ArpEntry = { ip, mac, interfaceId, state };
   device.arpTable.push(entry);
-  rt.nb[ip] = { t: now };
+  rt.nb[key] = { t: now };
   return true;
 }
 
 function markIncomplete(device: Device, ip: string, interfaceId: string, now: number): void {
-  const existing = device.arpTable.find((e) => e.ip === ip);
+  const existing = device.arpTable.find((e) => e.ip === ip && e.interfaceId === interfaceId);
   if (existing) {
     existing.state = "incomplete";
     existing.mac = NULL_MAC;
-    existing.interfaceId = interfaceId;
   } else {
     device.arpTable.push({ ip, mac: NULL_MAC, interfaceId, state: "incomplete" });
   }
-  arpRuntime(device).nb[ip] = { t: now };
+  arpRuntime(device).nb[neighKey(ip, interfaceId)] = { t: now };
 }
 
 /**
@@ -207,16 +228,17 @@ export function resolveArp(
   if (ownsIp(iface, ip)) return iface.mac;
   const now = ctx.wallNow();
 
-  const cached = device.arpTable.find((e) => e.ip === ip);
+  const key = neighKey(ip, iface.id);
+  const cached = device.arpTable.find((e) => e.ip === ip && e.interfaceId === iface.id);
   if (cached && cached.state === "reachable") {
-    const t = arpRuntime(device).nb[ip];
+    const t = arpRuntime(device).nb[key];
     if (t) t.used = now;
     return cached.mac;
   }
   if (cached && cached.state === "stale" && cached.mac !== NULL_MAC) {
     // STALE → DELAY: send with the cached address, probe it 5 s later.
     const rt = arpRuntime(device);
-    const t = (rt.nb[ip] ??= { t: now });
+    const t = (rt.nb[key] ??= { t: now });
     t.used = now;
     if (t.probeAt === undefined) {
       t.probeAt = now + DELAY_FIRST_PROBE_MS;
@@ -249,7 +271,7 @@ export function resolveArp(
   markIncomplete(device, ip, iface.id, now);
   ctx.transmit(device.id, iface.id, request);
 
-  const resolved = device.arpTable.find((e) => e.ip === ip && e.state === "reachable");
+  const resolved = device.arpTable.find((e) => e.ip === ip && e.interfaceId === iface.id && e.state === "reachable");
   if (resolved) {
     ctx.emit({
       type: "ARP_RESOLVED",
@@ -267,7 +289,7 @@ export function resolveArp(
         arpTable: arpTableSnapshot(device, ip),
       },
     });
-    const t = arpRuntime(device).nb[ip];
+    const t = arpRuntime(device).nb[key];
     if (t) t.used = now;
     return resolved.mac;
   }
@@ -295,19 +317,21 @@ export function handleArpFrame(
   if (!arp) return;
   const now = ctx.wallNow();
 
-  const vrrpOwned = !device.interfaces.some((i) => ownsIp(i, arp.targetIp)) && ownsVipAsMaster(ctx.state, device, arp.targetIp);
-  const owner = device.interfaces.find((i) => ownsIp(i, arp.targetIp));
+  // Any address of this device in the VRF the request came in on (arp_ignore=0), not another VRF's.
+  const vrf = vrfOf(device, ingress);
+  const owner = device.interfaces.find((i) => ownsIp(i, arp.targetIp) && vrfOf(device, i) === vrf);
+  const vrrpOwned = !owner && ownsVipAsMaster(ctx.state, device, arp.targetIp);
   const garp = arp.senderIp === arp.targetIp;
 
   // Determine whether this ARP packet is addressed to this device
   const isDstOurMac =
     device.interfaces.some((i) => normalizeMac(i.mac) === normalizeMac(frame.ethernet.dstMac)) ||
     acceptsVMac(ctx.state, device, frame.ethernet.dstMac);
-  const isTargetOurIp =
-    device.interfaces.some((i) => ownsIp(i, arp.targetIp)) ||
-    (vrrpOwned && ownsVipAsMaster(ctx.state, device, arp.targetIp));
+  const isTargetOurIp = !!owner || vrrpOwned;
   const replyForUs = arp.op === "reply" && (isDstOurMac || isTargetOurIp);
-  const forUs = arp.op === "request" && (!!owner || vrrpOwned);
+  // arp_process: with proxy ARP on, answer for every address there is a route to.
+  const proxied = !owner && !vrrpOwned && !garp && !!ingress.proxyArp && !!longestPrefixMatch(device.routingTable, arp.targetIp, vrf);
+  const forUs = arp.op === "request" && (!!owner || vrrpOwned || proxied);
 
   if (arp.senderIp !== "0.0.0.0") {
     if (replyForUs) {
@@ -336,17 +360,19 @@ export function handleArpFrame(
     return;
   }
 
-  // Answer only if we own the requested IP on some interface.
-  if (!owner) return;
+  // Answer only if we own the requested IP on some interface, or proxy for it. The answer carries the MAC of
+  // the port the request came in on (arp_process: dev->dev_addr): that is the port that
+  // will receive the traffic, whichever interface holds the address.
+  if (!owner && !proxied) return;
 
-  const reply = buildArpReply(owner.mac, arp.targetIp, arp.senderMac, arp.senderIp);
+  const reply = buildArpReply(ingress.mac, arp.targetIp, arp.senderMac, arp.senderIp);
   ctx.emit({
     type: "ARP_REPLY",
     deviceId: device.id,
     deviceName: device.name,
     interfaceId: ingress.id,
     interfaceName: ingress.name,
-    message: `${device.name}: ${arp.targetIp} is-at ${owner.mac} → ${arp.senderIp}`,
+    message: `${device.name}: ${arp.targetIp} is-at ${ingress.mac}${proxied ? " (proxy ARP)" : ""} → ${arp.senderIp}`,
     osiLayers: [2],
     frame: reply,
   });

@@ -31,10 +31,11 @@ export function bytesToFrame(bytes: Uint8Array, summary: string): Frame {
   if (bytes.length < 14) throw new FrameParseError("frame shorter than an Ethernet header");
   let off = 12;
   let type = u16(bytes, off);
+  const id = nextFrameId();
   const frame: Frame = {
-    id: nextFrameId(),
+    id,
     ethernet: { dstMac: mac(bytes, 0), srcMac: mac(bytes, 6), etherType: "Other" },
-    meta: { sizeBytes: Math.max(MIN_FRAME_BYTES, bytes.length + ETH_FCS_BYTES), summary },
+    meta: { sizeBytes: Math.max(MIN_FRAME_BYTES, bytes.length + ETH_FCS_BYTES), summary, packetId: id },
   };
   if (type === 0x8100) {
     const tci = u16(bytes, 14);
@@ -66,9 +67,12 @@ export function bytesToFrame(bytes: Uint8Array, summary: string): Frame {
       protocol,
       identification: u16(bytes, l3 + 4),
       ...(protocol === "OTHER" ? { protocolNumber: protoNum } : {}),
+      ...(bytes[l3 + 6] & 0x40 ? {} : { dontFragment: false }),
+      ...(bytes[l3 + 6] & 0x20 ? { moreFragments: true } : {}),
+      ...(u16(bytes, l3 + 6) & 0x1fff ? { fragmentOffset: (u16(bytes, l3 + 6) & 0x1fff) * 8 } : {}),
       ...(bytes[l3 + 1] >> 2 ? { dscp: bytes[l3 + 1] >> 2 } : {}),
     };
-    parseL4(frame, bytes, l3 + ihl, protoNum);
+    if (!frame.ipv4.fragmentOffset) parseL4(frame, bytes, l3 + ihl, protoNum); // only the first fragment has the L4 header
   } else if (type === 0x86dd && bytes.length >= l3 + 40) {
     frame.ethernet.etherType = "IPv6";
     const next = bytes[l3 + 6];

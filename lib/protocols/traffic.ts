@@ -18,7 +18,7 @@ import { findInterface } from "../models/device";
 import { SimContext } from "../engine/context";
 import { ipOutput, IpOutputResult } from "./ipv4";
 import { ip6Output } from "./ipv6";
-import { ICMP_HEADER_BYTES } from "./icmp";
+import { ICMP_HEADER_BYTES, sendIcmpError } from "./icmp";
 import { bytesToFrame } from "../packetgen/frame";
 import { tcpInput, tcpListenerOwner, udpListenerInput } from "./tcp-stack";
 
@@ -81,18 +81,33 @@ export function receiveTrafficUdp(ctx: SimContext, device: Device, ingress: NetI
   const s = sink(device);
   s.udp.packets += 1;
   s.udp.bytes += frame.meta.sizeBytes;
-  udpListenerInput(device, frame);
+  const open = udpListenerInput(device, frame);
   ctx.emit({
     type: "UDP_DATAGRAM",
     deviceId: device.id,
     deviceName: device.name,
     interfaceId: ingress.id,
     interfaceName: ingress.name,
-    message: `${device.name}: received UDP ${frame.ipv4.srcIp}:${frame.udp.srcPort} → :${frame.udp.dstPort} (${frame.udp.length - UDP_HEADER} bytes)`,
+    message: `${device.name}: received UDP ${frame.ipv4.srcIp}:${frame.udp.srcPort} → :${frame.udp.dstPort} (${frame.udp.length - UDP_HEADER} bytes)${open ? "" : " — port closed"}`,
     osiLayers: [4],
     frame,
   });
+  if (!open) portUnreachable(ctx, device, ingress, frame);
   return true;
+}
+
+/**
+ * Nothing listens on the UDP port: ICMP port unreachable, limited like Linux
+ * (icmp_ratelimit: 1 per second and destination, after a burst of 6).
+ */
+export function portUnreachable(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame): void {
+  const now = ctx.wallNow();
+  const b = (featureState<Record<string, { tokens: number; at: number }>>(device, "icmp-ratelimit", () => ({}))[frame.ipv4!.srcIp] ??= { tokens: 6, at: now });
+  b.tokens = Math.min(6, b.tokens + Math.max(0, now - b.at) / 1000);
+  b.at = now;
+  if (b.tokens < 1) return;
+  b.tokens -= 1;
+  sendIcmpError(ctx, device, ingress, frame, "dest-unreachable", 3);
 }
 
 export function receiveTrafficTcp(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame): boolean {
@@ -145,6 +160,9 @@ function sendEnginePacket(ctx: SimContext, src: Device, packet: NonNullable<Traf
       udp: f.udp,
       tcp: f.tcp,
       rawL3: f.rawL3,
+      dontFragment: ip.dontFragment,
+      moreFragments: ip.moreFragments,
+      fragmentOffset: ip.fragmentOffset,
       upperBytes: 0,
       summary: packet.summary,
     });

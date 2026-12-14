@@ -9,6 +9,7 @@
  *   SNMPv2-MIB snmp group     net-snmp agent/mibgroup/mibII/snmp_mib.c
  *   IF-MIB ifXTable           sonic-snmpagent mibs/ietf/rfc2863.py:330-485
  */
+import { mtuOf } from "../models/mtu";
 import { Device, isSwitch } from "../models/device";
 import { NetInterface } from "../models/interface";
 import { Oid, SnmpValue, VarBind, bytesToString, oidCompare, str } from "./snmp-ber";
@@ -340,7 +341,7 @@ export function buildMib(device: Device, rt: AgentRuntime, nowMs: number): MibRo
       { type: "integer", value: row - 1 }, // if_index(): the 0-based id (rfc1213.py:313-319)
       str(iface.name), // alias (no PORT alias in the simulator → the name)
       { type: "integer", value: ifType },
-      { type: "integer", value: mgmt ? 1500 : 9100 }, // get_mtu(): APPL_DB PORT/LAG/VLAN_TABLE mtu (rfc1213.py:545-553)
+      { type: "integer", value: mtuOf(device, iface) }, // get_mtu(): APPL_DB PORT/LAG/VLAN_TABLE mtu (rfc1213.py:545-553)
       { type: "gauge32", value: Math.min(4294967295, iface.speed * 1_000_000) },
       str(""), // ifPhysAddress: placeholder '' (rfc1213.py:621-622)
       status(iface.adminState),

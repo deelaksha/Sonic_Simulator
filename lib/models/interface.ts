@@ -41,6 +41,10 @@ export interface NetInterface {
   operState: OperState;
   speed: number; // Mbps
   duplex: Duplex;
+  /** Configured MTU; unset = the platform default (lib/models/mtu.ts mtuOf). */
+  mtu?: number;
+  /** Proxy ARP, between interfaces and within one (intfmgrd sets proxy_arp and proxy_arp_pvlan). */
+  proxyArp?: boolean;
   vlan: InterfaceVlanConfig;
   statistics: InterfaceStats;
   connectedTo?: { deviceId: string; interfaceId: string };

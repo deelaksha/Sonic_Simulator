@@ -1,13 +1,15 @@
 "use client";
 /** Every frame that crossed an interface in this lab, newest first. Picking one opens it in the inspector. */
 import { useMemo, useState } from "react";
-import { Radio } from "lucide-react";
+import { Download, Radio } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { findInterface, isSwitch } from "@/lib/models/device";
 import { compileFilter, FramePredicate } from "@/lib/commands/bpf";
 import { cpuSees, tcpdumpTime } from "@/lib/commands/tcpdump";
 import { packetKey } from "@/lib/trace/journey";
+import { toPcap } from "@/lib/trace/pcap";
 import { Empty } from "@/components/ui/kit";
+import { downloadFile } from "@/components/shell/lab-files";
 
 const MAX_ROWS = 300;
 const field = "rounded border border-edge bg-panel-2 px-1.5 py-1 text-fg";
@@ -29,20 +31,28 @@ export function CapturePanel() {
       return { match: () => true, error: true };
     }
   }, [filter]);
-  const { rows, total } = useMemo(() => {
+  const [note, setNote] = useState("");
+  const { rows, matching } = useMemo(() => {
     const rows = [];
-    let total = 0;
+    const matching = []; // newest first
     for (let n = captures.length - 1; n >= 0; n--) {
       const c = captures[n];
       const d = devices[c.deviceId];
       if (!d || (device && d !== device) || (device && ifaceId && c.interfaceId !== ifaceId) || !compiled.match(c.frame)) continue;
       const cpu = cpuSees(c, d);
       if (seen !== "all" && (!isSwitch(d.type) || cpu !== (seen === "cpu"))) continue;
-      total++;
+      matching.push(c);
       if (rows.length < MAX_ROWS) rows.push({ n, c, d, cpu, port: findInterface(d, c.interfaceId)?.name ?? "?" });
     }
-    return { rows, total };
+    return { rows, matching };
   }, [captures, devices, device, ifaceId, compiled, seen]);
+  const total = matching.length;
+
+  const savePcap = () => {
+    const { bytes, skipped } = toPcap([...matching].reverse());
+    downloadFile("capture.pcap", bytes, "application/vnd.tcpdump.pcap");
+    setNote(skipped ? `${skipped} of ${total} frames have no bytes in the simulator and were left out of the file.` : "");
+  };
 
   /** The moment in the recorded events that this captured frame belongs to. */
   const open = ({ c, port }: (typeof rows)[number]) => {
@@ -83,6 +93,14 @@ export function CapturePanel() {
         </select>
         <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter, as in tcpdump: icmp or arp" aria-label="Capture filter" aria-invalid={compiled.error} className={`min-w-[9rem] flex-1 font-mono ${field} ${compiled.error ? "!border-danger" : ""}`} />
         <span className="tabular-nums text-muted">{total}</span>
+        <button type="button" onClick={savePcap} disabled={!total} title="Save the frames listed here as a PCAP file, for Wireshark" className={`flex items-center gap-1 ${field} hover:bg-panel disabled:opacity-40`}>
+          <Download size={12} /> Save PCAP
+        </button>
+        {note && (
+          <p role="status" className="w-full text-muted">
+            {note}
+          </p>
+        )}
       </div>
       {!rows.length ? (
         <Empty icon={<Radio size={24} />} title={captures.length ? "No frame matches" : "No frames yet"}>

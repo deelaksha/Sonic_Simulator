@@ -32,6 +32,10 @@ export type DropReason =
   | "COPP_POLICER"
   | "DIP_LOCAL_NO_LISTENER"
   | "STORM_CONTROL"
+  | "EXCEEDS_L2_MTU"
+  | "EXCEEDS_L3_MTU"
+  /** Frame larger than the MTU of the port it should leave by: an OUT discard. */
+  | "EGRESS_MTU"
   | "DHCP_SNOOPING"
   /** Egress queue tail / WRED drop under congestion (qos-model): an OUT discard on the egress port. */
   | "EGRESS_QUEUE"
@@ -54,6 +58,9 @@ const RULES: [RegExp, DropReason | null][] = [
   [/dropped on ingress by dhcp-snooping/i, "DHCP_SNOOPING"],
   [/dropped on ingress by copp|CoPP|policer/i, "COPP_POLICER"],
   [/dropped on ingress by/i, "ACL_ANY"],
+  [/too large to leave/i, "EGRESS_MTU"],
+  [/too large for MTU/i, "EXCEEDS_L2_MTU"],
+  [/may not be fragmented/i, "EXCEEDS_L3_MTU"],
   [/no route to|no-route/i, "LPM4_MISS"],
   [/TTL expired|hop-limit exceeded/i, "TTL"],
   [/arp-failed|ndp-failed|could not forward/i, "UNRESOLVED_NEXT_HOP"],
@@ -83,7 +90,7 @@ export function peekDrops(device: Device): DropCounters | undefined {
 // --- port discards (SAI_PORT_STAT_IF_IN/OUT_DISCARDS) -------------------------
 
 /** Drops the simulator attributes to the egress port (counted as TX discards). */
-export const EGRESS_REASONS: readonly DropReason[] = ["ACL_EGRESS_PORT", "L3_EGRESS_LINK_DOWN", "EGRESS_QUEUE"];
+export const EGRESS_REASONS: readonly DropReason[] = ["ACL_EGRESS_PORT", "L3_EGRESS_LINK_DOWN", "EGRESS_QUEUE", "EGRESS_MTU"];
 /** CPU-path drops (CoPP policer, no socket) are not port discards on an ASIC. */
 const NOT_PORT_DISCARDS: readonly DropReason[] = ["COPP_POLICER", "DIP_LOCAL_NO_LISTENER"];
 
@@ -111,6 +118,8 @@ export type CounterType = (typeof COUNTER_TYPES)[number];
  */
 const INGRESS_CAP: DropReason[] = [
   "ACL_ANY",
+  "EXCEEDS_L2_MTU",
+  "EXCEEDS_L3_MTU",
   "INGRESS_STP_FILTER",
   "INGRESS_VLAN_FILTER",
   "L2_LOOPBACK_FILTER",

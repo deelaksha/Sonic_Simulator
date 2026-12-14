@@ -30,11 +30,12 @@
  *
  * Simplifications (documented): single instance in the default VRF, intra-area
  * routes only (no ABR inter-area / external LSAs), direct acks, no MinLSInterval
- * / SPF hold timers, no authentication trailer, MTU not checked in DBDs.
+ * / SPF hold timers, no authentication trailer.
  */
 import { registerDaemon } from "../control/daemon";
 import { logEvent } from "../control/syslog";
 import { Device, findInterface } from "../models/device";
+import { ospfIfLine, ospfMtu } from "./ospf-daemon";
 import { NetInterface } from "../models/interface";
 import { Frame } from "../models/packet";
 import { Route, carryInstallTime } from "../models/route";
@@ -411,10 +412,8 @@ function enterExStart(d: D, oif: Ospf6If, n: Ospf6Nbr, event: string): void {
   sendDbd(d, oif, n, DD_I | DD_M | DD_MS, []);
 }
 
-export const mtu6Of = (device: Device) => (device.type === "switch" ? 9100 : 1500);
-
 function sendDbd(d: D, oif: Ospf6If, n: Ospf6Nbr, flags: number, headers: number[][]): void {
-  const body = encodeDbd6({ options: OPTIONS6, mtu: mtu6Of(d.device), flags, seq: n.ddSeq ?? 0, headers });
+  const body = encodeDbd6({ options: OPTIONS6, mtu: ospfMtu(d.device, oif.name), flags, seq: n.ddSeq ?? 0, headers });
   n.lastDbd = body;
   n.moreSent = !!(flags & DD_M);
   n.ddRxmtDue = n.master ? d.now + oif.rxmt * 1000 : undefined;
@@ -576,6 +575,8 @@ function processHeaders(d: D, oif: Ospf6If, n: Ospf6Nbr, headers: Lsa6Header[]):
 function recvDbd(d: D, oif: Ospf6If, n: Ospf6Nbr, body: number[]): void {
   const dd = decodeDbd6(body);
   if (!dd) return;
+  // ospf6d wants the same MTU on both ends (ospf6_message.c: "I/F MTU mismatch").
+  if (dd.mtu !== ospfMtu(d.device, oif.name) && !ospfIfLine(d.device, oif.name, "ipv6 ospfv3 mtu-ignore")) return;
   if (n.state === "Init") {
     if (shouldAdj(d, oif, n)) enterExStart(d, oif, n, "2-WayReceived");
     else setNbrState(d, oif, n, "2-Way", "2-WayReceived");

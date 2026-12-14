@@ -4,13 +4,14 @@
  * BRAND NEW Ethernet frame is built for the next hop. When TTL hits zero the
  * router returns ICMP Time Exceeded (this is what powers traceroute).
  */
-import { Device } from "../models/device";
-import { NetInterface, ownsIp, primaryIpv4 } from "../models/interface";
-import { Frame, IcmpPayload } from "../models/packet";
+import { Device, findInterface } from "../models/device";
+import { NetInterface, ownsIp } from "../models/interface";
+import { Frame } from "../models/packet";
 import { isBroadcast, isMulticast, normalizeMac } from "../models/mac";
 import { SimContext } from "../engine/context";
 import { handleArpFrame } from "./arp";
-import { handleIcmpLocal } from "./icmp";
+import { emitReassembled, handleIcmpLocal, sendIcmpError } from "./icmp";
+import { reassemble } from "./fragment";
 import { routerReceiveV6 } from "./ipv6";
 import { handleOspfFrame } from "./ospf";
 import { dispatchL3 } from "../control/daemon";
@@ -22,45 +23,11 @@ import { handleDhcpRelay } from "./dhcp-relay";
 import { acceptsVMac, ownsVipAsMaster } from "./vrrp";
 import { ipOutput, IPV4_HEADER_BYTES } from "./ipv4";
 import { ETH_HEADER_BYTES, ETH_FCS_BYTES, DOT1Q_BYTES } from "./ethernet";
-import { ICMP_HEADER_BYTES } from "./icmp";
-
-const ICMP_ERROR_UPPER_BYTES = ICMP_HEADER_BYTES + 28; // ICMP hdr + IP hdr + 8 bytes of original
 
 /** Bytes above the IP header in a received frame (protocol-agnostic). */
 function upperBytesOf(frame: Frame): number {
   const overhead = ETH_HEADER_BYTES + ETH_FCS_BYTES + (frame.vlan ? DOT1Q_BYTES : 0) + IPV4_HEADER_BYTES;
   return Math.max(0, frame.meta.sizeBytes - overhead);
-}
-
-/** The IP + L4 header an ICMP error embeds (RFC 792); NAT reverse-translates it (RFC 5508). */
-function embeddedHeader(f: Frame): IcmpPayload["original"] {
-  const ip = f.ipv4!;
-  const l4 = f.tcp ?? f.udp;
-  const id = f.icmp?.identifier ?? 0;
-  return { srcIp: ip.srcIp, dstIp: ip.dstIp, protocol: ip.protocol, srcPort: l4?.srcPort ?? id, dstPort: l4?.dstPort ?? id };
-}
-
-function sendIcmpError(
-  ctx: SimContext,
-  device: Device,
-  ingress: NetInterface,
-  origSrcIp: string,
-  icmp: IcmpPayload,
-  info: string,
-): void {
-  const srcAddr = primaryIpv4(ingress);
-  if (!srcAddr) return; // router interface has no address to source the error from
-  ipOutput(ctx, device, {
-    vrf: vrfOf(device, ingress), // icmp_send routes the error in the ingress interface's VRF (l3mdev)
-    srcIp: srcAddr.address,
-    dstIp: origSrcIp,
-    ttl: 64,
-    protocol: "ICMP",
-    identification: icmp.identifier,
-    icmp: { ...icmp, errorInfo: info },
-    upperBytes: ICMP_ERROR_UPPER_BYTES,
-    summary: `ICMP ${icmp.type} → ${origSrcIp}`,
-  });
 }
 
 export function routerReceive(
@@ -142,6 +109,13 @@ export function routerReceive(
 
   // Packet addressed to the router itself (in this VRF), or to a VRRP VIP we master.
   if (ownsIpInVrf(device, ip.dstIp, vrf) || ownsVipAsMaster(ctx.state, device, ip.dstIp)) {
+    const whole = reassemble(device, frame);
+    if (!whole) return; // wait for the other fragments
+    if (whole !== frame) {
+      emitReassembled(ctx, device, ingress, whole);
+      frame = whole;
+      if (dispatchL3(ctx, device, ingress, frame)) return;
+    }
     if (frame.icmp) {
       handleIcmpLocal(ctx, device, ingress, frame);
       return;
@@ -158,6 +132,7 @@ export function routerReceive(
       osiLayers: [4],
       frame,
     });
+    if (frame.udp) sendIcmpError(ctx, device, ingress, frame, "dest-unreachable", 3);
     return;
   }
 
@@ -186,14 +161,7 @@ export function routerReceive(
       message: `${device.name}: TTL expired for ${ip.dstIp} → ICMP time exceeded to ${ip.srcIp}`,
       osiLayers: [3],
     });
-    sendIcmpError(
-      ctx,
-      device,
-      ingress,
-      ip.srcIp,
-      { type: "time-exceeded", code: 0, identifier: frame.icmp?.identifier ?? 0, sequence: frame.icmp?.sequence ?? 0, original: embeddedHeader(frame) },
-      `IP ${ip.srcIp} → ${ip.dstIp}`,
-    );
+    sendIcmpError(ctx, device, ingress, frame, "time-exceeded", 0);
     return;
   }
 
@@ -219,6 +187,10 @@ export function routerReceive(
     vrf,
     forwarded: true,
     protocolNumber: ip.protocolNumber,
+    packetId: frame.meta.packetId,
+    dontFragment: ip.dontFragment ?? true,
+    moreFragments: ip.moreFragments,
+    fragmentOffset: ip.fragmentOffset,
   });
 
   if (!res.ok) {
@@ -232,14 +204,20 @@ export function routerReceive(
         message: `${device.name}: no route to ${ip.dstIp} → ICMP destination unreachable to ${ip.srcIp}`,
         osiLayers: [3],
       });
-      sendIcmpError(
-        ctx,
-        device,
-        ingress,
-        ip.srcIp,
-        { type: "dest-unreachable", code: 0, identifier: frame.icmp?.identifier ?? 0, sequence: frame.icmp?.sequence ?? 0, original: embeddedHeader(frame) },
-        `IP ${ip.srcIp} → ${ip.dstIp}`,
-      );
+      sendIcmpError(ctx, device, ingress, frame, "dest-unreachable", 0);
+    } else if (res.reason === "too-big") {
+      const out = findInterface(device, res.egressInterfaceId!)!;
+      ctx.emit({
+        type: "FRAME_DROPPED",
+        deviceId: device.id,
+        deviceName: device.name,
+        interfaceId: ingress.id,
+        interfaceName: ingress.name,
+        message: `${device.name}: packet to ${ip.dstIp} does not fit MTU ${res.mtu} of ${out.name} and may not be fragmented (DF) → ICMP fragmentation needed to ${ip.srcIp}`,
+        osiLayers: [3],
+        frame,
+      });
+      if (trapToCpu(ctx, device, ingress, frame, "l3_mtu_error")) sendIcmpError(ctx, device, ingress, frame, "dest-unreachable", 4, res.mtu);
     } else {
       ctx.emit({
         type: "FRAME_DROPPED",
@@ -247,10 +225,12 @@ export function routerReceive(
         deviceName: device.name,
         interfaceId: ingress.id,
         interfaceName: ingress.name,
-        message: `${device.name}: could not forward to ${ip.dstIp} (${res.reason})`,
+        message: res.reason === "broadcast" ? `${device.name}: ${ip.dstIp} is a broadcast address of another network — not routed` : `${device.name}: could not forward to ${ip.dstIp} (${res.reason})`,
         osiLayers: [3],
         frame,
       });
+      // The next hop did not answer ARP: host unreachable (RFC 1812 §5.2.7.1).
+      if (res.reason === "arp-failed" && trapToCpu(ctx, device, ingress, frame, "neighbor_miss")) sendIcmpError(ctx, device, ingress, frame, "dest-unreachable", 1);
     }
   }
 }

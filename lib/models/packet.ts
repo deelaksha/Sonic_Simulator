@@ -45,6 +45,12 @@ export interface Ipv4Header {
   identification: number;
   /** IP protocol number when protocol is "OTHER". */
   protocolNumber?: number;
+  /** DF bit. Unset = set, as on packets Linux sends; false = routers may fragment. */
+  dontFragment?: boolean;
+  /** MF bit: more fragments of this packet follow. */
+  moreFragments?: boolean;
+  /** Position of this fragment in the original packet, in bytes. */
+  fragmentOffset?: number;
   /** DiffServ code point (TOS >> 2); absent = 0 (CS0/best effort). */
   dscp?: number;
 }
@@ -60,6 +66,10 @@ export interface IcmpPayload {
   errorInfo?: string;
   /** For error messages: the embedded IP/L4 header of the packet that triggered it (RFC 792). */
   original?: { srcIp: string; dstIp: string; protocol: IpProtocol; srcPort: number; dstPort: number };
+  /** For error messages: the octets of that packet the message carries (its IP header + 8 bytes). */
+  originalBytes?: number[];
+  /** Fragmentation needed (type 3 code 4): the MTU of the next hop (RFC 1191). */
+  mtu?: number;
 }
 
 export type Ipv6NextHeader = "ICMPv6" | "UDP" | "TCP" | "OTHER";
@@ -77,7 +87,8 @@ export type Icmp6Type =
   | "neighbor-solicitation"
   | "neighbor-advertisement"
   | "time-exceeded"
-  | "dest-unreachable";
+  | "dest-unreachable"
+  | "packet-too-big";
 
 export interface Icmp6Payload {
   type: Icmp6Type;
@@ -88,7 +99,13 @@ export interface Icmp6Payload {
   targetAddr?: string;
   /** Link-layer address option (sender MAC in NS, target MAC in NA). */
   linkLayerAddr?: string;
+  /** Neighbor Advertisement flags octet: Router 0x80, Solicited 0x40, Override 0x20. */
+  naFlags?: number;
   errorInfo?: string;
+  /** Packet Too Big: the MTU of the next link. */
+  mtu?: number;
+  /** The start of the packet an error is about. */
+  originalBytes?: number[];
 }
 
 export interface UdpHeader {
@@ -199,6 +216,8 @@ export interface FrameMeta {
   summary: string; // one-line description for timelines / tcpdump
   /** Transit frame (bridged or routed by a switch/router), not originated by its CPU. */
   forwarded?: boolean;
+  /** The packet's identity on its whole way: kept when a router builds a new frame for it. */
+  packetId?: string;
 }
 
 export interface Frame {
@@ -339,6 +358,8 @@ export function describeFrame(f: Frame): InspectorLayer[] {
           value: f.ipv4.protocol === "OTHER" ? String(f.ipv4.protocolNumber ?? 0) : `${IP_PROTO_NUM[f.ipv4.protocol]} (${f.ipv4.protocol})`,
         },
         { label: "Identification", value: String(f.ipv4.identification) },
+        { label: "Flags", value: [f.ipv4.dontFragment === false ? "" : "Don't fragment", f.ipv4.moreFragments ? "More fragments" : ""].filter(Boolean).join(", ") || "none" },
+        ...(f.ipv4.fragmentOffset ? [{ label: "Fragment Offset", value: `${f.ipv4.fragmentOffset} bytes` }] : []),
       ],
     });
   }
@@ -356,6 +377,7 @@ export function describeFrame(f: Frame): InspectorLayer[] {
       { label: "Identifier", value: String(f.icmp.identifier) },
       { label: "Sequence", value: String(f.icmp.sequence) },
     ];
+    if (f.icmp.mtu) fields.push({ label: "Next-hop MTU", value: String(f.icmp.mtu) });
     if (f.icmp.errorInfo) fields.push({ label: "Caused by", value: f.icmp.errorInfo });
     layers.push({ osiLayer: 3, title: "Internet Control Message Protocol", unit: "Message", fields });
   }
@@ -383,6 +405,7 @@ export function describeFrame(f: Frame): InspectorLayer[] {
       "neighbor-advertisement": "136 (Neighbor Advertisement)",
       "time-exceeded": "3 (Time Exceeded)",
       "dest-unreachable": "1 (Destination Unreachable)",
+      "packet-too-big": "2 (Packet Too Big)",
     };
     const fields: InspectorField[] = [
       { label: "Type", value: typeLabel[f.icmp6.type] },
@@ -392,6 +415,7 @@ export function describeFrame(f: Frame): InspectorLayer[] {
     if (f.icmp6.linkLayerAddr) fields.push({ label: "Link-layer Address", value: f.icmp6.linkLayerAddr });
     if (f.icmp6.identifier !== undefined) fields.push({ label: "Identifier", value: String(f.icmp6.identifier) });
     if (f.icmp6.sequence !== undefined) fields.push({ label: "Sequence", value: String(f.icmp6.sequence) });
+    if (f.icmp6.mtu) fields.push({ label: "MTU", value: String(f.icmp6.mtu) });
     if (f.icmp6.errorInfo) fields.push({ label: "Caused by", value: f.icmp6.errorInfo });
     layers.push({ osiLayer: 3, title: "Internet Control Message Protocol v6", unit: "Message", fields });
   }

@@ -79,6 +79,24 @@ export function broadcastAddress(ip: string, prefix: number): string {
   return intToIp(bcast);
 }
 
+/** The limited broadcast, or the broadcast address of a subnet (a /31 or /32 has none, RFC 3021). */
+export function isBroadcastIp(ip: string, addrs: readonly Ipv4Addr[]): boolean {
+  return ip === "255.255.255.255" || addrs.some((a) => a.prefix < 31 && broadcastAddress(a.address, a.prefix) === ip);
+}
+
+/**
+ * Why an address cannot belong to a host in this subnet, or null when it can.
+ * Every address of a /31 (RFC 3021) or a /32 is usable.
+ */
+export function unusableHostAddress(address: string, prefix: number): string | null {
+  const first = Number(address.split(".")[0]);
+  if (first === 0 || first === 127 || first >= 224) return `${address} is reserved (${first === 127 ? "loopback" : first === 0 ? "this network" : first < 240 ? "multicast" : "class E"}) and cannot be an interface address.`;
+  if (prefix >= 31) return null;
+  if (networkAddress(address, prefix) === address) return `${address} is the network address of ${address}/${prefix}, not a host address.`;
+  if (broadcastAddress(address, prefix) === address) return `${address} is the broadcast address of ${networkAddress(address, prefix)}/${prefix}, not a host address.`;
+  return null;
+}
+
 /** True when both hosts sit in the same IPv4 subnet for a given prefix. */
 export function sameSubnet(a: string, b: string, prefix: number): boolean {
   return networkInt(a, prefix) === networkInt(b, prefix);

@@ -32,7 +32,7 @@ import { Device, isSwitch } from "../models/device";
 import { NetInterface } from "../models/interface";
 import { SimContext } from "../engine/context";
 import { sviVlanId } from "./switch";
-import { arpRuntime, peekArpRuntime, buildArpRequest, sendArpProbe, deleteArp, RETRANS_MS, UCAST_PROBES } from "./arp";
+import { arpRuntime, neighKey, neighTimer, peekArpRuntime, buildArpRequest, sendArpProbe, deleteArp, RETRANS_MS, UCAST_PROBES } from "./arp";
 
 export const SONIC_BASE_REACHABLE_S = 1800; // sysctl-net.conf:46
 export const LINUX_BASE_REACHABLE_S = 30;
@@ -67,7 +67,7 @@ function dueTimes(device: Device, now: number): number | undefined {
     if (due === undefined || t < due) due = t;
   };
   for (const e of device.arpTable) {
-    const t = rt.nb[e.ip];
+    const t = neighTimer(device, e.ip, e.interfaceId);
     if (!t) return now;
     if (t.perm) continue;
     if (t.probeAt !== undefined) at(t.probeAt);
@@ -111,7 +111,7 @@ registerDaemon({
       if (first) continue; // boot baseline
       const [wasUp, prevMac = "", prevAddrs = ""] = (prev ?? "0||").split("|");
       if (!isUp(i)) {
-        for (const e of device.arpTable.filter((x) => x.interfaceId === i.id && !rt.nb[x.ip]?.perm)) deleteArp(device, e.ip);
+        for (const e of device.arpTable.filter((x) => x.interfaceId === i.id && !rt.nb[neighKey(x.ip, i.id)]?.perm)) deleteArp(device, e.ip, i.id);
         // neigh_carrier_down / neigh_ifdown flush the IPv6 neighbour table (nd_tbl) too.
         if (device.ndpTable?.some((x) => x.interfaceId === i.id)) device.ndpTable = device.ndpTable.filter((x) => x.interfaceId !== i.id);
         continue;
@@ -125,7 +125,8 @@ registerDaemon({
 
     // --- per-entry timers ---
     for (const e of [...device.arpTable]) {
-      const t = (rt.nb[e.ip] ??= { t: now });
+      const key = neighKey(e.ip, e.interfaceId);
+      const t = (rt.nb[key] ??= { t: now });
       if (t.perm) continue;
       if (t.probeAt !== undefined) {
         if (now < t.probeAt) continue;
@@ -135,14 +136,14 @@ registerDaemon({
           continue;
         }
         if ((t.probes ?? 0) >= UCAST_PROBES || !sendArpProbe(ctx, device, e)) {
-          deleteArp(device, e.ip); // FAILED
+          deleteArp(device, e.ip, e.interfaceId); // FAILED
           continue;
         }
         t.probes = (t.probes ?? 0) + 1;
-        const after = device.arpTable.find((x) => x.ip === e.ip);
+        const after = device.arpTable.find((x) => x.ip === e.ip && x.interfaceId === e.interfaceId);
         if (after?.state === "reachable") {
-          delete rt.nb[e.ip].probeAt;
-          delete rt.nb[e.ip].probes;
+          delete rt.nb[key].probeAt;
+          delete rt.nb[key].probes;
         } else t.probeAt = now + RETRANS_MS;
         continue;
       }
@@ -152,11 +153,11 @@ registerDaemon({
           t.t = now;
         }
       } else if (now >= Math.max(t.t, t.used ?? 0) + GC_STALE_MS) {
-        deleteArp(device, e.ip);
+        deleteArp(device, e.ip, e.interfaceId);
       }
     }
     // Timers of entries removed by commands (`config arp clear`, `ip neigh flush`).
-    for (const ip of Object.keys(rt.nb)) if (!device.arpTable.some((e) => e.ip === ip)) delete rt.nb[ip];
+    for (const k of Object.keys(rt.nb)) if (!device.arpTable.some((e) => neighKey(e.ip, e.interfaceId) === k)) delete rt.nb[k];
     return true;
   },
 });

@@ -21,7 +21,7 @@ import { CommandContext, CommandHandler, CommandResult, OutputLine, line, err, m
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { ArpEntry, Device } from "../../models/device";
 import { findInterface, interfaceByName } from "../../models/device";
-import { addStaticArp, deleteArp, isPermanent, peekArpRuntime } from "../../protocols/arp";
+import { addStaticArp, deleteArp, isPermanent, neighTimer } from "../../protocols/arp";
 import { normalizeMac } from "../../models/mac";
 import { clearCounters, clearDropcounters, sonicClearFdbAll } from "./counters";
 
@@ -141,7 +141,7 @@ export function renderShowIpArp(ctx: CommandContext, args: string[]): OutputLine
     line(SEP),
   ];
   for (const e of rows) {
-    const type = isPermanent(d, e.ip) ? "STATIC" : "DYNAMIC";
+    const type = isPermanent(d, e.ip, e.interfaceId) ? "STATIC" : "DYNAMIC";
     out.push(line(`${e.ip.padEnd(32)}${e.mac.toLowerCase().padEnd(18)}${displayIf(name(e)).padEnd(16)}${"-".padEnd(18)}${type.padEnd(8)}Fwd`));
   }
   return out;
@@ -166,8 +166,8 @@ function renderNdp(ctx: CommandContext): OutputLine[] {
 
 /** Flush the dynamic neighbours (optionally one interface); static entries stay. Returns the flushed entries. */
 export function flushDynamicArp(device: Device, ifName?: string): ArpEntry[] {
-  const victims = device.arpTable.filter((e) => !isPermanent(device, e.ip) && (!ifName || ifaceName(device, e) === ifName));
-  for (const e of victims) deleteArp(device, e.ip);
+  const victims = device.arpTable.filter((e) => !isPermanent(device, e.ip, e.interfaceId) && (!ifName || ifaceName(device, e) === ifName));
+  for (const e of victims) deleteArp(device, e.ip, e.interfaceId);
   return victims;
 }
 
@@ -175,7 +175,7 @@ const NUD: Record<ArpEntry["state"], string> = { reachable: "REACHABLE", stale: 
 
 /** `ip -s neigh` line for an entry: "<ip> dev <if> lladdr <mac> used a/b/c probes n STATE". */
 function neighStatLine(device: Device, e: ArpEntry, now: number): string {
-  const t = peekArpRuntime(device)?.nb?.[e.ip];
+  const t = neighTimer(device, e.ip, e.interfaceId);
   const secs = (ms: number | undefined) => Math.max(0, Math.floor((now - (ms ?? now)) / 1000));
   const used = `${secs(t?.used ?? t?.t)}/${secs(t?.t)}/${secs(t?.t)}`;
   const ll = e.state === "incomplete" ? "" : ` lladdr ${e.mac.toLowerCase()}`;
@@ -193,7 +193,7 @@ function sonicClearArp(ctx: CommandContext, args: string[]): OutputLine[] {
   }
   // `ip -4 -s -s neigh flush all`: prints each flushed entry, then the round summary (iproute2 ipneigh.c).
   const now = Date.now();
-  const victims = ctx.device.arpTable.filter((e) => !isPermanent(ctx.device, e.ip));
+  const victims = ctx.device.arpTable.filter((e) => !isPermanent(ctx.device, e.ip, e.interfaceId));
   if (victims.length === 0) return [line("Nothing to flush.")];
   const lines = victims.map((e) => line(neighStatLine(ctx.device, e, now)));
   flushDynamicArp(ctx.device);

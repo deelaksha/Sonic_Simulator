@@ -6,10 +6,13 @@
  *   config vlan del <id>             show vlan
  *   config vlan member add [-u] <id> <port>
  *   config vlan member del <id> <port>
+ *   config vlan proxy_arp <id> <enabled|disabled>
  */
 import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../types";
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { isSwitch } from "../../models/device";
+import { isLinkLocal6 } from "../../models/ipv6";
+import { gridTable } from "./sflow";
 import { addVlan, delVlan, addMember, delMember, listVlans, vlanMembers } from "../../models/vlan-ops";
 
 function needSwitch(ctx: CommandContext, what: string): OutputLine | null {
@@ -78,32 +81,39 @@ const config: SonicCmd[] = [
       return { output: r.ok ? [muted(`${port} removed from VLAN ${id}`)] : [err(r.error!)] };
     },
   },
+  {
+    path: ["vlan", "proxy_arp"],
+    summary: "Configure proxy ARP for a VLAN [enabled|disabled]",
+    run(args, ctx): CommandResult {
+      const guard = needSwitch(ctx, "config vlan proxy_arp");
+      if (guard) return { output: [guard] };
+      const [vid, mode] = positional(args);
+      if (!vid || (mode !== "enabled" && mode !== "disabled")) return { output: [err("Usage: config vlan proxy_arp <vid> <enabled|disabled>")] };
+      const svi = ctx.device.interfaces.find((i) => i.name === `Vlan${vid}`);
+      if (!svi) return { output: [err(`Error: Interface Vlan${vid} does not exist`)] };
+      svi.proxyArp = mode === "enabled" || undefined;
+      return { output: [line("Proxy ARP setting saved to ConfigDB")] };
+    },
+  },
 ];
 
+/** show/vlan.py VlanBrief.COLUMNS, plus a hint when there is nothing to show. */
 function renderVlanBrief(ctx: CommandContext): OutputLine[] {
   const vlans = [...listVlans(ctx.device)].sort((a, b) => a.id - b.id);
   if (vlans.length === 0) return [muted("No VLANs configured")];
-  const out: OutputLine[] = [
-    line("+-----------+-----------------+-----------------+----------------+"),
-    line("| VLAN ID   | IP Address      | Ports           | Port Tagging   |"),
-    line("+-----------+-----------------+-----------------+----------------+"),
-  ];
-  for (const v of vlans) {
+  const rows = vlans.map((v) => {
+    const svi = ctx.device.interfaces.find((i) => i.name === `Vlan${v.id}`);
     const members = vlanMembers(ctx.device, v.id);
-    if (members.length === 0) {
-      out.push(line(`| ${String(v.id).padEnd(9)} | ${"".padEnd(15)} | ${"".padEnd(15)} | ${"".padEnd(14)} |`));
-    } else {
-      members.forEach((m, i) => {
-        out.push(
-          line(
-            `| ${(i === 0 ? String(v.id) : "").padEnd(9)} | ${"".padEnd(15)} | ${m.port.padEnd(15)} | ${(m.tagged ? "tagged" : "untagged").padEnd(14)} |`,
-          ),
-        );
-      });
-    }
-  }
-  out.push(line("+-----------+-----------------+-----------------+----------------+"));
-  return out;
+    return [
+      String(v.id),
+      svi ? [...svi.ipv4, ...svi.ipv6.filter((a) => !isLinkLocal6(a.address))].map((a) => `${a.address}/${a.prefix}`).join("\n") : "",
+      members.map((m) => m.port).join("\n"),
+      members.map((m) => (m.tagged ? "tagged" : "untagged")).join("\n"),
+      svi?.proxyArp ? "enabled" : "disabled",
+      "disabled", // VLAN_INTERFACE static_anycast_gateway: a Click-only field; KLISH anycast addresses are in the SAG table
+    ];
+  });
+  return gridTable(["VLAN ID", "IP Address", "Ports", "Port Tagging", "Proxy ARP", "Static Anycast Gateway"], rows).map((t) => line(t));
 }
 
 const show: SonicCmd[] = [

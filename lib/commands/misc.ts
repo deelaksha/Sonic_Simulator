@@ -2,6 +2,7 @@
  * Small built-ins: hostname, clear, and the legacy net-tools commands
  * (ifconfig, route) that read the same simulated state as their `ip` equivalents.
  */
+import { mtuOf } from "../models/mtu";
 import { CommandHandler, CommandResult, OutputLine, line, muted } from "./types";
 import { findInterface } from "../models/device";
 import { prefixToMask, broadcastAddress } from "../models/ip";
@@ -38,7 +39,7 @@ export const ifconfigCommand: CommandHandler = {
       const flags = ["UP", "BROADCAST", iface.operState === "up" ? "RUNNING" : "", "MULTICAST"]
         .filter(Boolean)
         .join(",");
-      out.push(line(`${iface.name}: flags=<${flags}>  mtu 1500`));
+      out.push(line(`${iface.name}: flags=<${flags}>  mtu ${mtuOf(ctx.device, iface)}`));
       for (const a of iface.ipv4) {
         out.push(
           line(

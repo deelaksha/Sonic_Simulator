@@ -4,14 +4,20 @@
  * Router forwarding lives in the router module and reuses resolveArp/buildFrame.
  */
 import { Device, findInterface } from "../models/device";
-import { IcmpPayload, IpProtocol, Ipv4Header, UdpHeader, NtpPayload, DhcpPayload, DnsPayload, TcpHeader, BgpPayload } from "../models/packet";
+import { Frame, IcmpPayload, IpProtocol, Ipv4Header, UdpHeader, NtpPayload, DhcpPayload, DnsPayload, TcpHeader, BgpPayload } from "../models/packet";
 import { longestPrefixMatch, Route } from "../models/route";
 import { ecmpFlowHash } from "./loadshare-hash";
-import { cidrContains } from "../models/ip";
+import { cidrContains, isBroadcastIp } from "../models/ip";
+import { mtuOf } from "../models/mtu";
+import { isOwnAddress } from "../models/vrf";
+import { BROADCAST_MAC } from "../models/mac";
+import { peekFeatureState } from "../models/feature-state";
+import { NetInterface } from "../models/interface";
 import { SimContext } from "../engine/context";
 import { RouteTableRow } from "../engine/events";
 import { buildFrame } from "./ethernet";
 import { resolveArp } from "./arp";
+import { fragmentIpv4 } from "./fragment";
 
 export const IPV4_HEADER_BYTES = 20;
 
@@ -56,17 +62,33 @@ export interface IpOutputOpts {
   oif?: string;
   /** Set when a router/switch forwards a transit packet (not CPU-originated). */
   forwarded?: boolean;
+  /** Identity of the transit packet (FrameMeta.packetId), kept across the hop. */
+  packetId?: string;
+  /** DF bit: true = never fragment; false = may be fragmented on the way; unset = as Linux (path MTU discovery). */
+  dontFragment?: boolean;
+  /** Set when the transit packet is itself a fragment. */
+  moreFragments?: boolean;
+  fragmentOffset?: number;
   upperBytes: number; // bytes above the IP header (L4 + data)
   summary: string;
 }
 
 export interface IpOutputResult {
   ok: boolean;
-  reason?: "no-route" | "no-egress" | "arp-failed";
+  reason?: "no-route" | "no-egress" | "arp-failed" | "too-big" | "broadcast";
   egressInterfaceId?: string;
+  /** "too-big": the MTU the packet does not fit. */
+  mtu?: number;
+}
+
+/** Path MTUs a device has learned from "fragmentation needed" messages (RFC 1191), by destination. */
+export const PMTU_STATE = "pmtu";
+export function pathMtu(device: Device, dstIp: string, egress: NetInterface): number {
+  return Math.min(mtuOf(device, egress), peekFeatureState<Record<string, number>>(device, PMTU_STATE)?.[dstIp] ?? Infinity);
 }
 
 export function ipOutput(ctx: SimContext, device: Device, opts: IpOutputOpts): IpOutputResult {
+  if (!opts.forwarded && !opts.dstMacOverride && isOwnAddress(device, opts.dstIp, opts.vrf)) return localOutput(ctx, device, opts);
   const l4 = opts.udp ? [opts.udp.srcPort, opts.udp.dstPort] : opts.tcp ? [opts.tcp.srcPort, opts.tcp.dstPort] : [0, 0];
   const flow = ecmpFlowHash(device, opts.srcIp, opts.dstIp, opts.protocolNumber ?? opts.protocol, l4[0], l4[1]);
   const table = opts.oif ? device.routingTable.filter((r) => r.interfaceId === opts.oif) : device.routingTable;
@@ -103,31 +125,20 @@ export function ipOutput(ctx: SimContext, device: Device, opts: IpOutputOpts): I
     osiLayers: [3],
   });
 
+  const broadcast = isBroadcastIp(opts.dstIp, egress.ipv4);
+  // A router does not turn a packet into a broadcast on another network (bc_forwarding=0, RFC 2644).
+  if (broadcast && opts.forwarded) return { ok: false, reason: "broadcast", egressInterfaceId: egress.id };
+
+  const size = opts.rawL3?.length ?? IPV4_HEADER_BYTES + opts.upperBytes;
+  const mtu = opts.forwarded ? mtuOf(device, egress) : pathMtu(device, opts.dstIp, egress);
+  const df = opts.dontFragment ?? (opts.forwarded ? true : opts.rawL3 ? undefined : size <= mtu);
+  if (size > mtu && df) return { ok: false, reason: "too-big", egressInterfaceId: egress.id, mtu };
+
   // DHCP and other broadcast traffic supply the L2 destination directly; unicast resolves via ARP.
-  const mac = opts.dstMacOverride ?? resolveArp(ctx, device, egress, match.nextHopIp);
+  const mac = opts.dstMacOverride ?? (broadcast ? BROADCAST_MAC : undefined) ?? resolveArp(ctx, device, egress, match.nextHopIp);
   if (!mac) return { ok: false, reason: "arp-failed", egressInterfaceId: egress.id };
 
-  const ipv4: Ipv4Header = {
-    srcIp: opts.srcIp,
-    dstIp: opts.dstIp,
-    ttl: opts.ttl,
-    protocol: opts.protocol,
-    identification: opts.identification,
-    ...(opts.protocolNumber !== undefined ? { protocolNumber: opts.protocolNumber } : {}),
-  };
-
-  const frame = buildFrame(
-    {
-      srcMac: egress.mac,
-      dstMac: mac,
-      etherType: "IPv4",
-      payloadBytes: opts.rawL3 ? opts.rawL3.length : IPV4_HEADER_BYTES + opts.upperBytes,
-      summary: opts.summary,
-    },
-    { ipv4, icmp: opts.icmp, udp: opts.udp, ntp: opts.ntp, dhcp: opts.dhcp, dns: opts.dns, tcp: opts.tcp, bgp: opts.bgp },
-  );
-  if (opts.rawL3) frame.rawL3 = opts.rawL3;
-  if (opts.forwarded) frame.meta.forwarded = true;
+  const frame = ipFrame(opts, egress.mac, mac, df);
 
   ctx.emit({
     type: "IP_PACKET_CREATED",
@@ -140,6 +151,64 @@ export function ipOutput(ctx: SimContext, device: Device, opts: IpOutputOpts): I
     frame,
   });
 
-  ctx.transmit(device.id, egress.id, frame);
+  if (size > mtu) {
+    const pieces = fragmentIpv4(frame, mtu);
+    ctx.emit({
+      type: "IP_FRAGMENTED",
+      deviceId: device.id,
+      deviceName: device.name,
+      interfaceId: egress.id,
+      interfaceName: egress.name,
+      message: `${device.name}: ${size}-byte packet to ${opts.dstIp} does not fit MTU ${mtu} of ${egress.name} → ${pieces.length} fragments`,
+      osiLayers: [3],
+      frame,
+    });
+    for (const p of pieces) ctx.transmit(device.id, egress.id, p);
+  } else ctx.transmit(device.id, egress.id, frame);
   return { ok: true, egressInterfaceId: egress.id };
+}
+
+function ipFrame(opts: IpOutputOpts, srcMac: string, dstMac: string, df?: boolean): Frame {
+  const ipv4: Ipv4Header = {
+    srcIp: opts.srcIp,
+    dstIp: opts.dstIp,
+    ttl: opts.ttl,
+    protocol: opts.protocol,
+    identification: opts.identification,
+    ...(opts.protocolNumber !== undefined ? { protocolNumber: opts.protocolNumber } : {}),
+    ...(df === false ? { dontFragment: false } : {}),
+    ...(opts.moreFragments ? { moreFragments: true } : {}),
+    ...(opts.fragmentOffset ? { fragmentOffset: opts.fragmentOffset } : {}),
+  };
+  const frame = buildFrame(
+    {
+      srcMac,
+      dstMac,
+      etherType: "IPv4",
+      payloadBytes: opts.rawL3 ? opts.rawL3.length : IPV4_HEADER_BYTES + opts.upperBytes,
+      summary: opts.summary,
+    },
+    { ipv4, icmp: opts.icmp, udp: opts.udp, ntp: opts.ntp, dhcp: opts.dhcp, dns: opts.dns, tcp: opts.tcp, bgp: opts.bgp },
+  );
+  if (opts.rawL3) frame.rawL3 = opts.rawL3;
+  if (opts.forwarded) frame.meta.forwarded = true;
+  if (opts.packetId) frame.meta.packetId = opts.packetId;
+  return frame;
+}
+
+/** A packet to one of the device's own addresses goes over the loopback interface: no ARP, no cable. */
+function localOutput(ctx: SimContext, device: Device, opts: IpOutputOpts): IpOutputResult {
+  const at = device.interfaces.find((i) => i.ipv4.some((a) => a.address === opts.dstIp)) ?? device.interfaces[0];
+  if (!at) return { ok: false, reason: "no-egress" };
+  const frame = ipFrame(opts, at.mac, at.mac, opts.dontFragment);
+  ctx.emit({
+    type: "IP_PACKET_CREATED",
+    deviceId: device.id,
+    deviceName: device.name,
+    message: `${device.name}: ${opts.dstIp} is an address of this device → delivered over loopback, nothing is sent`,
+    osiLayers: [3],
+    frame,
+  });
+  ctx.loopback(device.id, at.id, frame);
+  return { ok: true, egressInterfaceId: at.id };
 }

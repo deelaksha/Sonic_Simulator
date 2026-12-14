@@ -73,7 +73,7 @@ export const arpCommand: CommandHandler = {
           const iface = findInterface(ctx.device, e.interfaceId);
           const on = iface ? ` on ${iface.name}` : "";
           if (e.state === "incomplete") return line(`? (${e.ip}) at <incomplete>${on}`);
-          const perm = isPermanent(ctx.device, e.ip) ? " PERM" : "";
+          const perm = isPermanent(ctx.device, e.ip, e.interfaceId) ? " PERM" : "";
           return line(`? (${e.ip}) at ${e.mac.toLowerCase()} [ether]${perm}${on}`);
         }),
       };
@@ -86,7 +86,7 @@ export const arpCommand: CommandHandler = {
       const incomplete = e.state === "incomplete";
       const type = incomplete ? "" : "ether";
       const hw = incomplete ? "(incomplete)" : e.mac.toLowerCase();
-      const flags = incomplete ? "" : isPermanent(ctx.device, e.ip) ? "CM" : "C";
+      const flags = incomplete ? "" : isPermanent(ctx.device, e.ip, e.interfaceId) ? "CM" : "C";
       out.push(line(`${e.ip.padEnd(23)}  ${type.padEnd(8)}${hw.padEnd(20)}${flags.padEnd(6)}${"".padEnd(15)} ${iface}`));
     }
     return { output: out };

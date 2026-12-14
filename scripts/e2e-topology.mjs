@@ -544,7 +544,7 @@ await test("hardware in a tab of its own is the same switch, not another one", a
   await p.evaluate(() => [...document.querySelectorAll(".react-flow__node")].find((n) => n.innerText.startsWith("SW1")).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
   await until(p, () => /#session_\w+\/dev\d+$/.test(location.hash));
   await until(p, () => !!document.querySelector('[aria-label^="Open in a new tab"]'));
-  const opened = new Promise((r) => ctx.once("targetcreated", r));
+  const opened = new Promise((r) => ctx.on("targetcreated", (t) => t.type() === "page" && r(t)));
   await button(p, "Open in a new tab (same lab, kept in step)");
   const q = await (await opened).page();
   await q.setViewport({ width: 1440, height: 900 });
@@ -590,6 +590,21 @@ await test("share: says who can open the lab and that it does not expire", async
   await until(p, () => /Private\. Only this browser/.test(document.querySelector("[role=dialog] [data-testid=access]")?.innerText ?? ""));
   ok((await p.$eval("[role=dialog]", (e) => e.innerText)).includes("does not expire"), "lifetime");
   await shot(p, "share");
+});
+
+await test("Ctrl+C stops the output of a ping and gives the prompt back", async (ctx) => {
+  const p = await open(ctx);
+  await select(p, "PC1");
+  await wait(300);
+  await type(p, "ping -c 20 192.168.100.101");
+  await until(p, () => /icmp_seq=3 /.test(document.body.innerText));
+  await p.keyboard.down("Control");
+  await p.keyboard.press("c");
+  await p.keyboard.up("Control");
+  await until(p, () => /\^C\n\(simulator\) the command had already run; \d+ more lines not shown\n--- 192/.test(document.body.innerText.replace(/\n+/g, "\n")));
+  ok(!/icmp_seq=20 /.test(await text(p)), "replies after Ctrl+C");
+  await type(p, "hostname");
+  await until(p, () => /\$ hostname\n/.test(document.body.innerText));
 });
 
 await test("packet summary: who, what, and how it ended", async (ctx) => {

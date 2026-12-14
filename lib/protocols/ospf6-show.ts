@@ -21,7 +21,8 @@
 import { Device } from "../models/device";
 import { vrfOf, DEFAULT_VRF } from "../models/vrf";
 import { ospf6Config } from "./ospf6-config";
-import { ospf6Runtime, nsm6Name, lsa6Age, mtu6Of, Ospf6Rt, Lsa6Entry } from "./ospf6-daemon";
+import { ospfIfLine, ospfMtu } from "./ospf-daemon";
+import { ospf6Runtime, nsm6Name, lsa6Age, Ospf6Rt, Lsa6Entry } from "./ospf6-daemon";
 import {
   LSA6_ROUTER,
   LSA6_NETWORK,
@@ -126,8 +127,8 @@ export function renderOspf6Interface(device: Device, nowMs: number, ifname?: str
     out.push("  Internet Address:");
     for (const a of iface.ipv4) out.push(`    inet : ${a.address}/${a.prefix}`);
     for (const a of iface.ipv6) out.push(`    inet6: ${a.address}/${a.prefix}`);
-    const mtu = mtu6Of(device);
-    out.push(`  Instance ID 0, Interface MTU ${mtu} (autodetect: ${mtu})`, "  MTU mismatch detection: enabled", `  Area ID ${oif.area}, Cost ${oif.cost}`);
+    const mtu = ospfMtu(device, iface.name);
+    out.push(`  Instance ID 0, Interface MTU ${mtu} (autodetect: ${mtu})`, `  MTU mismatch detection: ${ospfIfLine(device, iface.name, "ipv6 ospfv3 mtu-ignore") ? "disabled" : "enabled"}`, `  Area ID ${oif.area}, Cost ${oif.cost}`);
     out.push(`  State ${oif.state}, Transmit Delay 1 sec, Priority ${oif.priority}`, "  Timer intervals configured:");
     // %pTHd: time until the Hello thread fires, seconds with 3 decimals ("-" when not scheduled).
     const hello = oif.helloDue !== undefined ? (Math.max(0, oif.helloDue - nowMs) / 1000).toFixed(3) : "-";

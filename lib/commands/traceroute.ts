@@ -71,7 +71,7 @@ export const tracerouteCommand: CommandHandler = {
     const { value: trace, events } = ctx.runSim((sim) => sim.runTraceroute(ctx.device.id, dst, { maxHops, vrf }));
     for (const hop of trace.hops) {
       if (hop.fromIp) {
-        out.push(line(`${String(hop.ttl).padStart(2)}  ${numeric ? hop.fromIp : `${hop.fromIp} (${hop.fromIp})`}  ${(hop.rttMs ?? 0).toFixed(3)} ms`));
+        out.push(line(`${String(hop.ttl).padStart(2)}  ${numeric ? hop.fromIp : `${hop.fromIp} (${hop.fromIp})`}  ${(hop.rttMs ?? 0).toFixed(3)} ms${hop.flag ? ` ${hop.flag}` : ""}`));
       } else {
         out.push(line(`${String(hop.ttl).padStart(2)}  * * *`));
       }

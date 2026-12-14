@@ -24,6 +24,7 @@
  *
  * Read-only: never creates feature state (peek accessors only).
  */
+import { mtuOf, SWITCH_PORT_MTU } from "../models/mtu";
 import { Device, isSwitch } from "../models/device";
 import { NetInterface } from "../models/interface";
 import { peekFeatureState } from "../models/feature-state";
@@ -111,7 +112,7 @@ export function projectConfigDb(d: Device): Tables {
       alias: `etp${n + 1}`,
       index: str(n + 1),
       lanes: str(n + 1),
-      mtu: "9100",
+      mtu: str(mtuOf(d, p)),
       speed: str(p.speed),
     });
   }
@@ -126,6 +127,8 @@ export function projectConfigDb(d: Device): Tables {
   for (const v of listVlans(d)) {
     const mem = vlanMembers(d, v.id);
     const row: Row = { vlanid: str(v.id) };
+    const svi = d.interfaces.find((i) => i.name === `Vlan${v.id}`);
+    if (svi?.mtu) row.mtu = str(svi.mtu);
     if (mem.length) row.members = mem.map((m) => m.port);
     put(t, "VLAN", `Vlan${v.id}`, row);
     for (const m of mem) put(t, "VLAN_MEMBER", `Vlan${v.id}|${m.port}`, { tagging_mode: m.tagged ? "tagged" : "untagged" });
@@ -134,7 +137,7 @@ export function projectConfigDb(d: Device): Tables {
   // PORTCHANNEL / PORTCHANNEL_MEMBER (sonic-portchannel.yang:85-176)
   for (const lag of lagConfigs(d)) {
     const iface = d.interfaces.find((i) => i.name === lag.name);
-    const row: Row = { admin_status: iface?.adminState ?? "up", mtu: "9100", lacp_key: "auto" };
+    const row: Row = { admin_status: iface?.adminState ?? "up", mtu: str(iface?.mtu ?? SWITCH_PORT_MTU), lacp_key: "auto" };
     if (lag.minLinks !== undefined) row.min_links = str(lag.minLinks);
     if (lag.fallback !== undefined) row.fallback = bool(lag.fallback);
     if (lag.fastRate !== undefined) row.fast_rate = bool(lag.fastRate);
@@ -154,7 +157,7 @@ export function projectConfigDb(d: Device): Tables {
     const vrf = vrfOf(d, i);
     if (!addrs.length && vrf === DEFAULT_VRF && !(i.logical && /^Loopback\d+$/.test(i.name))) continue;
     const table = intfTable(i.name);
-    put(t, table, i.name, vrf !== DEFAULT_VRF ? { vrf_name: vrf } : {});
+    put(t, table, i.name, { ...(vrf !== DEFAULT_VRF && { vrf_name: vrf }), ...(i.proxyArp && { proxy_arp: "enabled" }) });
     for (const a of addrs) put(t, table, `${i.name}|${a}`);
   }
 

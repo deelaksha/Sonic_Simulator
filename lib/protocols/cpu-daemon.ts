@@ -93,10 +93,10 @@ function police(rt: CoppRuntime, group: string, p: CoppGroup, size: number, now:
   return true;
 }
 
-/** The toCpu decision; exported for tests. */
-export function cpuReceive(ctx: SimContext, device: Device, frame: Frame): boolean | string {
+/** The toCpu decision; exported for tests. `trapId`: the forwarding exception that sent a transit packet here. */
+export function cpuReceive(ctx: SimContext, device: Device, frame: Frame, trapId?: string): boolean | string {
   if (!isSonicSwitch(device)) return true;
-  const c = classifyTrap(device, frame);
+  const c = trapId ? { candidates: [trapId], linkLocal: false, owner: undefined } : classifyTrap(device, frame);
   const trap = trapFor(device, c);
   if (!trap) return false; // link-local frame with no installed trap: not trapped, never bridged
   const size = frame.meta.sizeBytes;
@@ -128,7 +128,7 @@ export function cpuReceive(ctx: SimContext, device: Device, frame: Frame): boole
 
 registerDataPlaneHook({
   id: "copp",
-  toCpu: (ctx, device: Device, _iface: NetInterface, frame: Frame) => cpuReceive(ctx, device, frame),
+  toCpu: (ctx, device: Device, _iface: NetInterface, frame: Frame, trapId?: string) => cpuReceive(ctx, device, frame, trapId),
 });
 
 /** Trap flow-counter rates (RATES:<oid> RX_PPS), sampled every second while traffic flows. */

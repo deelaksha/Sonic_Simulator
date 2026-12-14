@@ -20,20 +20,30 @@ import {
 } from "../models/ipv6";
 import { Route, longestPrefixMatch6, carryInstallTime } from "../models/route";
 import { SimContext } from "../engine/context";
-import { vrfOf } from "../models/vrf";
+import { DEFAULT_VRF, vrfOf } from "../models/vrf";
+import { mtuOf } from "../models/mtu";
+import { featureState, peekFeatureState } from "../models/feature-state";
 import { isExtraLocalIp6, isExtraLocalMac } from "../control/hooks";
-import { inetChecksum } from "../sflow/wire";
-import { buildFrame } from "./ethernet";
+import { frameToBytes, inetChecksum } from "../sflow/wire";
+import { buildFrame, DOT1Q_BYTES, ETH_HEADER_BYTES } from "./ethernet";
+import { l3Length } from "./fragment";
 
 export const IPV6_HEADER_BYTES = 40;
 export const ICMP6_HEADER_BYTES = 8;
 export const ICMP6_ECHO_DATA_BYTES = 56;
-export const ICMP6_ECHO_TOTAL = ICMP6_HEADER_BYTES + ICMP6_ECHO_DATA_BYTES;
 const NDP_BYTES = 32;
 
 export function echo6(type: "echo-request" | "echo-reply", identifier: number, sequence: number): Icmp6Payload {
   return { type, code: 0, identifier, sequence };
 }
+
+/** Is `ip` the loopback address or an address of an interface in `vrf`? */
+export function isOwnAddress6(device: Device, ip: string, vrf = DEFAULT_VRF): boolean {
+  return normalizeIpv6(ip) === "::1" || device.interfaces.some((i) => vrfOf(device, i) === vrf && ownsIp6(i, ip));
+}
+
+/** Path MTUs learned from Packet Too Big messages (RFC 8201), by destination. */
+const PMTU6_STATE = "pmtu6";
 
 /** Solicited-node multicast address for a target: ff02::1:ffXX:XXXX (spec §40). */
 function solicitedNode(target: string): string {
@@ -245,7 +255,7 @@ export function sendUnsolicitedNa(ctx: SimContext, device: Device, iface: NetInt
 export function learnNdp(device: Device, ip: string, mac: string, interfaceId: string): boolean {
   const key = normalizeIpv6(ip);
   const table = device.ndpTable ?? (device.ndpTable = []);
-  const existing = table.find((e) => normalizeIpv6(e.ip) === key);
+  const existing = table.find((e) => e.interfaceId === interfaceId && normalizeIpv6(e.ip) === key);
   if (existing) {
     const changed = existing.mac !== mac || existing.state !== "reachable";
     existing.mac = mac;
@@ -261,7 +271,7 @@ export function learnNdp(device: Device, ip: string, mac: string, interfaceId: s
 function markIncomplete(device: Device, ip: string, interfaceId: string): void {
   const table = device.ndpTable ?? (device.ndpTable = []);
   const key = normalizeIpv6(ip);
-  const e = table.find((x) => normalizeIpv6(x.ip) === key);
+  const e = table.find((x) => x.interfaceId === interfaceId && normalizeIpv6(x.ip) === key);
   if (e) e.state = "incomplete";
   else table.push({ ip: key, mac: NULL_MAC, interfaceId, state: "incomplete" });
 }
@@ -270,7 +280,7 @@ function markIncomplete(device: Device, ip: string, interfaceId: string): void {
 export function resolveNdp(ctx: SimContext, device: Device, iface: NetInterface, ip: string): string | null {
   if (ownsIp6(iface, ip)) return iface.mac;
   const key = normalizeIpv6(ip);
-  const cached = (device.ndpTable ?? []).find((e) => normalizeIpv6(e.ip) === key && e.state === "reachable");
+  const cached = (device.ndpTable ?? []).find((e) => e.interfaceId === iface.id && normalizeIpv6(e.ip) === key && e.state === "reachable");
   if (cached) return cached.mac;
 
   const src = isLinkLocal6(ip) ? (linkLocalOf(iface) ?? primaryIpv6(iface)?.address) : primaryIpv6(iface)?.address;
@@ -307,7 +317,7 @@ export function resolveNdp(ctx: SimContext, device: Device, iface: NetInterface,
   });
   ctx.transmit(device.id, iface.id, frame);
 
-  const resolved = (device.ndpTable ?? []).find((e) => normalizeIpv6(e.ip) === key && e.state === "reachable");
+  const resolved = (device.ndpTable ?? []).find((e) => e.interfaceId === iface.id && normalizeIpv6(e.ip) === key && e.state === "reachable");
   if (resolved) {
     ctx.emit({
       type: "NDP_RESOLVED",
@@ -338,14 +348,47 @@ export interface Ip6OutputOpts {
   rawL3?: number[];
   /** Routing table to use (Route.vrf); default VRF when unset. */
   vrf?: string;
+  /** True when this device forwards the packet for someone else. */
+  forwarded?: boolean;
+  /** Identity of the transit packet (FrameMeta.packetId), kept across the hop. */
+  packetId?: string;
 }
 
 export interface Ip6OutputResult {
   ok: boolean;
-  reason?: "no-route" | "no-egress" | "ndp-failed";
+  reason?: "no-route" | "no-egress" | "ndp-failed" | "too-big";
+  /** "too-big": the MTU the packet does not fit. */
+  mtu?: number;
+}
+
+function ip6Frame(opts: Ip6OutputOpts, srcMac: string, dstMac: string): Frame {
+  const frame = buildFrame(
+    {
+      srcMac,
+      dstMac,
+      etherType: "IPv6",
+      payloadBytes: opts.rawL3 ? opts.rawL3.length : IPV6_HEADER_BYTES + opts.upperBytes,
+      summary: opts.summary,
+    },
+    {
+      ipv6: { srcIp: opts.srcIp, dstIp: opts.dstIp, hopLimit: opts.hopLimit, nextHeader: opts.nextHeader },
+      icmp6: opts.icmp6,
+    },
+  );
+  if (opts.rawL3) frame.rawL3 = opts.rawL3;
+  if (opts.forwarded) frame.meta.forwarded = true;
+  if (opts.packetId) frame.meta.packetId = opts.packetId;
+  return frame;
 }
 
 export function ip6Output(ctx: SimContext, device: Device, opts: Ip6OutputOpts): Ip6OutputResult {
+  if (!opts.forwarded && isOwnAddress6(device, opts.dstIp, opts.vrf)) {
+    // One of our own addresses: over the loopback interface, no neighbour discovery and no cable.
+    const at = device.interfaces.find((i) => ownsIp6(i, opts.dstIp)) ?? device.interfaces[0];
+    if (!at) return { ok: false, reason: "no-egress" };
+    ctx.loopback(device.id, at.id, ip6Frame(opts, at.mac, at.mac));
+    return { ok: true };
+  }
   const match = longestPrefixMatch6(device.routingTable6 ?? [], opts.dstIp, opts.vrf);
   const egress = match ? findInterface(device, match.route.interfaceId) : undefined;
   ctx.emit({
@@ -360,23 +403,14 @@ export function ip6Output(ctx: SimContext, device: Device, opts: Ip6OutputOpts):
   if (!match) return { ok: false, reason: "no-route" };
   if (!egress) return { ok: false, reason: "no-egress" };
 
+  // Only the sender may fragment IPv6 (RFC 8200 §5), and the simulated hosts do not: too big is an error.
+  const mtu = Math.min(mtuOf(device, egress), opts.forwarded ? Infinity : peekFeatureState<Record<string, number>>(device, PMTU6_STATE)?.[normalizeIpv6(opts.dstIp)] ?? Infinity);
+  if ((opts.rawL3?.length ?? IPV6_HEADER_BYTES + opts.upperBytes) > mtu) return { ok: false, reason: "too-big", mtu };
+
   const mac = resolveNdp(ctx, device, egress, match.nextHopIp);
   if (!mac) return { ok: false, reason: "ndp-failed" };
 
-  const frame = buildFrame(
-    {
-      srcMac: egress.mac,
-      dstMac: mac,
-      etherType: "IPv6",
-      payloadBytes: opts.rawL3 ? opts.rawL3.length : IPV6_HEADER_BYTES + opts.upperBytes,
-      summary: opts.summary,
-    },
-    {
-      ipv6: { srcIp: opts.srcIp, dstIp: opts.dstIp, hopLimit: opts.hopLimit, nextHeader: opts.nextHeader },
-      icmp6: opts.icmp6,
-    },
-  );
-  if (opts.rawL3) frame.rawL3 = opts.rawL3;
+  const frame = ip6Frame(opts, egress.mac, mac);
   ctx.emit({
     type: "IP_PACKET_CREATED",
     deviceId: device.id,
@@ -405,22 +439,23 @@ function handleNdp(ctx: SimContext, device: Device, ingress: NetInterface, frame
         ? ingress
         : isLinkLocal6(target)
           ? undefined
-          : device.interfaces.find((i) => ownsIp6(i, target))
+          : device.interfaces.find((i) => ownsIp6(i, target) && vrfOf(device, i) === vrfOf(device, ingress))
       : undefined;
     if (!owner) return;
     const na: Icmp6Payload = {
       type: "neighbor-advertisement",
       code: 0,
       targetAddr: icmp6.targetAddr,
-      linkLayerAddr: owner.mac,
+      linkLayerAddr: ingress.mac, // the link the question came in on answers, whichever interface has the address
+      naFlags: (isHost(device.type) ? 0 : 0x80) | (ip6.srcIp === "::" ? 0 : 0x40) | 0x20,
     };
     const out = buildFrame(
       {
-        srcMac: owner.mac,
+        srcMac: ingress.mac,
         dstMac: frame.ethernet.srcMac,
         etherType: "IPv6",
         payloadBytes: IPV6_HEADER_BYTES + NDP_BYTES,
-        summary: `NDP Neighbor Advertisement ${icmp6.targetAddr} is-at ${owner.mac}`,
+        summary: `NDP Neighbor Advertisement ${icmp6.targetAddr} is-at ${ingress.mac}`,
       },
       {
         ipv6: { srcIp: icmp6.targetAddr!, dstIp: ip6.srcIp, hopLimit: 255, nextHeader: "ICMPv6" },
@@ -433,7 +468,7 @@ function handleNdp(ctx: SimContext, device: Device, ingress: NetInterface, frame
       deviceName: device.name,
       interfaceId: ingress.id,
       interfaceName: ingress.name,
-      message: `${device.name}: ${icmp6.targetAddr} is-at ${owner.mac} → ${ip6.srcIp}`,
+      message: `${device.name}: ${icmp6.targetAddr} is-at ${ingress.mac} → ${ip6.srcIp}`,
       osiLayers: [3],
       frame: out,
     });
@@ -467,7 +502,7 @@ function localEcho6(ctx: SimContext, device: Device, ingress: NetInterface, fram
       hopLimit: 64,
       nextHeader: "ICMPv6",
       icmp6: echo6("echo-reply", icmp6.identifier ?? 0, icmp6.sequence ?? 0),
-      upperBytes: ICMP6_ECHO_TOTAL,
+      upperBytes: l3Length(frame) - IPV6_HEADER_BYTES,
       summary: `ICMPv6 echo reply id ${icmp6.identifier} seq ${icmp6.sequence}`,
       vrf: vrfOf(device, ingress),
     });
@@ -477,7 +512,10 @@ function localEcho6(ctx: SimContext, device: Device, ingress: NetInterface, fram
     ctx.recordEchoReply(device.id, frame);
     return;
   }
-  if (icmp6.type === "time-exceeded" || icmp6.type === "dest-unreachable") {
+  if (icmp6.type === "packet-too-big" && icmp6.mtu && icmp6.errorInfo) {
+    featureState<Record<string, number>>(device, PMTU6_STATE, () => ({}))[normalizeIpv6(icmp6.errorInfo.split(" → ")[1])] = icmp6.mtu;
+  }
+  if (icmp6.type !== "neighbor-solicitation" && icmp6.type !== "neighbor-advertisement") {
     // An ICMPv6 error for a packet we sent (traceroute6 reads these events).
     ctx.emit({
       type: icmp6.type === "time-exceeded" ? "ICMP_TIME_EXCEEDED" : "ICMP_UNREACHABLE",
@@ -485,27 +523,29 @@ function localEcho6(ctx: SimContext, device: Device, ingress: NetInterface, fram
       deviceName: device.name,
       interfaceId: ingress.id,
       interfaceName: ingress.name,
-      message: `${device.name}: ICMPv6 ${icmp6.type === "time-exceeded" ? "time exceeded in-transit" : "destination unreachable"} from ${ip6.srcIp}`,
+      message: `${device.name}: ICMPv6 ${icmp6.type === "time-exceeded" ? "time exceeded in-transit" : icmp6.type === "packet-too-big" ? `packet too big (mtu ${icmp6.mtu})` : "destination unreachable"} from ${ip6.srcIp}`,
       osiLayers: [3],
       frame,
     });
   }
 }
 
-/** ICMPv6 error sizes: 8-byte header + as much of the invoking packet as fits in 1280 (RFC 4443 2.4). */
-const ICMP6_ERROR_UPPER_BYTES = ICMP6_HEADER_BYTES + IPV6_HEADER_BYTES + ICMP6_ECHO_TOTAL;
+/** As much of the invoking packet as keeps the error within the minimum MTU of 1280 (RFC 4443 2.4). */
+const ICMP6_ORIGINAL_MAX = 1280 - IPV6_HEADER_BYTES - ICMP6_HEADER_BYTES;
 
 /**
  * Send an ICMPv6 error (RFC 4443) back to the source of `frame`. Never in
  * response to an ICMPv6 error, a multicast destination or the unspecified /
  * a link-local source beyond its link (RFC 4443 2.4 (e)).
  */
-function sendIcmp6Error(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame, type: "time-exceeded" | "dest-unreachable", code: number): void {
+function sendIcmp6Error(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame, type: "time-exceeded" | "dest-unreachable" | "packet-too-big", code: number, mtu?: number): void {
   const ip6 = frame.ipv6!;
-  if (frame.icmp6 && (frame.icmp6.type === "time-exceeded" || frame.icmp6.type === "dest-unreachable")) return;
+  if (frame.icmp6 && (frame.icmp6.type === "time-exceeded" || frame.icmp6.type === "dest-unreachable" || frame.icmp6.type === "packet-too-big")) return;
   if (isMulticast6(ip6.dstIp) || ip6.srcIp === "::" || isMulticast6(ip6.srcIp)) return;
   const src = globalIpv6(ingress) ?? linkLocalOf(ingress);
   if (!src) return;
+  const l3 = ETH_HEADER_BYTES + (frame.vlan ? DOT1Q_BYTES : 0);
+  const original = Array.from(frameToBytes(frame)).slice(l3, l3 + Math.min(l3Length(frame), ICMP6_ORIGINAL_MAX));
   ctx.emit({
     type: type === "time-exceeded" ? "ICMP_TIME_EXCEEDED" : "ICMP_UNREACHABLE",
     deviceId: device.id,
@@ -515,7 +555,9 @@ function sendIcmp6Error(ctx: SimContext, device: Device, ingress: NetInterface, 
     message:
       type === "time-exceeded"
         ? `${device.name}: hop limit exceeded for ${ip6.dstIp} → ICMPv6 time exceeded to ${ip6.srcIp}`
-        : `${device.name}: no route to ${ip6.dstIp} → ICMPv6 destination unreachable (code ${code}) to ${ip6.srcIp}`,
+        : type === "packet-too-big"
+          ? `${device.name}: packet to ${ip6.dstIp} does not fit MTU ${mtu} → ICMPv6 packet too big to ${ip6.srcIp}`
+        : `${device.name}: ${code === 3 ? "no neighbour answer for" : "no route to"} ${ip6.dstIp} → ICMPv6 destination unreachable (code ${code}) to ${ip6.srcIp}`,
     osiLayers: [3],
   });
   ip6Output(ctx, device, {
@@ -529,8 +571,10 @@ function sendIcmp6Error(ctx: SimContext, device: Device, ingress: NetInterface, 
       identifier: frame.icmp6?.identifier,
       sequence: frame.icmp6?.sequence,
       errorInfo: `IPv6 ${ip6.srcIp} → ${ip6.dstIp}`,
+      mtu,
+      originalBytes: original,
     },
-    upperBytes: ICMP6_ERROR_UPPER_BYTES,
+    upperBytes: ICMP6_HEADER_BYTES + original.length,
     summary: `ICMPv6 ${type} → ${ip6.srcIp}`,
     vrf: vrfOf(device, ingress),
   });
@@ -559,7 +603,7 @@ export function hostReceiveV6(ctx: SimContext, device: Device, ingress: NetInter
     return;
   }
   if (dispatchV6(ctx, device, ingress, frame)) return;
-  if (device.interfaces.some((i) => ownsIp6(i, ip6.dstIp))) {
+  if (isOwnAddress6(device, ip6.dstIp, vrfOf(device, ingress))) {
     localEcho6(ctx, device, ingress, frame);
     return;
   }
@@ -590,7 +634,7 @@ export function routerReceiveV6(ctx: SimContext, device: Device, ingress: NetInt
     return;
   }
   if (dispatchV6(ctx, device, ingress, frame)) return;
-  if (device.interfaces.some((i) => ownsIp6(i, ip6.dstIp)) || isExtraLocalIp6(device, ip6.dstIp)) {
+  if (isOwnAddress6(device, ip6.dstIp, vrfOf(device, ingress)) || isExtraLocalIp6(device, ip6.dstIp)) {
     localEcho6(ctx, device, ingress, frame);
     return;
   }
@@ -649,13 +693,16 @@ export function routerReceiveV6(ctx: SimContext, device: Device, ingress: NetInt
     hopLimit: newHop,
     nextHeader: ip6.nextHeader,
     icmp6: frame.icmp6,
-    upperBytes: ICMP6_ECHO_TOTAL,
+    upperBytes: l3Length(frame) - IPV6_HEADER_BYTES,
     summary: frame.meta.summary,
     rawL3: frame.rawL3,
     vrf,
+    forwarded: true,
+    packetId: frame.meta.packetId,
   });
   if (!res.ok) {
     if (res.reason === "no-route") sendIcmp6Error(ctx, device, ingress, frame, "dest-unreachable", 0); // code 0: no route
+    else if (res.reason === "too-big") sendIcmp6Error(ctx, device, ingress, frame, "packet-too-big", 0, res.mtu);
     else if (res.reason === "ndp-failed") sendIcmp6Error(ctx, device, ingress, frame, "dest-unreachable", 3); // code 3: address unreachable
   }
 }

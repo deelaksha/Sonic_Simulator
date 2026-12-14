@@ -22,7 +22,7 @@ import { Device } from "../models/device";
 import { broadcastAddress, ipToInt, networkAddress } from "../models/ip";
 import { DEFAULT_VRF } from "../models/vrf";
 import { ospfConfig, ospfInterfaces, ospfAreas, ospfRouterId, areaType, OspfConfig } from "./ospf-config";
-import { ospfRuntime, lsaAge, lsaHeaderNow, mtuOf, OspfIf, OspfNbr, OspfRt, OspfRoutePath, LsaEntry, AS_SCOPE } from "./ospf-daemon";
+import { ospfRuntime, lsaAge, lsaHeaderNow, ospfMtu, OspfIf, OspfNbr, OspfRt, OspfRoutePath, LsaEntry, AS_SCOPE } from "./ospf-daemon";
 import {
   LSA_ROUTER,
   LSA_NETWORK,
@@ -259,7 +259,7 @@ export function renderInterfaces(device: Device, now: number, ifname?: string, v
           ? "<UP,LOWER_UP,BROADCAST,RUNNING,MULTICAST>"
           : "<UP,BROADCAST,MULTICAST>";
     out.push(`${iface.name} is ${up ? "up" : "down"}`);
-    out.push(`  ifindex ${device.interfaces.indexOf(iface) + 1}, MTU ${loop ? 65536 : mtuOf(device)} bytes, BW ${iface.speed || 10000} Mbit ${flags}`);
+    out.push(`  ifindex ${device.interfaces.indexOf(iface) + 1}, MTU ${loop ? 65536 : ospfMtu(device, iface.name)} bytes, BW ${iface.speed || 10000} Mbit ${flags}`);
     const spec = specs.find((s) => s.iface.id === iface.id);
     if (!spec) {
       out.push("  OSPF not enabled on this interface");

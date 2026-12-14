@@ -166,8 +166,18 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
       if (!p) return;
       if (p.timer) clearTimeout(p.timer);
       p.cancelled = true;
-      if (interrupted) appendTerminal(p.deviceId, [{ text: "^C", kind: "output", lineKind: "muted" }]);
-      if (p.remaining.length) appendTerminal(p.deviceId, p.remaining); // keep stats
+      if (interrupted) {
+        // The simulation ran the whole command at once; only its output came line by line. So the
+        // statistics count every probe, as the port counters do, and the lines left out are announced.
+        const stats = p.remaining.findIndex((e) => /^--- .* statistics ---$/.test(e.text));
+        const hidden = p.remaining.slice(0, stats < 0 ? undefined : stats).filter((e) => e.text).length;
+        p.remaining = stats < 0 ? [] : p.remaining.slice(stats);
+        appendTerminal(p.deviceId, [
+          { text: "^C", kind: "output", lineKind: "muted" },
+          ...(hidden ? [{ text: `(simulator) the command had already run; ${hidden} more line${hidden === 1 ? "" : "s"} not shown`, kind: "output" as const, lineKind: "muted" as const }] : []),
+        ]);
+      }
+      if (p.remaining.length) appendTerminal(p.deviceId, p.remaining);
       procRef.current = null;
       setRunning(false);
     },

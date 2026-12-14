@@ -24,6 +24,8 @@ export type SimEventType =
   | "ROUTE_LOOKUP"
   | "ROUTE_MATCH"
   | "TTL_DECREMENT"
+  | "IP_FRAGMENTED"
+  | "IP_REASSEMBLED"
   // ICMP
   | "ICMP_ECHO_REQUEST"
   | "ICMP_ECHO_REPLY"

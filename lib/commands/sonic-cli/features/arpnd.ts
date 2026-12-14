@@ -56,8 +56,8 @@ registerModal({
       // kernel PERMANENT neighbour goes with it (nbrmgrd).
       const iface = ctx.device.interfaces.find((i) => i.name === ifname);
       const e = ctx.device.arpTable.find((x) => x.ip === ip && x.interfaceId === iface?.id);
-      if (!e || !isPermanent(ctx.device, ip) || e.mac.toLowerCase() !== mac.toLowerCase()) return { output: [err("%Error: Resource not found")] };
-      deleteArp(ctx.device, ip);
+      if (!e || !isPermanent(ctx.device, ip, e.interfaceId) || e.mac.toLowerCase() !== mac.toLowerCase()) return { output: [err("%Error: Resource not found")] };
+      deleteArp(ctx.device, ip, e.interfaceId);
       return { output: [] };
     }
     return { output: delegate(`config arp add ${ip} ${mac} ${ifname ?? ""}`) };

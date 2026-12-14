@@ -6,15 +6,12 @@ import { CommandHandler, CommandContext, CommandResult, OutputLine, line, err, m
 import { takeFlagValue, takeFlag, firstPositional } from "./parser";
 import { vrfNames, vrfOf } from "../models/vrf";
 import { NetInterface } from "../models/interface";
-import { findInterface, isSwitch } from "../models/device";
+import { findInterface } from "../models/device";
 import { longestPrefixMatch } from "../models/route";
-import { isValidIpv4 } from "../models/ip";
+import { isBroadcastIp, isValidIpv4 } from "../models/ip";
+import { pathMtu } from "../protocols/ipv4";
 import { PingFailure, PingReply } from "../engine";
 import { formatRouteLine } from "./ip";
-
-/** Linux host NICs and the SONiC management port: 1500; SONiC front-panel ports: 9100 (PORT.mtu default). */
-const HOST_MTU = 1500;
-const SWITCH_PORT_MTU = 9100;
 
 function diagnose(ctx: CommandContext, dst: string, reason?: PingFailure): OutputLine[] {
   const out: OutputLine[] = [line("PING FAILED", "heading")];
@@ -70,6 +67,15 @@ function diagnose(ctx: CommandContext, dst: string, reason?: PingFailure): Outpu
     case "net-unreachable":
       out.push(muted("Reason: A router on the path has no route to the destination (ICMP Destination Net Unreachable)."));
       break;
+    case "host-unreachable":
+      out.push(muted("Reason: The last router got no ARP answer from the destination (ICMP Destination Host Unreachable) — is the host up, cabled and on that network?"));
+      break;
+    case "port-unreachable":
+      out.push(muted("Reason: The destination refused the packet (ICMP Destination Port Unreachable)."));
+      break;
+    case "too-big":
+      out.push(muted("Reason: The packet is larger than the MTU of a link on the way and may not be fragmented (DF) — send a smaller packet, or raise the MTU there."));
+      break;
     default:
       out.push(muted("Reason: No ICMP echo reply received (request timed out)."));
       out.push(muted("The request left this host but nothing returned — check the destination and the return path."));
@@ -85,6 +91,12 @@ function failureLine(r: PingReply, ctx: CommandContext): OutputLine {
       return err(`From ${r.fromIp} icmp_seq=${r.seq} Time to live exceeded`);
     case "net-unreachable":
       return err(`From ${r.fromIp} icmp_seq=${r.seq} Destination Net Unreachable`);
+    case "host-unreachable":
+      return err(`From ${r.fromIp} icmp_seq=${r.seq} Destination Host Unreachable`);
+    case "port-unreachable":
+      return err(`From ${r.fromIp} icmp_seq=${r.seq} Destination Port Unreachable`);
+    case "too-big":
+      return err(r.fromIp ? `From ${r.fromIp} icmp_seq=${r.seq} Frag needed and DF set (mtu = ${r.mtu})` : `ping: local error: message too long, mtu=${r.mtu}`);
     case "timeout":
       return muted(`Request timeout for icmp_seq ${r.seq}`);
     default:
@@ -100,7 +112,7 @@ function primarySrc(ctx: CommandContext): string {
 export const pingCommand: CommandHandler = {
   name: "ping",
   summary: "Test IP reachability using ICMP Echo Request/Reply",
-  usage: "ping [-c count] [-s size] [-t ttl] [-M do|want|dont] [-I iface|vrf] [-q] <destination>",
+  usage: "ping [-c count] [-s size] [-t ttl] [-M do|want|dont] [-I iface|vrf] [-b] [-q] <destination>",
   help: [
     "PING",
     "",
@@ -111,7 +123,9 @@ export const pingCommand: CommandHandler = {
     "  -c count  Number of packets to send (1-5000, default 4)",
     "  -s size   Number of data bytes to send (0-65507, default 56)",
     "  -t ttl    IP time to live (1-255, default 64)",
-    "  -M do     Set DF: a probe larger than the egress MTU fails locally",
+    "  -M do     Never fragment (DF): a probe larger than the path MTU fails",
+    "  -M dont   Do not set DF: routers may fragment the probe",
+    "  -b        Allow pinging a broadcast address",
     "  -I name   Bind to an interface or a VRF device",
     "  -q        Quiet: print only the summary",
     "",
@@ -136,6 +150,7 @@ export const pingCommand: CommandHandler = {
     for (const f of ["-W", "-i", "-w"]) takeFlagValue(a, f);
     const quiet = takeFlag(a, "-q");
     takeFlag(a, "-n");
+    const allowBroadcast = takeFlag(a, "-b");
     // `-I <VRF>` binds to the VRF device; `-I <interface>` binds to that port
     // (SO_BINDTODEVICE: only routes out of it, its address as source); KLISH `ping vrf <VRF>`.
     const bindArg = takeFlagValue(a, "-I");
@@ -174,7 +189,8 @@ export const pingCommand: CommandHandler = {
     const egress = route ? findInterface(ctx.device, route.interfaceId) : undefined;
     const bound = bindArg ? `from ${egress?.ipv4[0]?.address ?? "0.0.0.0"} ${bindArg}: ` : "";
     const head = line(`PING ${target} (${dst}) ${bound}${size}(${size + 28}) bytes of data.`);
-    const mtu = egress ? (isSwitch(ctx.device.type) && !egress.management ? SWITCH_PORT_MTU : HOST_MTU) : 0;
+    if (egress && isBroadcastIp(dst, egress.ipv4) && !allowBroadcast) return { output: [...pre, err("ping: Do you want to ping broadcast? Then -b. If not, check your local firewall rules")], events: dnsEvents as never };
+    const mtu = egress ? pathMtu(ctx.device, dst, egress) : 0;
     if (pmtu === "do" && egress && size + 28 > mtu) {
       const errs = Array.from({ length: Math.min(count, 20) }, () => err(`ping: local error: message too long, mtu=${mtu}`));
       return {
@@ -183,7 +199,7 @@ export const pingCommand: CommandHandler = {
       };
     }
 
-    const { value: summary, events: pingEvents } = ctx.runSim((sim) => sim.runPing(ctx.device.id, dst, { count, size, vrf, ttl, oif: oif?.id }));
+    const { value: summary, events: pingEvents } = ctx.runSim((sim) => sim.runPing(ctx.device.id, dst, { count, size, vrf, ttl, oif: oif?.id, dontFragment: pmtu === "do" ? true : pmtu === "dont" ? false : undefined }));
     const events = [...(dnsEvents as never[]), ...(pingEvents ?? [])];
     const out: OutputLine[] = [...pre];
     out.push(head);
@@ -235,7 +251,7 @@ export const pingCommand: CommandHandler = {
       ? Math.round(((summary.transmitted - summary.received) / summary.transmitted) * 100)
       : 100;
     // iputils counts ICMP errors (TTL exceeded, unreachable) separately: "+N errors".
-    const errors = summary.replies.filter((r) => r.reason === "ttl-exceeded" || r.reason === "net-unreachable" || r.reason === "arp-failed").length;
+    const errors = summary.replies.filter((r) => !r.success && r.reason !== "timeout").length;
     out.push(line(""));
     out.push(line(`--- ${dst} ping statistics ---`));
     out.push(line(`${summary.transmitted} packets transmitted, ${summary.received} received, ${errors ? `+${errors} errors, ` : ""}${loss}% packet loss`));

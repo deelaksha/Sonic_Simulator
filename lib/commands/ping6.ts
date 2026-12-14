@@ -6,7 +6,24 @@ import { CommandHandler, CommandContext, CommandResult, OutputLine, line, err, m
 import { takeFlagValue, firstPositional } from "./parser";
 import { isValidIpv6 } from "../models/ipv6";
 import { vrfNames } from "../models/vrf";
-import { PingFailure } from "../engine";
+import { PingFailure, PingReply } from "../engine";
+
+/** The line iputils prints for a probe without an answer. */
+function failureLine(r: PingReply): string {
+  const from = `From ${r.fromIp} icmp_seq=${r.seq}`;
+  switch (r.reason) {
+    case "ttl-exceeded":
+      return `${from} Time exceeded: Hop limit`;
+    case "net-unreachable":
+      return `${from} Destination unreachable: No route`;
+    case "host-unreachable":
+      return `${from} Destination unreachable: Address unreachable`;
+    case "too-big":
+      return r.fromIp ? `${from} Packet too big: mtu=${r.mtu}` : `ping6: local error: message too long, mtu: ${r.mtu}`;
+    default:
+      return `icmp_seq=${r.seq} ${r.reason === "ndp-failed" ? "no neighbour (NDP failed)" : r.reason}`;
+  }
+}
 
 function diagnose(ctx: CommandContext, dst: string, reason?: PingFailure): OutputLine[] {
   const out = [line("PING6 FAILED", "heading")];
@@ -20,6 +37,15 @@ function diagnose(ctx: CommandContext, dst: string, reason?: PingFailure): Outpu
     case "no-src-ip":
       out.push(muted("Reason: The outgoing interface has no IPv6 address."));
       break;
+    case "host-unreachable":
+      out.push(muted("Reason: The last router got no Neighbor Advertisement from the destination — is the host up and on that network?"));
+      break;
+    case "net-unreachable":
+      out.push(muted("Reason: A router on the way has no route to the destination."));
+      break;
+    case "too-big":
+      out.push(muted("Reason: The packet does not fit the MTU of the path. Routers never fragment IPv6, and these hosts do not either — send a smaller packet."));
+      break;
     default:
       out.push(muted("Reason: No ICMPv6 echo reply received."));
   }
@@ -29,12 +55,12 @@ function diagnose(ctx: CommandContext, dst: string, reason?: PingFailure): Outpu
 export const ping6Command: CommandHandler = {
   name: "ping6",
   summary: "Test IPv6 reachability using ICMPv6 Echo (NDP + routing)",
-  usage: "ping6 [-c count] <ipv6-destination>",
+  usage: "ping6 [-c count] [-s size] <ipv6-destination>",
   help: [
     "PING6",
     "",
     "Usage:",
-    "  ping6 [-c count] <ipv6-destination>",
+    "  ping6 [-c count] [-s size] <ipv6-destination>",
     "",
     "Purpose:",
     "  Tests IPv6 reachability using ICMPv6 Echo. Watch: NDP (NS/NA) · IPv6 · ICMPv6",
@@ -51,20 +77,22 @@ export const ping6Command: CommandHandler = {
       vrf = a[vi + 1];
       a.splice(vi, 2);
     }
+    const sizeStr = takeFlagValue(a, "-s");
+    const size = sizeStr ? Math.max(0, Math.min(65000, parseInt(sizeStr, 10) || 0)) : 56;
     if (vrf && !vrfNames(ctx.device).includes(vrf)) return { output: [err(`ping6: ${vrf}: unknown VRF or interface`)] };
     const dst = firstPositional(a);
-    if (!dst) return { output: [err("ping6: usage: ping6 [-c count] <ipv6-destination>")] };
+    if (!dst) return { output: [err("ping6: usage: ping6 [-c count] [-s size] <ipv6-destination>")] };
     if (!isValidIpv6(dst)) return { output: [err(`ping6: ${dst}: invalid IPv6 address`)] };
 
-    const { value: summary, events } = ctx.runSim((sim) => sim.runPing6(ctx.device.id, dst, { count, vrf }));
-    const out: OutputLine[] = [line(`PING ${dst}(${dst}) 56 data bytes`)];
+    const { value: summary, events } = ctx.runSim((sim) => sim.runPing6(ctx.device.id, dst, { count, vrf, size }));
+    const out: OutputLine[] = [line(`PING ${dst}(${dst}) ${size} data bytes`)];
 
     if (count <= 20) {
       for (const r of summary.replies) {
         if (r.success) {
           out.push(line(`${r.bytes} bytes from ${r.fromIp}: icmp_seq=${r.seq} hlim=${r.ttl} time=${r.rttMs} ms`, "success"));
         } else {
-          out.push(err(`icmp_seq=${r.seq} ${r.reason === "ndp-failed" ? "no neighbour (NDP failed)" : r.reason}`));
+          out.push(err(failureLine(r)));
         }
       }
     } else {
@@ -73,7 +101,7 @@ export const ping6Command: CommandHandler = {
         if (r.success) {
           out.push(line(`${r.bytes} bytes from ${r.fromIp}: icmp_seq=${r.seq} hlim=${r.ttl} time=${r.rttMs} ms`, "success"));
         } else {
-          out.push(err(`icmp_seq=${r.seq} ${r.reason === "ndp-failed" ? "no neighbour (NDP failed)" : r.reason}`));
+          out.push(err(failureLine(r)));
         }
       }
       const skipped = count - 6;
@@ -85,7 +113,7 @@ export const ping6Command: CommandHandler = {
         if (r.success) {
           out.push(line(`${r.bytes} bytes from ${r.fromIp}: icmp_seq=${r.seq} hlim=${r.ttl} time=${r.rttMs} ms`, "success"));
         } else {
-          out.push(err(`icmp_seq=${r.seq} ${r.reason === "ndp-failed" ? "no neighbour (NDP failed)" : r.reason}`));
+          out.push(err(failureLine(r)));
         }
       }
     }

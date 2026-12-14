@@ -8,6 +8,8 @@ import { inetChecksum, frameToBytes } from "../sflow/wire";
 
 /** A packet keeps this identity while routers rewrite its MACs, VLAN tag, TTL (and NAT its addresses). */
 export function packetKey(f: Frame): string {
+  if (f.meta.packetId) return f.meta.packetId;
+  // Frames of events recorded before packets had an identity of their own.
   if (f.arp) return `arp|${f.arp.op}|${f.arp.senderIp}|${f.arp.targetIp}`;
   const icmp = f.icmp && `${f.icmp.type}|${f.icmp.identifier}|${f.icmp.sequence}`;
   if (f.ipv4) return `ip|${f.ipv4.protocol}|${f.ipv4.identification}|${icmp ?? ""}|${f.tcp ? `${f.tcp.flags}${f.tcp.seq}` : ""}`;
@@ -190,8 +192,8 @@ export function layerRanges(f: Frame): { layer: string; start: number; end: numb
   return out;
 }
 
-/** Typed IPv6 frames are not turned into bytes by the simulator, so there is no honest hex view of them. */
-export const hasWireBytes = (f: Frame): boolean => !!f.rawL3 || !!f.arp || !!f.ipv4;
+/** Some frames are kept as fields only, so there is no honest hex view of them. */
+export const hasWireBytes = (f: Frame): boolean => !!f.rawL3 || !!f.arp || !!f.ipv4 || !!f.icmp6;
 
 /** The VLAN a switch put the frame in, from its own lookup events. */
 export function classifiedVlan(v: Visit): number | undefined {

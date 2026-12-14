@@ -11,6 +11,7 @@ import { line, err, muted } from "../../types";
 import { registerModal } from "../registry";
 import { expandVlanSpec } from "../util";
 import { natCompare, tabulateSimple } from "../../sonic/arpnd";
+import { HOST_MTU, MTU_MIN } from "../../../models/mtu";
 import { vrfOf, DEFAULT_VRF } from "../../../models/vrf";
 import { linkLocalFromMac } from "../../../models/ipv6";
 
@@ -59,7 +60,31 @@ registerModal({
       return { output: delegate(`config interface ip ${isNo ? "del" : "add"} ${name} ${args[1]}`) };
     }
 
-    if (["mtu", "description", "speed", "mac"].includes(head)) {
+    if (head === "ip" && args[0]?.toLowerCase() === "proxy-arp" && args[1]?.toLowerCase() === "enable") {
+      // sonic_cli_ipv4_config.py configure_proxy_arp: both modes are stored as "enabled"
+      const mode = args[2]?.toLowerCase();
+      if (!isNo && mode !== "all" && mode !== "remote-only") return { output: [err("% Error: Invalid input detected")] };
+      const out = delegate(`config interface ip proxy-arp ${name} ${isNo ? "disabled" : "enabled"}`);
+      return { output: out.filter((o) => !o.text.startsWith("Proxy ARP")) };
+    }
+
+    if (head === "mtu") {
+      const iface = ctx.device.interfaces.find((i) => i.name === name);
+      if (isNo) {
+        if (iface) delete iface.mtu; // back to the platform default
+        return { output: [] };
+      }
+      if (iface?.management) {
+        const mtu = Number(args[0]);
+        if (!(mtu >= MTU_MIN && mtu <= HOST_MTU)) return { output: [err("% Error: Invalid input detected")] };
+        iface.mtu = mtu;
+        return { output: [] };
+      }
+      return { output: delegate(`config interface mtu ${name} ${args[0] ?? ""}`) };
+    }
+    if (head === "speed" && !isNo && /^\d+$/.test(args[0] ?? "")) return { output: delegate(`config interface speed ${name} ${args[0]}`) };
+
+    if (["description", "speed", "mac"].includes(head)) {
       return { output: [muted(`(${head} is not modelled yet)`)] };
     }
     return null;

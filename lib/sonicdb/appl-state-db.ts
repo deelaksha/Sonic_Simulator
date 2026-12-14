@@ -30,6 +30,7 @@
  *   MCLAG_TABLE           iccpd: oper_status, role
  *   MIRROR_SESSION_TABLE  ./appl-state-features.ts
  */
+import { mtuOf, SWITCH_PORT_MTU } from "../models/mtu";
 import { Device } from "../models/device";
 import { Route, routeDistance } from "../models/route";
 import { peekFeatureState } from "../models/feature-state";
@@ -71,6 +72,9 @@ const PROTO: Record<string, string> = { connected: "connected", static: "static"
 /** "aa:bb:..." lower-case as swss writes MACs. */
 const mac = (m: string) => m.toLowerCase();
 
+/** MTU of a VLAN or PortChannel interface; 9100 while the netdev does not exist in the model. */
+const ifMtu = (d: Device, name: string) => String(d.interfaces.find((i) => i.name === name)?.mtu ?? SWITCH_PORT_MTU);
+
 export function projectApplDb(d: Device): Tables {
   const t: Tables = {};
 
@@ -80,7 +84,7 @@ export function projectApplDb(d: Device): Tables {
       admin_status: p.adminState,
       oper_status: p.adminState === "up" ? p.operState : "down",
       speed: String(p.speed),
-      mtu: "9100",
+      mtu: String(mtuOf(d, p)),
       alias: `etp${n + 1}`,
       index: String(n + 1),
       lanes: String(n + 1),
@@ -88,14 +92,14 @@ export function projectApplDb(d: Device): Tables {
   }
 
   for (const v of listVlans(d)) {
-    put(t, "VLAN_TABLE", `Vlan${v.id}`, { admin_status: "up", mtu: "9100" });
+    put(t, "VLAN_TABLE", `Vlan${v.id}`, { admin_status: "up", mtu: ifMtu(d, `Vlan${v.id}`) });
     for (const m of vlanMembers(d, v.id)) put(t, "VLAN_MEMBER_TABLE", `Vlan${v.id}:${m.port}`, { tagging_mode: m.tagged ? "tagged" : "untagged" });
   }
 
   const lacp = lacpRuntime(d);
   for (const lag of lagConfigs(d)) {
     const iface = d.interfaces.find((i) => i.name === lag.name);
-    put(t, "LAG_TABLE", lag.name, { admin_status: iface?.adminState ?? "up", mtu: "9100", oper_status: iface?.operState ?? "down" });
+    put(t, "LAG_TABLE", lag.name, { admin_status: iface?.adminState ?? "up", mtu: ifMtu(d, lag.name), oper_status: iface?.operState ?? "down" });
     for (const m of lag.members) {
       const sel = lacp?.lags[lag.name]?.ports[m]?.selected ?? false;
       put(t, "LAG_MEMBER_TABLE", `${lag.name}:${m}`, { status: sel ? "enabled" : "disabled" });
@@ -109,7 +113,7 @@ export function projectApplDb(d: Device): Tables {
     const addrs = ifAddrs(i);
     const vrf = vrfOf(d, i);
     if (!addrs.length && vrf === DEFAULT_VRF) continue;
-    put(t, "INTF_TABLE", i.name, vrf !== DEFAULT_VRF ? { vrf_name: vrf } : {});
+    put(t, "INTF_TABLE", i.name, { ...(vrf !== DEFAULT_VRF && { vrf_name: vrf }), ...(i.proxyArp && /^Vlan/.test(i.name) && { proxy_arp: "enabled" }) });
     for (const a of addrs) put(t, "INTF_TABLE", `${i.name}:${a}`, { scope: "global", family: a.includes(":") ? "IPv6" : "IPv4" });
   }
 
@@ -203,7 +207,7 @@ export function projectStateDb(d: Device): Tables {
       state: "ok",
       netdev_oper_status: p.adminState === "up" ? p.operState : "down",
       admin_status: p.adminState,
-      mtu: "9100",
+      mtu: String(mtuOf(d, p)),
       oper_speed: String(p.speed),
     });
   }

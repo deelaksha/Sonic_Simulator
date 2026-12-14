@@ -8,9 +8,9 @@ import { NetworkState, getPeer } from "../models/topology";
 import { findInterface, isSwitch, isRouter } from "../models/device";
 import { Device } from "../models/device";
 import { Frame, cloneFrame } from "../models/packet";
-import { primaryIpv4, primaryIpv6, NetInterface } from "../models/interface";
+import { primaryIpv4, primaryIpv6, ownsIp6, NetInterface } from "../models/interface";
 import { longestPrefixMatch, longestPrefixMatch6 } from "../models/route";
-import { ip6Output, echo6, ICMP6_ECHO_TOTAL, ICMP6_ECHO_DATA_BYTES } from "../protocols/ipv6";
+import { ip6Output, echo6, isOwnAddress6, ICMP6_HEADER_BYTES, ICMP6_ECHO_DATA_BYTES } from "../protocols/ipv6";
 import { convergeOspfDomain, OspfSummary } from "../protocols/ospf";
 import { convergeBgpDomain, BgpSummary } from "../protocols/bgp";
 import { masteredVips, electMaster, vrrpRole, VrrpConfig } from "../protocols/vrrp";
@@ -30,6 +30,9 @@ import { ipOutput, routeTableSnapshot } from "../protocols/ipv4";
 import { buildFrame, DOT1Q_BYTES } from "../protocols/ethernet";
 import { BROADCAST_MAC, normalizeMac, isBroadcast } from "../models/mac";
 import { rebuildConnectedRoutes } from "../models/factory";
+import { mtuOf } from "../models/mtu";
+import { isOwnAddress } from "../models/vrf";
+import { l3Length } from "../protocols/fragment";
 import {
   NTP_PORT,
   DHCP_SERVER_PORT,
@@ -37,7 +40,7 @@ import {
   NTP_UPPER_BYTES,
   DHCP_UPPER_BYTES,
   DNS_PORT,
-  DNS_UPPER_BYTES,
+  dnsUpperBytes,
 } from "../protocols/udpapp";
 import { DhcpPayload } from "../models/packet";
 
@@ -53,6 +56,10 @@ export type PingFailure =
   | "no-egress"
   | "ttl-exceeded"
   | "net-unreachable"
+  | "host-unreachable"
+  | "port-unreachable"
+  | "too-big"
+  | "broadcast"
   | "timeout";
 
 export interface PingReply {
@@ -63,6 +70,18 @@ export interface PingReply {
   rttMs?: number;
   bytes?: number;
   reason?: PingFailure;
+  /** "too-big": the MTU the probe did not fit. */
+  mtu?: number;
+}
+
+export interface PingOpts {
+  count?: number;
+  ttl?: number;
+  size?: number;
+  vrf?: string;
+  oif?: string;
+  /** DF bit: true = `-M do`, false = `-M dont`, unset = path MTU discovery (Linux default). */
+  dontFragment?: boolean;
 }
 
 export interface PingSummary {
@@ -75,6 +94,8 @@ export interface PingSummary {
 export interface TraceHop {
   ttl: number;
   reached: boolean;
+  /** An ICMP unreachable ended the trace here: traceroute's !N, !H, … */
+  flag?: string;
   fromIp?: string;
   rttMs?: number;
 }
@@ -283,11 +304,12 @@ export class Simulation implements SimContext {
     });
     const res = ipOutput(this, client, {
       srcIp: src.address, dstIp: ns, ttl: 64, protocol: "UDP", identification: 0,
-      udp: { srcPort: DNS_PORT, dstPort: DNS_PORT, length: DNS_UPPER_BYTES },
-      dns: { kind: "query", name }, upperBytes: DNS_UPPER_BYTES, summary: `DNS query ${name}`,
+      udp: { srcPort: DNS_PORT, dstPort: DNS_PORT, length: dnsUpperBytes({ kind: "query", name }) },
+      dns: { kind: "query", name }, upperBytes: dnsUpperBytes({ kind: "query", name }), summary: `DNS query ${name}`,
     });
     if (!res.ok) return { name, ok: false, reason: res.reason, server: ns };
     const reply = this.udpReplies.find((r) => r.deviceId === clientId && r.frame.dns?.kind === "response");
+    if (reply?.frame.dns?.rcode === "nxdomain") return { name, ok: false, reason: "nxdomain", server: ns };
     if (!reply?.frame.dns?.address) return { name, ok: false, reason: "timeout", server: ns };
     return { name, ok: true, address: reply.frame.dns.address, server: ns };
   }
@@ -460,6 +482,13 @@ export class Simulation implements SimContext {
     );
   }
 
+  loopback(deviceId: string, interfaceId: string, frame: Frame): void {
+    if (!this.step()) return;
+    const device = this.state.devices[deviceId];
+    const iface = device && findInterface(device, interfaceId);
+    if (iface) hostReceive(this, device, iface, frame);
+  }
+
   transmit(deviceId: string, interfaceId: string, frame: Frame): void {
     if (!this.step()) return; // loop / runaway guard
 
@@ -494,6 +523,21 @@ export class Simulation implements SimContext {
         interfaceName: iface.name,
         message: `${device.name} ${iface.name}: dropped on egress by ${egressBlocked}`,
         osiLayers: [2, 3],
+        frame,
+      });
+      return;
+    }
+
+    if (!iface.logical && l3Length(frame) > mtuOf(device, iface)) {
+      iface.statistics.txDropped += 1;
+      this.emit({
+        type: "FRAME_DROPPED",
+        deviceId,
+        deviceName: device.name,
+        interfaceId,
+        interfaceName: iface.name,
+        message: `${device.name} ${iface.name}: ${l3Length(frame)}-byte packet is too large to leave (MTU ${mtuOf(device, iface)}) — frame dropped`,
+        osiLayers: [2],
         frame,
       });
       return;
@@ -655,6 +699,21 @@ export class Simulation implements SimContext {
       return;
     }
 
+    if (l3Length(frame) > mtuOf(device, iface)) {
+      iface.statistics.rxDropped += 1;
+      this.emit({
+        type: "FRAME_DROPPED",
+        deviceId,
+        deviceName: device.name,
+        interfaceId,
+        interfaceName: iface.name,
+        message: `${device.name} ${iface.name}: received ${l3Length(frame)}-byte packet is too large for MTU ${mtuOf(device, iface)} — frame dropped`,
+        osiLayers: [2],
+        frame,
+      });
+      return;
+    }
+
     iface.statistics.rxFrames += 1;
     iface.statistics.rxBytes += frame.meta.sizeBytes;
     countCast(iface.statistics, "rx", frame.ethernet.dstMac);
@@ -775,7 +834,7 @@ export class Simulation implements SimContext {
   }
 
   // --- Ping orchestration ---
-  runPing(srcDeviceId: string, dstIp: string, opts?: { count?: number; ttl?: number; size?: number; vrf?: string; oif?: string }): PingSummary {
+  runPing(srcDeviceId: string, dstIp: string, opts?: PingOpts): PingSummary {
     const count = opts?.count ?? 4;
     const ttl = opts?.ttl ?? 64;
     const size = opts?.size ?? 56;
@@ -785,7 +844,7 @@ export class Simulation implements SimContext {
     if (src) {
       for (let seq = 1; seq <= count; seq++) {
         this.resetSteps(); // reset runaway hop guard per probe
-        replies.push(this.pingOnce(src, dstIp, this.icmpId, seq, ttl, size, opts?.vrf, opts?.oif));
+        replies.push(this.pingOnce(src, dstIp, this.icmpId, seq, ttl, size, opts?.vrf, opts?.oif, opts?.dontFragment));
         this.advance(5); // small spacing so timestamps differ between probes
       }
     }
@@ -802,10 +861,11 @@ export class Simulation implements SimContext {
     return { dstIp, transmitted: replies.length, received, replies };
   }
 
-  private pingOnce(src: Device, dstIp: string, id: number, seq: number, ttl: number, size: number = 56, vrf?: string, oif?: string): PingReply {
+  private pingOnce(src: Device, dstIp: string, id: number, seq: number, ttl: number, size: number = 56, vrf?: string, oif?: string, dontFragment?: boolean): PingReply {
+    const own = isOwnAddress(src, dstIp, vrf) ? src.interfaces.find((i) => i.ipv4.some((a) => a.address === dstIp)) ?? src.interfaces[0] : undefined;
     // Silent lookup to pick the source address (the egress interface's IP).
     const match = longestPrefixMatch(oif ? src.routingTable.filter((r) => r.interfaceId === oif) : src.routingTable, dstIp, vrf);
-    if (!match) {
+    if (!match && !own) {
       this.emit({
         type: "ROUTE_LOOKUP",
         deviceId: src.id,
@@ -821,9 +881,9 @@ export class Simulation implements SimContext {
       });
       return { seq, success: false, reason: "no-route" };
     }
-    const egress = findInterface(src, match.route.interfaceId);
+    const egress = own ?? findInterface(src, match!.route.interfaceId);
     if (!egress || egress.adminState !== "up") return { seq, success: false, reason: "iface-down" };
-    const srcAddr = primaryIpv4(egress);
+    const srcAddr = own ? { address: dstIp } : primaryIpv4(egress);
     if (!srcAddr) return { seq, success: false, reason: "no-src-ip" };
 
     const icmp = echoPayload("echo-request", id, seq);
@@ -848,13 +908,14 @@ export class Simulation implements SimContext {
       protocol: "ICMP",
       identification: id,
       icmp,
+      dontFragment,
       upperBytes: ICMP_HEADER_BYTES + size,
       summary: `ICMP echo request id ${id} seq ${seq}`,
     });
 
     if (!res.ok) {
       const reason: PingFailure = res.reason === "arp-failed" ? "arp-failed" : res.reason ?? "timeout";
-      return { seq, success: false, reason };
+      return { seq, success: false, reason, mtu: res.mtu };
     }
 
     const reply = this.takeEchoReply(src.id, id, seq);
@@ -877,7 +938,9 @@ export class Simulation implements SimContext {
         r.frame.icmp.sequence === seq,
     )?.frame;
     if (icmpErr?.ipv4) {
-      return { seq, success: false, reason: icmpErr.icmp!.type === "time-exceeded" ? "ttl-exceeded" : "net-unreachable", fromIp: icmpErr.ipv4.srcIp };
+      const { type, code, mtu } = icmpErr.icmp!;
+      const unreachable: Record<number, PingFailure> = { 1: "host-unreachable", 3: "port-unreachable", 4: "too-big" };
+      return { seq, success: false, reason: type === "time-exceeded" ? "ttl-exceeded" : unreachable[code] ?? "net-unreachable", fromIp: icmpErr.ipv4.srcIp, mtu };
     }
     return { seq, success: false, reason: "timeout" };
   }
@@ -900,7 +963,8 @@ export class Simulation implements SimContext {
         break;
       }
       if (probe.fromIp) {
-        hops.push({ ttl, reached: false, fromIp: probe.fromIp, rttMs: probe.rttMs });
+        hops.push({ ttl, reached: false, fromIp: probe.fromIp, rttMs: probe.rttMs, flag: probe.flag });
+        if (probe.flag) break;
       } else {
         hops.push({ ttl, reached: false }); // '*' — no response
       }
@@ -915,7 +979,7 @@ export class Simulation implements SimContext {
     id: number,
     ttl: number,
     vrf?: string,
-  ): { reachedDst: boolean; fromIp?: string; rttMs?: number } {
+  ): { reachedDst: boolean; fromIp?: string; rttMs?: number; flag?: string } {
     const match = longestPrefixMatch(src.routingTable, dstIp, vrf);
     if (!match) return { reachedDst: false };
     const egress = findInterface(src, match.route.interfaceId);
@@ -950,10 +1014,12 @@ export class Simulation implements SimContext {
         (e) =>
           e.type === "FRAME_RECEIVED" &&
           e.deviceId === src.id &&
-          e.frame?.icmp?.type === "time-exceeded",
+          (e.frame?.icmp?.type === "time-exceeded" || e.frame?.icmp?.type === "dest-unreachable"),
       );
     if (te?.frame?.ipv4) {
-      return { reachedDst: false, fromIp: te.frame.ipv4.srcIp, rttMs: this.clock - start };
+      const { type, code } = te.frame.icmp!;
+      const flag = type === "dest-unreachable" ? ({ 0: "!N", 1: "!H", 2: "!P", 4: "!F", 13: "!X" }[code] ?? `!${code}`) : undefined;
+      return { reachedDst: false, fromIp: te.frame.ipv4.srcIp, rttMs: this.clock - start, flag };
     }
     return { reachedDst: false };
   }
@@ -981,7 +1047,7 @@ export class Simulation implements SimContext {
   }
 
   // --- IPv6 ping (spec §40): ICMPv6 echo over NDP-resolved L2 ---
-  runPing6(srcDeviceId: string, dstIp: string, opts?: { count?: number; hopLimit?: number; vrf?: string }): PingSummary {
+  runPing6(srcDeviceId: string, dstIp: string, opts?: { count?: number; hopLimit?: number; vrf?: string; size?: number }): PingSummary {
     const count = opts?.count ?? 4;
     const hop = opts?.hopLimit ?? 64;
     const src = this.state.devices[srcDeviceId];
@@ -989,7 +1055,7 @@ export class Simulation implements SimContext {
     if (src) {
       for (let seq = 1; seq <= count; seq++) {
         this.resetSteps();
-        replies.push(this.ping6Once(src, dstIp, this.icmpId, seq, hop, opts?.vrf));
+        replies.push(this.ping6Once(src, dstIp, this.icmpId, seq, hop, opts?.vrf, opts?.size));
         this.advance(5);
       }
     }
@@ -1004,9 +1070,10 @@ export class Simulation implements SimContext {
     return { dstIp, transmitted: replies.length, received, replies };
   }
 
-  private ping6Once(src: Device, dstIp: string, id: number, seq: number, hop: number, vrf?: string): PingReply {
+  private ping6Once(src: Device, dstIp: string, id: number, seq: number, hop: number, vrf?: string, size = ICMP6_ECHO_DATA_BYTES): PingReply {
+    const own = isOwnAddress6(src, dstIp, vrf) ? src.interfaces.find((i) => ownsIp6(i, dstIp)) ?? src.interfaces[0] : undefined;
     const match = longestPrefixMatch6(src.routingTable6 ?? [], dstIp, vrf);
-    if (!match) {
+    if (!match && !own) {
       this.emit({
         type: "ROUTE_LOOKUP",
         deviceId: src.id,
@@ -1016,9 +1083,9 @@ export class Simulation implements SimContext {
       });
       return { seq, success: false, reason: "no-route" };
     }
-    const egress = findInterface(src, match.route.interfaceId);
+    const egress = own ?? findInterface(src, match!.route.interfaceId);
     if (!egress || egress.adminState !== "up") return { seq, success: false, reason: "iface-down" };
-    const srcAddr = primaryIpv6(egress);
+    const srcAddr = own ? { address: dstIp } : primaryIpv6(egress);
     if (!srcAddr) return { seq, success: false, reason: "no-src-ip" };
 
     this.emit({
@@ -1038,13 +1105,13 @@ export class Simulation implements SimContext {
       hopLimit: hop,
       nextHeader: "ICMPv6",
       icmp6: echo6("echo-request", id, seq),
-      upperBytes: ICMP6_ECHO_TOTAL,
+      upperBytes: ICMP6_HEADER_BYTES + size,
       summary: `ICMPv6 echo request id ${id} seq ${seq}`,
       vrf,
     });
     if (!res.ok) {
       const reason: PingFailure = res.reason === "ndp-failed" ? "ndp-failed" : res.reason ?? "timeout";
-      return { seq, success: false, reason };
+      return { seq, success: false, reason, mtu: res.mtu };
     }
     const reply = this.takeEchoReply6(src.id, id, seq);
     if (reply?.ipv6) {
@@ -1054,8 +1121,16 @@ export class Simulation implements SimContext {
         fromIp: reply.ipv6.srcIp,
         ttl: reply.ipv6.hopLimit,
         rttMs: this.clock - start,
-        bytes: ICMP6_ECHO_DATA_BYTES + 8,
+        bytes: size + ICMP6_HEADER_BYTES,
       };
+    }
+    const icmpErr = [...this.events].reverse().find(
+      (e) => (e.type === "ICMP_TIME_EXCEEDED" || e.type === "ICMP_UNREACHABLE") && e.deviceId === src.id && e.frame?.icmp6?.identifier === id && e.frame.icmp6.sequence === seq,
+    )?.frame;
+    if (icmpErr?.icmp6 && icmpErr.ipv6) {
+      const { type, code, mtu } = icmpErr.icmp6;
+      const reason: PingFailure = type === "time-exceeded" ? "ttl-exceeded" : type === "packet-too-big" ? "too-big" : code === 3 ? "host-unreachable" : "net-unreachable";
+      return { seq, success: false, reason, fromIp: icmpErr.ipv6.srcIp, mtu };
     }
     return { seq, success: false, reason: "timeout" };
   }

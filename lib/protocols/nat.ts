@@ -270,6 +270,7 @@ function icmpErrorInbound(device: Device, frame: Frame): NatResult | undefined {
   ic.original = { ...o, srcIp: inside.ip, srcPort: inside.port };
   if (proto === "icmp") ic.identifier = inside.port; // the embedded echo's identifier
   if (ic.errorInfo) ic.errorInfo = ic.errorInfo.replace(o.srcIp, inside.ip);
+  if (ic.originalBytes) ic.originalBytes = patchQuoted([...ic.originalBytes], 0, ic.originalBytes.length, ic.original);
   if (f.rawL3) f.rawL3 = patchIcmpErrorRaw(f.rawL3, ic.original);
   return {
     frame: f,
@@ -277,13 +278,8 @@ function icmpErrorInbound(device: Device, frame: Frame): NatResult | undefined {
   };
 }
 
-/** Engine-built bytes of an ICMP error: rewrite the embedded source (address + port/identifier) and re-checksum. */
-function patchIcmpErrorRaw(raw: number[], inner: NonNullable<Frame["icmp"]>["original"] & object): number[] {
-  const b = [...raw];
-  const l4 = (b[0] & 0x0f) * 4;
-  const end = Math.min(((b[2] << 8) | b[3]) || b.length, b.length);
-  const at = l4 + 8; // embedded IP header
-  if (end - at < 20) return b;
+/** The packet quoted in an ICMP error, from `at` to `end` in `b`: new source address and port/identifier. */
+function patchQuoted(b: number[], at: number, end: number, inner: { srcIp: string; srcPort: number }): number[] {
   const ihl = (b[at] & 0x0f) * 4;
   b.splice(at + 12, 4, ...ipBytes(inner.srcIp));
   b[at + 10] = b[at + 11] = 0;
@@ -291,6 +287,16 @@ function patchIcmpErrorRaw(raw: number[], inner: NonNullable<Frame["icmp"]>["ori
   [b[at + 10], b[at + 11]] = [ck >> 8, ck & 0xff];
   const p = at + ihl + (b[at + 9] === 1 ? 4 : 0); // TCP/UDP source port, or the ICMP echo identifier
   if (end - p >= 2) [b[p], b[p + 1]] = [(inner.srcPort >> 8) & 0xff, inner.srcPort & 0xff];
+  return b;
+}
+
+/** Engine-built bytes of an ICMP error: rewrite the embedded source (address + port/identifier) and re-checksum. */
+function patchIcmpErrorRaw(raw: number[], inner: NonNullable<Frame["icmp"]>["original"] & object): number[] {
+  const b = [...raw];
+  const l4 = (b[0] & 0x0f) * 4;
+  const end = Math.min(((b[2] << 8) | b[3]) || b.length, b.length);
+  if (end - l4 - 8 < 20) return b;
+  patchQuoted(b, l4 + 8, end, inner);
   b[l4 + 2] = b[l4 + 3] = 0;
   const ock = inetChecksum(b.slice(l4, end));
   [b[l4 + 2], b[l4 + 3]] = [ock >> 8, ock & 0xff];

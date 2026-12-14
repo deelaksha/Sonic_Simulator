@@ -19,9 +19,11 @@
  */
 import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../types";
 import { SonicCmd, SonicFeatureModule, positional, clickGroup, clickGroupUsage, clickUsageError } from "./types";
+import { ipv6Module } from "./ipv6";
 import { Device, interfaceByName, isSwitch, isHost } from "../../models/device";
 import { NetInterface, primaryIpv4, createInterface } from "../../models/interface";
-import { isValidIpv4, isValidPrefix } from "../../models/ip";
+import { isValidIpv4, isValidPrefix, unusableHostAddress } from "../../models/ip";
+import { MTU_MAX, MTU_MIN, mtuOf } from "../../models/mtu";
 import { isValidMac, isUnicast, normalizeMac, generateMac } from "../../models/mac";
 import { rebuildConnectedRoutes } from "../../models/factory";
 import { refreshLink } from "../../models/topology";
@@ -45,10 +47,25 @@ function parseCidr(tok: string | undefined): { address: string; prefix: number }
   return { address, prefix };
 }
 
+/** `config interface ip add|remove` takes addresses of both families. */
+const ipv6Address = (op: "add" | "del", args: string[], ctx: CommandContext) => ipv6Module.config.find((c) => c.path.join(" ") === `interface ipv6 ${op}`)!.run(args, ctx);
+
 const config: SonicCmd[] = [
   {
+    path: ["interface", "ip", "proxy-arp"],
+    summary: "Configure proxy ARP on a routed interface [enabled|disabled]",
+    run(args, ctx): CommandResult {
+      const [name, mode] = positional(args);
+      if (mode !== "enabled" && mode !== "disabled") return { output: [err("Usage: config interface ip proxy-arp <interface_name> <enabled|disabled>")] };
+      const iface = findPort(ctx, name);
+      if (!iface?.ipv4.length && !iface?.ipv6.length) return { output: [err(`Error: Interface ${name} is not an IP interface`)] };
+      iface.proxyArp = mode === "enabled" || undefined;
+      return { output: [line(`Proxy ARP ${mode} on ${name} saved to ConfigDB`)] };
+    },
+  },
+  {
     path: ["interface", "ip", "add"],
-    summary: "Assign an IPv4 address to a port",
+    summary: "Assign an IP address to a port",
     run(args, ctx): CommandResult {
       const pos = positional(args);
       // VLAN_INTERFACE: an existing VLAN's SVI is created on first use, as KLISH `interface Vlan <id>` does.
@@ -64,6 +81,7 @@ const config: SonicCmd[] = [
       }
       const iface = findPort(ctx, pos[0]);
       if (!iface) return { output: [err(`config interface ip add: no such interface '${pos[0] ?? ""}'`)] };
+      if (pos[1]?.includes(":")) return ipv6Address("add", args, ctx);
       const cidr = parseCidr(pos[1]);
       if (!cidr) return { output: [err("Usage: config interface ip add <port> <ip>/<prefix>")] };
       if (iface.ipv4.some((a) => a.address === cidr.address && a.prefix === cidr.prefix)) {
@@ -71,18 +89,20 @@ const config: SonicCmd[] = [
       }
       iface.ipv4.push({ address: cidr.address, prefix: cidr.prefix });
       rebuildConnectedRoutes(ctx.device);
-      return { output: [muted(`${cidr.address}/${cidr.prefix} added to ${iface.name}`)] };
+      const odd = unusableHostAddress(cidr.address, cidr.prefix); // SONiC takes it all the same
+      return { output: [muted(`${cidr.address}/${cidr.prefix} added to ${iface.name}`), ...(odd ? [muted(`(simulator) ${odd}`)] : [])] };
     },
   },
-  {
-    path: ["interface", "ip", "del"],
-    summary: "Remove an IPv4 address from a port",
-    run(args, ctx): CommandResult {
+  ...["remove", "del"].map((verb) => ({
+    path: ["interface", "ip", verb],
+    summary: verb === "del" ? "Remove an IP address from a port (same as remove)" : "Remove an IP address from a port",
+    run(args: string[], ctx: CommandContext): CommandResult {
       const pos = positional(args);
       const iface = findPort(ctx, pos[0]);
-      if (!iface) return { output: [err(`config interface ip del: no such interface '${pos[0] ?? ""}'`)] };
+      if (!iface) return { output: [err(`config interface ip ${verb}: no such interface '${pos[0] ?? ""}'`)] };
+      if (pos[1]?.includes(":")) return ipv6Address("del", args, ctx);
       const cidr = parseCidr(pos[1]);
-      if (!cidr) return { output: [err("Usage: config interface ip del <port> <ip>/<prefix>")] };
+      if (!cidr) return { output: [err(`Usage: config interface ip ${verb} <port> <ip>/<prefix>`)] };
       const before = iface.ipv4.length;
       iface.ipv4 = iface.ipv4.filter((a) => !(a.address === cidr.address && a.prefix === cidr.prefix));
       if (iface.ipv4.length === before) {
@@ -91,7 +111,7 @@ const config: SonicCmd[] = [
       rebuildConnectedRoutes(ctx.device);
       return { output: [muted(`${cidr.address}/${cidr.prefix} removed from ${iface.name}`)] };
     },
-  },
+  })),
   {
     path: ["interface", "startup"],
     summary: "Bring a port administratively up",
@@ -117,6 +137,22 @@ const config: SonicCmd[] = [
       // Laser off: the far end of the cable loses carrier too.
       for (const id of refreshLink(ctx.network, ctx.device.id, iface.id)) rebuildConnectedRoutes(ctx.network.devices[id] ?? ctx.device);
       return { output: [muted(`${iface.name} admin down`)] };
+    },
+  },
+  {
+    path: ["interface", "mtu"],
+    summary: "Set interface mtu (config interface mtu <port> <68-9216>)",
+    run(args, ctx): CommandResult {
+      const [name, tok] = positional(args);
+      const iface = findPort(ctx, name);
+      if (!name || !tok) return { output: [err("Usage: config interface mtu <interface_name> <interface_mtu>")] };
+      if (!iface || iface.management) return { output: [err(`Error: Interface name ${name} is invalid. Please enter a valid interface name!!`)] };
+      const mtu = Number(tok);
+      if (!/^\d+$/.test(tok)) return { output: [err(`Error: Invalid value for "<interface_mtu>": ${tok} is not a valid integer range.`)] };
+      if (mtu < MTU_MIN || mtu > MTU_MAX) return { output: [err(`Error: Invalid value for "<interface_mtu>": ${tok} is not in the range ${MTU_MIN}<=x<=${MTU_MAX}.`)] };
+      if (lagConfigs(ctx.device).some((l) => l.members.includes(iface.name))) return { output: [err("Error: 'interface_name' is in portchannel!")] };
+      iface.mtu = mtu;
+      return { output: [] };
     },
   },
   {
@@ -167,7 +203,6 @@ function renderInterfaces(ctx: CommandContext): OutputLine[] {
 // ---------------------------------------------------------------------------
 
 const lines = (t: string[]): OutputLine[] => t.map((s) => line(s));
-const MTU = "9100";
 
 /**
  * python-tabulate tablefmt="simple" (MIN_PADDING 2) with multi-line cells. Columns whose
@@ -505,7 +540,7 @@ function showSubinterfaceStatus(args: string[], ctx: CommandContext): OutputLine
       const parentName = s.name.split(".")[0].replace(/^Eth(\d)/, "Ethernet$1").replace(/^Po(\d)/, "PortChannel$1");
       const parent = d.interfaces.find((i) => i.name === parentName);
       const physical = parent && !parent.logical;
-      return [s.name, physical ? speedStr(parent.speed) : "N/A", parent ? MTU : "N/A", s.vlan !== undefined ? String(s.vlan) : "", s.admin ?? "up", "802.1q-encapsulation"];
+      return [s.name, physical ? speedStr(parent.speed) : "N/A", parent ? String(mtuOf(ctx.device, parent)) : "N/A", s.vlan !== undefined ? String(s.vlan) : "", s.admin ?? "up", "802.1q-encapsulation"];
     })
     .sort((a, b) => natCompare(a[0], b[0]));
   return lines(tab(["Sub port interface", "Speed", "MTU", "Vlan", "Admin", "Type"], rows, "right"));

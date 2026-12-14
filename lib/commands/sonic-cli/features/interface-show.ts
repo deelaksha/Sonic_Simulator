@@ -25,6 +25,7 @@
  * MTU / description / FEC / autoneg are not modelled on the interface, so they
  * render their SONiC defaults (9100, none, FEC none, autoneg off).
  */
+import { mtuOf } from "../../../models/mtu";
 import { OutputLine, line, err } from "../../types";
 import { registerModal, runModalHandlers, ModalArgs } from "../registry";
 import { cpRunningLines } from "../config-plane";
@@ -34,8 +35,6 @@ import { peekCounters } from "../../../protocols/counters-daemon";
 import { portDiscards } from "../../../control/drops";
 import { lagConfigs } from "../../../protocols/lacp-daemon";
 import { parseIf, resolveIf, ifacesOfType, displayName, IfArg } from "./l2-ifargs";
-
-const DEFAULT_MTU = 9100;
 
 /** "SPEED_25GB" → "25G" as the templates print it. */
 const speedStr = (mbps: number) => (mbps >= 1000 ? `${mbps / 1000}G` : `${mbps}M`);
@@ -76,7 +75,7 @@ function renderEthId(d: Device, i: NetInterface): string[] {
     `${i.name} is ${i.adminState}, line protocol is ${i.operState}, reason ${reason}`,
     `Hardware is Eth, address is ${i.mac.toLowerCase()}`,
     ...ipLines(i, "STATIC", "STATIC"),
-    `IP MTU ${DEFAULT_MTU} bytes`,
+    `IP MTU ${mtuOf(d, i)} bytes`,
     `LineSpeed ${speedStr(i.speed)}, Auto-negotiation off`,
     "Link-training: off",
     "Unreliable-LOS: off",
@@ -113,7 +112,7 @@ function renderBrief(d: Device): string[] {
     out.push(`Mode of IPV4 address assignment: ${i.ipv4.length ? "MANUAL" : "not-set"}`);
     if (i.ipv6.length) out.push(`IPV6 address is ${i.ipv6.map((a) => `${a.address}/${a.prefix}`).join(",")}`);
     out.push(`Mode of IPV6 address assignment: ${i.ipv6.length ? "MANUAL" : "not-set"}`);
-    out.push(`IP MTU ${DEFAULT_MTU} bytes`);
+    out.push(`IP MTU ${mtuOf(d, i)} bytes`);
     if (speed) out.push(`LineSpeed ${speedStr(speed)}, Auto-negotiation off`);
     if (c) {
       out.push(
@@ -133,14 +132,14 @@ function renderBrief(d: Device): string[] {
 }
 
 /** show_interface_vlan.j2 — L3 SVI only (an L2-only VLAN prints nothing). */
-function renderVlanIf(i: NetInterface): string[] {
+function renderVlanIf(d: Device, i: NetInterface): string[] {
   const out = [`${i.name} is ${i.adminState}, line protocol is ${i.operState}`, `Hardware is Vlan, address is ${i.mac.toLowerCase()}`, ""];
   for (const a of i.ipv4) out.push(`IPV4 address is ${a.address}/${a.prefix}`);
   out.push(`Mode of IPV4 address assignment: ${i.ipv4.length ? "MANUAL" : "not-set"}`);
   for (const a of i.ipv6) out.push(`IPV6 address is ${a.address}/${a.prefix}`);
   out.push(`Mode of IPV6 address assignment: ${i.ipv6.length ? "MANUAL" : "not-set"}`);
   out.push(`Interface IPv6 oper status: ${i.ipv6.length ? "Enabled" : "Disabled"}`);
-  out.push(`IP MTU ${DEFAULT_MTU} bytes`, "");
+  out.push(`IP MTU ${mtuOf(d, i)} bytes`, "");
   return out;
 }
 
@@ -199,7 +198,7 @@ function renderStatus(d: Device): string[] {
   const out = [dash, hdr, dash];
   for (const i of ifacesOfType(d, "Ethernet")) {
     const n = Number(/\d+$/.exec(i.name)?.[0] ?? 0);
-    out.push(displayName(i).padEnd(20) + "-".padEnd(30) + i.operState.padEnd(12) + ifState(i).padEnd(17) + "off".padEnd(10) + String(i.speed).padEnd(15) + String(DEFAULT_MTU).padEnd(15) + `etp${n + 1}`.padEnd(20));
+    out.push(displayName(i).padEnd(20) + "-".padEnd(30) + i.operState.padEnd(12) + ifState(i).padEnd(17) + "off".padEnd(10) + String(i.speed).padEnd(15) + String(mtuOf(d, i)).padEnd(15) + `etp${n + 1}`.padEnd(20));
   }
   return out;
 }
@@ -464,7 +463,7 @@ function showInterface(a: ModalArgs): { output: OutputLine[] } | null {
       if (ia.ids && !ifs.length) return { output: [err(`% Error: Interface Ethernet${ia.ids[0]} not found`)] };
       return L(ifs.flatMap((i) => renderEthId(d, i)));
     case "Vlan":
-      return L(ifs.filter((i) => i.ipv4.length || i.ipv6.length).flatMap(renderVlanIf));
+      return L(ifs.filter((i) => i.ipv4.length || i.ipv6.length).flatMap((i) => renderVlanIf(d, i)));
     case "Loopback":
       if (ia.ids && !ifs.length) return { output: [err(`% Error: Interface Loopback${ia.ids[0]} not found`)] };
       return L(ifs.flatMap(renderLoopback));

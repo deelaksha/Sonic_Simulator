@@ -5,11 +5,12 @@
  * lives in the Simulation; this module holds the payload builders + the SERVER
  * receive handlers, invoked from host.ts when a UDP frame arrives.
  */
+import { dnsBytes } from "../sflow/app-bytes";
 import { receiveSflow } from "../sflow/collector";
-import { receiveTrafficUdp } from "./traffic";
+import { portUnreachable, receiveTrafficUdp } from "./traffic";
 import { Device } from "../models/device";
 import { NetInterface, primaryIpv4 } from "../models/interface";
-import { Frame, NtpPayload, DhcpPayload } from "../models/packet";
+import { Frame, NtpPayload, DhcpPayload, DnsPayload } from "../models/packet";
 import { BROADCAST_MAC } from "../models/mac";
 import { ipToInt, intToIp, networkInt } from "../models/ip";
 import { SimContext } from "../engine/context";
@@ -36,18 +37,22 @@ export function isDhcpServer(device: Device): boolean {
 }
 
 export const DNS_PORT = 53;
-const DNS_BYTES = 60;
-export const DNS_UPPER_BYTES = UDP_HEADER + DNS_BYTES;
+export const dnsUpperBytes = (d: DnsPayload) => UDP_HEADER + dnsBytes(d).length;
 
 /** A device answers DNS if it is a dns-server, the internet upstream, or has records. */
 export function isDnsServer(device: Device): boolean {
   return device.type === "dns-server" || device.type === "internet" || device.config.features?.dnsRecords !== undefined;
 }
 
-/** Resolve a hostname to an A record: configured records first, else a stable public IP. */
-export function resolveHostname(device: Device, name: string): string {
+/**
+ * The A record a server answers with. The simulated internet (and a server
+ * nobody gave records to, which stands for a forwarder) knows every public
+ * name; a server with records knows only those. No answer → NXDOMAIN.
+ */
+export function resolveHostname(device: Device, name: string): string | undefined {
   const recs = device.config.features?.dnsRecords as Record<string, string> | undefined;
   if (recs && recs[name.toLowerCase()]) return recs[name.toLowerCase()];
+  if (/(^|\.)invalid\.?$/i.test(name) || (recs && device.type !== "internet")) return undefined; // .invalid never exists (RFC 6761)
   let h = 0;
   for (const c of name.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) & 0xffff;
   return `198.51.100.${(h % 250) + 1}`; // deterministic public IP (answered by the internet node)
@@ -141,7 +146,7 @@ function handleNtp(ctx: SimContext, device: Device, ingress: NetInterface, frame
   // over the network — it answers for any address routed to it, from that IP).
   const isInternet = device.type === "internet";
   const owner = device.interfaces.find((i) => i.ipv4.some((a) => a.address === ip.dstIp));
-  if (!isInternet && (!owner || !isNtpServer(device))) return;
+  if (!isInternet && (!owner || !isNtpServer(device))) return owner && portUnreachable(ctx, device, ingress, frame);
 
   const reply: NtpPayload = {
     mode: "server",
@@ -208,18 +213,19 @@ function handleDns(ctx: SimContext, device: Device, ingress: NetInterface, frame
     return;
   }
   // A query: answer only if we run DNS (a dns-server, the internet upstream, or have records).
-  if (!isDnsServer(device)) return;
+  if (!isDnsServer(device)) return portUnreachable(ctx, device, ingress, frame);
   const address = resolveHostname(device, d.name);
   ctx.emit({
     type: "DNS_RESPONSE", deviceId: device.id, deviceName: device.name, interfaceId: ingress.id, interfaceName: ingress.name,
-    message: `${device.name}: DNS ${d.name} → ${address}`, osiLayers: [7],
+    message: `${device.name}: DNS ${d.name} → ${address ?? "NXDOMAIN"}`, osiLayers: [7],
   });
+  const answer: DnsPayload = { kind: "response", name: d.name, address, rcode: address ? "noerror" : "nxdomain" };
   // Route the reply back (from the queried resolver IP) — works direct or via the internet.
   ipOutput(ctx, device, {
     srcIp: ip.dstIp, dstIp: ip.srcIp, ttl: 64, protocol: "UDP", identification: ip.identification,
-    udp: { srcPort: DNS_PORT, dstPort: frame.udp!.srcPort, length: DNS_UPPER_BYTES },
-    dns: { kind: "response", name: d.name, address, rcode: "noerror" },
-    upperBytes: DNS_UPPER_BYTES, summary: `DNS response ${d.name} A ${address}`,
+    udp: { srcPort: DNS_PORT, dstPort: frame.udp!.srcPort, length: dnsUpperBytes(answer) },
+    dns: answer,
+    upperBytes: dnsUpperBytes(answer), summary: `DNS response ${d.name} ${address ? `A ${address}` : "NXDOMAIN"}`,
   });
 }
 

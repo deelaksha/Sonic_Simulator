@@ -36,7 +36,9 @@ export function buildFrame(
   );
   const meta: FrameMeta = { sizeBytes: wire, summary: input.summary };
 
-  const frame: Frame = { id: nextFrameId(), ethernet: eth, meta, ...layers };
+  const id = nextFrameId();
+  meta.packetId = id;
+  const frame: Frame = { id, ethernet: eth, meta, ...layers };
   if (input.vlanId !== undefined) {
     frame.vlan = { vlanId: input.vlanId, priority: 0 };
   }

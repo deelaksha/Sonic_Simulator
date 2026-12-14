@@ -59,12 +59,16 @@ export function natCompare(a: string, b: string): number {
 /** python-tabulate `tablefmt='grid'`: headers get MIN_PADDING 2, numeric columns right-aligned. */
 export function gridTable(header: string[], rows: string[][]): string[] {
   const numeric = header.map((_, c) => rows.length > 0 && rows.every((r) => /^-?\d+(\.\d+)?$/.test(r[c] ?? "")));
-  const width = header.map((h, c) => Math.max(h.length + 2, ...rows.map((r) => (r[c] ?? "").length)));
+  const width = header.map((h, c) => Math.max(h.length + 2, ...rows.flatMap((r) => (r[c] ?? "").split("\n").map((l) => l.length))));
   const sep = (ch: string) => "+" + width.map((w) => ch.repeat(w + 2)).join("+") + "+";
   const fmt = (cells: string[]) =>
     "|" + cells.map((v, c) => " " + (numeric[c] ? v.padStart(width[c]) : v.padEnd(width[c])) + " ").join("|") + "|";
   const out = [sep("-"), fmt(header), sep("=")];
-  for (const r of rows) out.push(fmt(r), sep("-"));
+  for (const r of rows) {
+    const cells = header.map((_, c) => (r[c] ?? "").split("\n")); // a cell may have several lines
+    for (let l = 0; l < Math.max(...cells.map((x) => x.length)); l++) out.push(fmt(cells.map((x) => x[l] ?? "")));
+    out.push(sep("-"));
+  }
   if (!rows.length) out.push(sep("-"));
   return out;
 }

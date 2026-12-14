@@ -20,6 +20,7 @@ import { primaryIpv4 } from "../models/interface";
 import { Frame, TcpHeader } from "../models/packet";
 import { featureState, peekFeatureState } from "../models/feature-state";
 import { longestPrefixMatch } from "../models/route";
+import { isOwnAddress } from "../models/vrf";
 import { SimContext } from "../engine/context";
 import { IpOutputResult } from "./ipv4";
 import { sendIpv4, l4Payload } from "../control/packet";
@@ -50,6 +51,16 @@ export interface TcpConn {
   reset?: boolean;
   /** Accepted by this listener port (passive open). */
   listenPort?: number;
+  /** Segments the peer has not acknowledged yet, oldest first. */
+  unacked?: Segment[];
+  /** Given up after RETRIES retransmissions (ETIMEDOUT). */
+  timedOut?: boolean;
+}
+
+interface Segment {
+  seq: number;
+  flags: string[];
+  payload: number[];
 }
 
 /** An `nc -l` listener (TCP or UDP). */
@@ -73,6 +84,11 @@ const SYN_WINDOW = 64240;
 const WINDOW = 502; // 64240 >> 7 (Linux window scaling), as the BGP daemon shows
 const MAX_CONNS = 64;
 const BGP_PORT = 179;
+/** Retransmission timeout: 1 s for a SYN, 200 ms for data (TCP_TIMEOUT_INIT, TCP_RTO_MIN), doubled each time. */
+const RTO_SYN = 1000;
+const RTO_DATA = 200;
+/** Linux sends a SYN 6 more times (127 s) and data 15 times; the simulator gives up sooner. */
+const RETRIES = 3;
 export const SSH_BANNER = "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3";
 
 export function tcpStack(device: Device): TcpStackState {
@@ -116,23 +132,57 @@ function flagLetters(flags: string[]): string {
   return flags.filter((f) => f !== "ACK").join(",") + (flags.includes("ACK") ? (flags.length > 1 ? ",ACK" : "ACK") : "");
 }
 
-/** Send one segment on a connection and advance SND.NXT. */
+/** Sequence numbers a segment takes: its data, plus one for SYN and for FIN. */
+const seqLen = (s: Segment) => s.payload.length + (s.flags.includes("SYN") ? 1 : 0) + (s.flags.includes("FIN") ? 1 : 0);
+
+/** Send one new segment on a connection and advance SND.NXT. */
 function sendSeg(ctx: SimContext, device: Device, c: TcpConn, flags: string[], payload: number[] = []): IpOutputResult {
+  const s: Segment = { seq: c.sndNxt >>> 0, flags, payload };
+  c.sndNxt = (c.sndNxt + seqLen(s)) >>> 0;
+  if (seqLen(s)) (c.unacked ??= []).push(s);
+  return transmitSeg(ctx, device, c, s);
+}
+
+/**
+ * The retransmission timers of both ends of `c`, run to the end: time passes
+ * until everything is acknowledged or an end gives up.
+ */
+function retransmit(ctx: SimContext, c: TcpConn): void {
+  const waiting = () =>
+    Object.values(ctx.state.devices).flatMap((d) =>
+      (peekTcpStack(d)?.conns ?? []).filter((x) => x.unacked?.length && (x === c || x.remotePort === c.localPort || x.localPort === c.remotePort)).map((x) => [d, x] as const),
+    );
+  let rto = c.state === "SYN-SENT" ? RTO_SYN : RTO_DATA;
+  for (let n = 0; n < RETRIES && waiting().length; n++, rto *= 2) {
+    ctx.advance(rto);
+    ctx.resetSteps();
+    for (const [d, x] of waiting()) {
+      const s = x.unacked?.[0];
+      if (s) transmitSeg(ctx, d, x, s, " (retransmission)");
+    }
+  }
+  for (const [d, x] of waiting()) {
+    x.timedOut = true;
+    closed(tcpStack(d), x);
+  }
+}
+
+function transmitSeg(ctx: SimContext, device: Device, c: TcpConn, s: Segment, note = ""): IpOutputResult {
+  const { flags, payload } = s;
   const hdr: TcpHeader = {
     srcPort: c.localPort,
     dstPort: c.remotePort,
-    seq: c.sndNxt >>> 0,
+    seq: s.seq,
     ack: flags.includes("ACK") ? c.rcvNxt >>> 0 : 0,
     flags,
     window: flags.includes("SYN") ? SYN_WINDOW : WINDOW,
   };
-  c.sndNxt = (c.sndNxt + payload.length + (flags.includes("SYN") ? 1 : 0) + (flags.includes("FIN") ? 1 : 0)) >>> 0;
   return sendIpv4(ctx, device, {
     src: c.localIp,
     dst: c.remoteIp,
     tcp: hdr,
     payload,
-    summary: `TCP ${c.localPort} → ${c.remotePort} [${flagLetters(flags)}]${payload.length ? ` len ${payload.length}` : ""}`,
+    summary: `TCP ${c.localPort} → ${c.remotePort} [${flagLetters(flags)}]${payload.length ? ` len ${payload.length}` : ""}${note}`,
   });
 }
 
@@ -188,7 +238,7 @@ function deliver(ctx: SimContext, device: Device, st: TcpStackState, c: TcpConn,
     for (const l of data.replace(/\r?\n$/, "").split(/\r?\n/)) log(st, k, l);
   } else if (owner === "nginx") {
     const body = "<html><body><h1>Welcome to nginx!</h1></body></html>\n";
-    sendSeg(ctx, device, c, ["PSH", "ACK"], bytes(`HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`));
+    sendSeg(ctx, device, c, ["PSH", "ACK"], bytes(`HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Type: text/html\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${data.startsWith("HEAD ") ? "" : body}`));
     c.state = "FIN-WAIT-1";
     sendSeg(ctx, device, c, ["FIN", "ACK"]);
   }
@@ -241,6 +291,8 @@ export function tcpInput(ctx: SimContext, device: Device, frame: Frame): boolean
     return true;
   }
 
+  if (has("ACK")) c.unacked = c.unacked?.filter((s) => ((s.seq + seqLen(s) - t.ack) | 0) > 0);
+
   if (c.state === "SYN-SENT") {
     if (has("SYN") && has("ACK") && t.ack === c.sndNxt) {
       c.rcvNxt = (t.seq + 1) >>> 0;
@@ -253,6 +305,7 @@ export function tcpInput(ctx: SimContext, device: Device, frame: Frame): boolean
   }
 
   if (c.state === "SYN-RECV") {
+    if (has("SYN") && c.unacked?.[0]) transmitSeg(ctx, device, c, c.unacked[0]); // our SYN-ACK was lost
     if (!has("ACK") || t.ack !== c.sndNxt) return true;
     c.state = "ESTABLISHED";
     const owner = tcpListenerOwner(device, c.localPort);
@@ -267,6 +320,12 @@ export function tcpInput(ctx: SimContext, device: Device, frame: Frame): boolean
       closed(st, c);
       return true;
     }
+  }
+
+  // Something we have already: the peer did not get our ACK. Something after a gap: ask again for what is missing.
+  if ((payload.length > 0 || has("FIN")) && t.seq !== c.rcvNxt) {
+    sendSeg(ctx, device, c, ["ACK"]);
+    return true;
   }
 
   // In-order data.
@@ -300,6 +359,7 @@ export type ConnectResult =
 
 /** Source address the kernel would pick for `dstIp` (egress interface's primary IPv4). */
 export function sourceFor(device: Device, dstIp: string): { ip?: string; reason?: "no-route" | "iface-down" | "no-src-ip" } {
+  if (isOwnAddress(device, dstIp)) return { ip: dstIp };
   const m = longestPrefixMatch(device.routingTable, dstIp);
   if (!m) return { reason: "no-route" };
   const egress = findInterface(device, m.route.interfaceId);
@@ -337,6 +397,7 @@ export function tcpConnect(ctx: SimContext, device: Device, dstIp: string, dstPo
     st.conns = st.conns.filter((x) => x !== c);
     return { ok: false, reason: r.reason === "arp-failed" ? "arp-failed" : "no-route" };
   }
+  retransmit(ctx, c);
   if (c.state === "ESTABLISHED" || c.state === "CLOSE-WAIT" || c.state === "LAST-ACK") return { ok: true, conn: c };
   st.conns = st.conns.filter((x) => x !== c);
   return { ok: false, reason: c.reset ? "refused" : "timeout" };
@@ -346,6 +407,7 @@ export function tcpConnect(ctx: SimContext, device: Device, dstIp: string, dstPo
 export function tcpSend(ctx: SimContext, device: Device, c: TcpConn, data: string): void {
   if (c.state !== "ESTABLISHED" && c.state !== "CLOSE-WAIT") return;
   sendSeg(ctx, device, c, ["PSH", "ACK"], bytes(data));
+  retransmit(ctx, c);
 }
 
 /** close(): FIN,ACK (active close) — the peer's FIN completes it to TIME-WAIT. */
@@ -357,6 +419,7 @@ export function tcpClose(ctx: SimContext, device: Device, c: TcpConn): void {
     c.state = "LAST-ACK";
     sendSeg(ctx, device, c, ["FIN", "ACK"]);
   }
+  retransmit(ctx, c);
 }
 
 /** `nc -u -l` listener: log a datagram's payload. Returns true when a listener took it. */
