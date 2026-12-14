@@ -89,7 +89,7 @@ Then in the app:
 2. Click **PC1**, then type `ping 192.168.100.101` in its terminal.
 3. Watch ARP, the switch learning MAC addresses, and the echo request and reply.
    Pause, step and replay with the buttons above the canvas.
-4. Click any line in **Packets** to follow that packet device by device.
+4. Click any line in **Events** to follow that packet device by device.
 5. Try `ip neigh`, `ip route`, `tcpdump -i eth0 icmp`, then break something
    (wrong IP, `ip link set eth0 down`) and diagnose it.
 
@@ -118,4 +118,4 @@ node scripts/e2e-topology.mjs     # browser tests of /topology-lab (needs Chrome
 | [DIAGNOSE_API.md](docs/DIAGNOSE_API.md) | Ask an API why a lab fails, and get a prompt to fix it |
 | [SECURITY.md](docs/SECURITY.md) | Why this is safe for public users |
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Working on the code |
-| [ROADMAP.md](docs/ROADMAP.md) | What's next (VLAN UI, DHCP, DNS, TCP, …) |
+| [ROADMAP.md](docs/ROADMAP.md) | What is simulated and what is not yet |

@@ -1,5 +1,202 @@
 # Audit report: SONiC topology lab
 
+This file has both rounds of 14 December 2026. The second round is first.
+See also [TEST_REPORT.md](TEST_REPORT.md) and [REDUNDANCY_REPORT.md](REDUNDANCY_REPORT.md).
+
+# Second round
+
+Scope: `/topology-lab`. The old behaviour is commit `a9ff361`. 20 bugs were found and fixed.
+
+Priorities: P0 = data loss or privacy, P1 = wrong behaviour, P2 = annoying, P3 = minor.
+“E2E” are the browser tests in `scripts/e2e-topology.mjs`.
+
+### C01 (P0) Starting an exercise replaced an unsaved lab without asking
+
+- Reproduce: Change a lab, open Learning, press Start
+- Expected: A question: save, don't save, cancel
+- Actual: The lab was gone
+- Cause: The exercise skipped the check that the other ways of opening a lab have
+- Files: `components/missions/MissionsPanel.tsx`
+- Evidence: E2E “starting an exercise…”
+
+### C02 (P1) The terminal did not take text from on-screen keyboards
+
+- Reproduce: Type on a phone
+- Expected: Text appears
+- Actual: Nothing appears
+- Cause: Only key presses were read; phones send text
+- Files: `components/terminal/Terminal.tsx`
+- Evidence: E2E “phone”
+
+### C03 (P1) tcpdump in one tab did not see traffic made in another tab
+
+- Reproduce: Run tcpdump on PC2 in tab 1, ping from PC1 in tab 2
+- Expected: Packets are printed in tab 1
+- Actual: Nothing
+- Cause: Captures were not part of the state shared between tabs
+- Files: `lib/store/tab-sync.ts`, `lib/store/lab-store.ts`
+- Evidence: E2E D
+
+### C04 (P1) With a forwarding chip, tcpdump on the switch missed requests sent to the switch itself
+
+- Reproduce: Set “Switching chip”, ping the switch, capture on the switch
+- Expected: Request and reply
+- Actual: Only the reply. The CPU policer (CoPP) was skipped too
+- Cause: Shortcut for a switch without a VLAN interface did not go through trapToCpu()
+- Files: `lib/protocols/switch.ts`
+- Evidence: forwarding-tables.test.ts
+
+### C05 (P1) ICMP echo replies were 4 bytes too long
+
+- Reproduce: Ping, compare request and reply in tcpdump
+- Expected: Same length
+- Actual: Reply 4 bytes longer
+- Cause: The Ethernet frame check (4 bytes) was counted as data
+- Files: `lib/protocols/icmp.ts`
+- Evidence: regression-scenarios.test.ts
+
+### C06 (P1) A PC kept its old gateway after moving to another subnet
+
+- Reproduce: Give PC1 an address in another subnet
+- Expected: The unreachable gateway is dropped
+- Actual: It stayed, so routing failed for an invisible reason
+- Cause: Only the address was changed
+- Files: `lib/store/lab-store.ts`
+- Evidence: config-changes.test.ts
+
+### C07 (P1) A troubleshooting exercise showed its own answer
+
+- Reproduce: Start a broken lab, open configuration changes
+- Expected: Empty
+- Actual: The setup of the lab was listed, with the injected fault
+- Cause: Opening a lab did not clear the list
+- Files: `lib/store/lab-store.ts`
+- Evidence: config-changes.test.ts
+
+### C08 (P1) Changes made in the inspector were missing from configuration changes
+
+- Reproduce: Change an address in the inspector
+- Expected: Listed
+- Actual: Only terminal commands were listed
+- Cause: Recorded in the terminal only
+- Files: `lib/store/lab-store.ts`
+- Evidence: config-changes.test.ts
+
+### C09 (P2) The event list made the browser slow on long runs
+
+- Reproduce: Ping at 50 packets/s for 30 s
+- Expected: Stays light
+- Actual: 18,000 page elements; the main thread 23–29 % busy even after the traffic stopped
+- Cause: Every event had a row in the page
+- Files: `components/timeline/PacketTimeline.tsx`
+- Evidence: Measured, see TEST_REPORT.md
+
+### C10 (P2) Reloading an untouched lab said it could not be opened
+
+- Reproduce: Open the page, reload
+- Expected: No message
+- Actual: “Exists only in the browser that made it”, in that browser
+- Cause: An unchanged lab is not saved, so its ID was not found
+- Files: `components/shell/useLabSession.ts`
+- Evidence: E2E “reloading…”
+
+### C11 (P2) ip link did not say that a cable is missing
+
+- Reproduce: ip link on a PC without a cable
+- Expected: NO-CARRIER, state DOWN
+- Actual: Looked like a working link
+- Cause: Flag not produced
+- Files: `lib/commands/ip.ts`
+- Evidence: regression-scenarios.test.ts
+
+### C12 (P2) Features with configuration only were marked “Implemented”
+
+- Reproduce: Open the feature list
+- Expected: Says what is simulated
+- Actual: Suggested that they change packets
+- Cause: One label for both
+- Files: `components/toolbox/FeatureLibrary.tsx`
+- Evidence: By hand
+
+### C13 (P2) New devices were placed on top of others
+
+- Reproduce: Add several devices with the buttons
+- Expected: Free place
+- Actual: Stacked
+- Cause: Fixed position
+- Files: `components/topology/TopologyCanvas.tsx`
+- Evidence: E2E A
+
+### C14 (P2) Cables disappeared behind devices standing in a row
+
+- Reproduce: Put two PCs and a switch side by side
+- Expected: Cable visible
+- Actual: Hidden
+- Cause: Straight line at the height of the ports
+- Files: `components/topology/PacketEdge.tsx`
+- Evidence: E2E A, screenshot
+
+### C15 (P2) Port labels covered each other in 13 feature labs
+
+- Reproduce: Open the mirroring lab
+- Expected: Readable
+- Actual: Overlap
+- Cause: Labels had no spacing rule
+- Files: `components/topology/TopologyCanvas.tsx`
+- Evidence: E2E G
+
+### C16 (P2) Zoom and position were lost when changing the view
+
+- Reproduce: Zoom, go to Realistic and back
+- Expected: Kept
+- Actual: Reset
+- Cause: Nothing stored it
+- Files: `components/topology/TopologyCanvas.tsx`, `components/switch3d/RealisticScene.tsx`
+- Evidence: E2E “views”
+
+### C17 (P2) The hardware view was wider than its area
+
+- Reproduce: Open a switch, “Inside”
+- Expected: Fits
+- Actual: Cut off, zoom buttons on top of it
+- Cause: Perspective not included in the scale
+- Files: `components/switch3d/DeviceView.tsx`
+- Evidence: E2E C, screenshot
+
+### C18 (P2) Escape closed several dialogs at once
+
+- Reproduce: Open a question on top of a dialog, press Escape
+- Expected: Closes the top one
+- Actual: Closed both
+- Cause: Each dialog listened for itself
+- Files: `components/ui/kit.tsx`
+- Evidence: By hand
+
+### C19 (P2) Phone in landscape left 137 px for the topology; device buttons were cut off in portrait
+
+- Reproduce: Open at 844×390 and 390×844
+- Expected: Usable
+- Actual: Too small; cut off
+- Cause: Fixed heights and margins
+- Files: `app/topology-lab/page.tsx`, `components/topology/TopologyCanvas.tsx`
+- Evidence: E2E H, E2E “phone”
+
+### C20 (P3) A saved switch configuration claimed to be in Firestore
+
+- Reproduce: Open one
+- Expected: True text
+- Actual: It is in this browser only
+- Cause: Old text
+- Files: `components/cloud/SwitchConfigDialog.tsx`
+- Evidence: By hand
+
+## Open after the second round
+
+The list at the end of the first round still applies: deploy `firestore.rules`,
+upgrade Next.js, the 288 test labs, and a host for `/lab`.
+
+# First round
+
 14 December 2026. Scope: `/topology-lab` and the diagnosis API. The single-switch
 Hardware lab (`/lab`) was only covered by its existing tests and lint.
 

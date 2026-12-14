@@ -410,6 +410,8 @@ await test("phone: select, open the inspector, type on an on-screen keyboard", a
   const p = await open(ctx, "/topology-lab", { width: 390, height: 844, isMobile: true, hasTouch: true });
   await select(p, "PC1");
   await wait(300);
+  const bar = await p.evaluate(() => [document.querySelector(".react-flow__node-toolbar").getBoundingClientRect().left, document.querySelector(".react-flow").getBoundingClientRect().left]);
+  ok(bar[0] >= bar[1], `device buttons cut off: ${bar}`);
   ok(!(await p.$("aside[aria-label=Inspector]")), "the inspector must not cover the canvas by itself");
   await button(p, "Show the inspector");
   ok((await inspector(p)).includes("IP and mask"), "inspector");
@@ -558,6 +560,9 @@ await test("every panel and dialog opens; light theme is remembered", async (ctx
   await menu(p, "View", "Light theme");
   await p.reload({ waitUntil: "load" });
   await until(p, () => document.documentElement.dataset.theme === "light");
+  await until(p, () => document.querySelectorAll(".react-flow__node").length > 0);
+  await select(p, "SW1");
+  await wait(600);
   await shot(p, "light");
 });
 
@@ -574,6 +579,17 @@ await test("starting an exercise does not silently replace an unsaved lab", asyn
   await button(p, "Start");
   await button(p, "Don't save");
   await until(p, () => /Objectives|Fixed when/.test(document.querySelector("aside[aria-label=Learning]").innerText));
+});
+
+await test("reloading an untouched lab gives no warning, a link to an unknown lab does", async (ctx) => {
+  const warned = (p) => p.evaluate(() => document.body.innerText.includes("could not be opened"));
+  const p = await open(ctx);
+  await p.reload({ waitUntil: "load" });
+  await until(p, () => document.querySelectorAll(".react-flow__node").length > 0);
+  await wait(500);
+  ok(!(await warned(p)), "warning after a reload");
+  const q = await open(ctx, "/topology-lab#session_1794000000000_unknown1");
+  ok(await warned(q), "no warning for an unknown lab");
 });
 
 await test("pasting several lines runs each of them", async (ctx) => {

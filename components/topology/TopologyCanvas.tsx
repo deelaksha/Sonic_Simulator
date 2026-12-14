@@ -174,7 +174,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
 
   // Fit when another lab is opened, and keep it fitted while panels open and close, until the user moves the view.
   const touched = useRef(false);
-  const fit = useCallback((ms = 300) => void fitView({ duration: ms, padding: { top: "64px", bottom: canvasRef.current!.clientHeight < 300 ? "12px" : "64px", x: 0.08 }, maxZoom: 1.25 }), [fitView]);
+  const fit = useCallback((ms = 300) => void fitView({ duration: ms, padding: { top: "64px", bottom: canvasRef.current!.clientHeight < 300 ? "12px" : "64px", x: canvasRef.current!.clientWidth < 500 ? "40px" : 0.08 }, maxZoom: 1.25 }), [fitView]);
   const sessionId = useLabStore((s) => s.currentSessionId);
   const firstDevice = Object.keys(network.devices)[0];
   const deviceCount = Object.keys(network.devices).length;

@@ -12,6 +12,8 @@ import { TabSync } from "@/lib/store/tab-sync";
 
 const AUTOSAVE_MS = 25_000;
 const NOT_OPENED = (error?: string) => `The lab in this link could not be opened: ${error}. If it was never saved to the cloud, it exists only in the browser that made it.`;
+/** The lab a page closed with when nothing in it was worth saving: that it cannot be found again is no problem. */
+const UNTOUCHED = "sonic_simulator_untouched_session_id";
 /** How long another tab with the same lab gets to answer before the saved copy is loaded. */
 const PEER_WAIT_MS = 350;
 
@@ -38,7 +40,7 @@ export function useLabSession() {
         await new Promise((r) => setTimeout(r, PEER_WAIT_MS));
         if (!hasLab()) {
           const r = await store().loadFromCloud(wanted);
-          if (!r.ok && asked) setProblem(NOT_OPENED(r.error));
+          if (!r.ok && asked && asked !== getAppStorage().getItem(UNTOUCHED)) setProblem(NOT_OPENED(r.error));
         }
       }
       if (!hasLab() && !sync.current?.peers.size) store().loadSample();
@@ -75,11 +77,16 @@ export function useLabSession() {
       const s = useLabStore.getState();
       if (s.autoSave && sync.current?.leader && s.cloudSyncStatus !== "saving" && Object.keys(s.network.devices).length && hasUnsavedChanges(s)) void s.saveToCloud(undefined, { browserOnly: !s.inCloud });
     };
+    const close = () => {
+      const s = useLabStore.getState();
+      if (s.currentSessionId && !hasUnsavedChanges(s)) getAppStorage().setItem(UNTOUCHED, s.currentSessionId);
+      save();
+    };
     const t = setInterval(save, AUTOSAVE_MS);
-    window.addEventListener("pagehide", save);
+    window.addEventListener("pagehide", close);
     return () => {
       clearInterval(t);
-      window.removeEventListener("pagehide", save);
+      window.removeEventListener("pagehide", close);
     };
   }, []);
 
