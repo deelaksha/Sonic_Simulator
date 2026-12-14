@@ -34,6 +34,13 @@ import { generateSonicRunningConfig } from "../sonic/config-export";
 
 const SESSIONS_COLLECTION = "sonic_sessions";
 const SWITCH_SNAPSHOTS_COLLECTION = "sonic_switch_configs";
+/** Firestore refuses documents over 1 MiB; leave room for its own overhead. */
+const MAX_DOC_BYTES = 950_000;
+const CLOUD_TIMEOUT_MS = 8000;
+
+/** The ID is the only key to a lab, so it must not be guessable. */
+export const newSessionId = () => `session_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
 const LOCAL_SESSIONS_KEY = "sonic_simulator_local_sessions";
 const LOCAL_SWITCHES_KEY = "sonic_simulator_local_switch_snapshots";
 
@@ -195,7 +202,7 @@ export async function saveSession(params: {
   cliMode: Record<string, CliStack>;
   selectedDeviceId?: string;
 }): Promise<CloudSessionData> {
-  const sessionId = params.id || `session_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const sessionId = params.id || newSessionId();
   const now = Date.now();
 
   const { summaries, details } = extractSwitchesData(
@@ -212,7 +219,7 @@ export async function saveSession(params: {
     id: sessionId,
     name: params.name || "Untitled Lab Session",
     description: params.description || `Session with ${switchCount} switch(es)`,
-    createdAt: now,
+    createdAt: getLocalSessions()[sessionId]?.createdAt ?? now,
     updatedAt: now,
     deviceCount,
     switchCount,
@@ -226,60 +233,38 @@ export async function saveSession(params: {
   };
 
   // Always mirror to local storage
+  sessionData.storage = "browser";
   saveLocalSession(sessionData);
 
   const db = getFirestoreDb();
   if (db && isFirebaseConfigured()) {
     try {
       const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
-      const cleanData = {
-        ...cleanForFirestore(packForFirestore(sessionData, [...SESSION_JSON_KEYS])),
-        firebaseUpdatedAt: serverTimestamp(),
-      };
-      await withTimeout(setDoc(docRef, cleanData), 1200);
+      const { storage: _local, ...doc1 } = sessionData;
+      const packed = cleanForFirestore(packForFirestore(doc1, [...SESSION_JSON_KEYS]));
+      // `switches` only repeats what `network` and `terminals` hold (it is rebuilt on load): drop it before the 1 MiB limit bites.
+      if (JSON.stringify(packed).length > MAX_DOC_BYTES) delete packed.switchesJson;
+      if (JSON.stringify(packed).length > MAX_DOC_BYTES) throw new Error("the lab is larger than the cloud's 1 MB limit (clear long terminal output and save again)");
+      await withTimeout(setDoc(docRef, { ...packed, firebaseUpdatedAt: serverTimestamp() }), CLOUD_TIMEOUT_MS);
+      sessionData.storage = "cloud";
     } catch (err) {
-      console.warn("Failed to write to Firestore, saved to local cache instead", err);
+      sessionData.storageNote = `Saved in this browser only: ${(err as Error).message}`;
     }
   }
 
   return sessionData;
 }
 
+/**
+ * The labs this browser has saved or opened. It does not query the whole cloud
+ * collection: without accounts that would list (and require read access to)
+ * everybody's labs. Other labs are opened by their session ID.
+ */
 export async function listSessions(): Promise<CloudSessionListItem[]> {
-  const db = getFirestoreDb();
   const list: CloudSessionListItem[] = [];
-  const seenIds = new Set<string>();
-
-  // Fetch from Firebase if configured
-  if (db && isFirebaseConfigured()) {
-    try {
-      const colRef = collection(db, SESSIONS_COLLECTION);
-      const q = query(colRef, orderBy("updatedAt", "desc"));
-      const snapshot = await withTimeout(getDocs(q), 1200);
-
-      snapshot.forEach((d) => {
-        const data = d.data() as CloudSessionData;
-        seenIds.add(data.id);
-        list.push({
-          id: data.id,
-          name: data.name,
-          description: data.description,
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt,
-          deviceCount: data.deviceCount || Object.keys(data.network?.devices || {}).length,
-          switchCount: data.switchCount || data.switchesSummary?.length || 0,
-          switchesSummary: data.switchesSummary || [],
-        });
-      });
-    } catch (err) {
-      console.warn("Failed to list from Firestore, falling back to local storage", err);
-    }
-  }
-
-  // Include any local sessions not in remote
   const local = getLocalSessions();
   for (const id of Object.keys(local)) {
-    if (!seenIds.has(id)) {
+    {
       const data = local[id];
       list.push({
         id: data.id,
@@ -300,13 +285,16 @@ export async function listSessions(): Promise<CloudSessionListItem[]> {
 
 export async function loadSession(sessionId: string): Promise<CloudSessionData | null> {
   const db = getFirestoreDb();
+  const local = getLocalSessions()[sessionId];
 
   if (db && isFirebaseConfigured()) {
     try {
       const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
-      const snapshot = await withTimeout(getDoc(docRef), 1200);
+      const snapshot = await withTimeout(getDoc(docRef), local ? 1200 : CLOUD_TIMEOUT_MS);
       if (snapshot.exists()) {
         const data = unpackFromFirestore<CloudSessionData>(snapshot.data(), [...SESSION_JSON_KEYS]);
+        if (local && local.updatedAt > data.updatedAt) return local; // saved here while the cloud was unreachable
+        data.switches ??= extractSwitchesData(data.network, data.terminals ?? {}, data.terminalHistory ?? {}, data.cliMode ?? {}).details;
         saveLocalSession(data); // update local cache
         return data;
       }
@@ -315,9 +303,7 @@ export async function loadSession(sessionId: string): Promise<CloudSessionData |
     }
   }
 
-  // Fallback to local
-  const local = getLocalSessions();
-  return local[sessionId] || null;
+  return local ?? null;
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {

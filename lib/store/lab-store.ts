@@ -30,6 +30,7 @@ import { isValidMac, isUnicast, normalizeMac } from "../models/mac";
 import { CloudSyncStatus } from "../firebase/types";
 import { saveSession, loadSession, deleteSession } from "../firebase/session-service";
 import { getAppStorage } from "../firebase/storage-fallback";
+import { parseLabFile } from "./lab-file";
 import { ConfigChange, diffConfig, projectConfig } from "./config-changes";
 
 const CONFIG_CHANGE_LIMIT = 500;
@@ -95,7 +96,7 @@ interface LabState {
   // topology
   addDevice(type: DeviceType, position?: { x: number; y: number }, ports?: number): string;
   removeDevice(id: string): void;
-  renameDevice(id: string, name: string): void;
+  renameDevice(id: string, name: string): ConnectResult;
   moveDevice(id: string, x: number, y: number): void;
   /** Cable two ports. `autoDhcp` (the topology editor): a PC port without a manual
    *  address then runs DHCP (lib/models/auto-dhcp.ts). */
@@ -241,6 +242,8 @@ const capturePredicates = new Map<string, FramePredicate>();
 let trafficTimer: ReturnType<typeof setTimeout> | null = null;
 /** Cap on packets simulated per generator tick (keeps the UI responsive). */
 const TRAFFIC_BATCH_MAX = 200;
+/** …and on the time one tick may take: in a big topology fewer packets go out per tick instead of the page freezing. */
+const TRAFFIC_BUDGET_MS = 12;
 
 const TYPE_SHORT: Record<DeviceType, string> = {
   pc: "PC",
@@ -255,9 +258,10 @@ const TYPE_SHORT: Record<DeviceType, string> = {
 };
 
 function nextName(network: NetworkState, type: DeviceType): string {
-  const short = TYPE_SHORT[type];
-  const count = Object.values(network.devices).filter((d) => d.type === type).length;
-  return `${short}${count + 1}`;
+  const used = new Set(Object.values(network.devices).map((d) => d.name));
+  let n = Object.values(network.devices).filter((d) => d.type === type).length + 1;
+  while (used.has(`${TYPE_SHORT[type]}${n}`)) n++;
+  return `${TYPE_SHORT[type]}${n}`;
 }
 
 export interface ActiveMission {
@@ -287,6 +291,62 @@ function saveProgress(p: Record<string, number>): void {
   }
 }
 
+/**
+ * Everything that belongs to ONE lab. Every way of opening a lab (new, import, saved
+ * session) starts from this, so nothing can leak from the lab that was open before.
+ */
+const freshLab = () => ({
+  network: { devices: {}, connections: [] } as NetworkState,
+  labName: "Untitled Lab",
+  events: [],
+  captures: [],
+  controlEvents: [],
+  terminals: {},
+  terminalHistory: {},
+  cliMode: {},
+  liveCaptures: {},
+  configChanges: [],
+  sflowErrors: {},
+  traffic: null,
+  mission: null,
+  deviceViewId: null,
+  sceneOrder: [],
+  selectedDeviceId: undefined,
+  selectedEventId: undefined,
+  playback: { index: 0, playing: false },
+  packetAnim: { index: -1, speed: 1, run: 0 },
+  deviceSeq: 1,
+  past: [],
+  future: [],
+  currentSessionId: null,
+  lastSavedAt: null,
+  cloudSyncStatus: "idle" as const,
+  cloudError: null,
+});
+
+/**
+ * What the user made, without what the simulation keeps changing by itself (counters,
+ * ARP/MAC ages, protocol timers). Autosave writes only when this differs from the last save.
+ */
+let savedKey = "";
+export function userStateKey(s: Pick<LabState, "network" | "labName" | "terminalHistory" | "configChanges">): string {
+  return JSON.stringify([
+    s.labName,
+    s.terminalHistory,
+    s.configChanges.length,
+    s.network.connections,
+    Object.values(s.network.devices).map((d) => [d.id, d.name, d.ui, d.state, d.config.defaultGateway, d.config.vlans, d.interfaces.map((i) => [i.name, i.mac, i.adminState, i.ipv4, i.ipv6, i.vlan, i.speed])]),
+  ]);
+}
+export const hasUnsavedChanges = (s: LabState) => userStateKey(s) !== savedKey;
+
+/** First free number for the next `dev<N>` id. */
+const nextDeviceSeq = (devices: Record<string, Device>) => 1 + Object.keys(devices).reduce((m, id) => Math.max(m, Number(/\d+/.exec(id)?.[0]) || 0), 0);
+
+const MAX_SCROLLBACK = 5000;
+const MAX_HISTORY = 1000;
+const MAX_UNDO = 50;
+
 export const useLabStore = create<LabState>((set, get) => {
   const summary = (n: number) => [
     { text: "", kind: "output" as const },
@@ -307,7 +367,7 @@ export const useLabStore = create<LabState>((set, get) => {
     setDefaultGateway: (d, gw) => get().setDefaultGateway(d, gw),
     connect: (a, ai, b, bi) => void get().connect(a, ai, b, bi),
     setAccessVlan: (d, i, v) => get().setAccessVlan(d, i, v),
-    rename: (d, n) => get().renameDevice(d, n),
+    rename: (d, n) => void get().renameDevice(d, n),
     deviceId: (name) => Object.values(get().network.devices).find((d) => d.name === name)?.id ?? "",
     setPortSpeed: (d, mbps) => {
       const next = structuredClone(get().network);
@@ -705,7 +765,8 @@ export const useLabStore = create<LabState>((set, get) => {
     const drops = { ...run.drops };
     commitSim((sim, net) => {
       const src = net.devices[spec.srcDeviceId];
-      for (let k = 0; k < batch; k++) {
+      const until = performance.now() + TRAFFIC_BUDGET_MS;
+      for (let k = 0; k < batch && (k === 0 || performance.now() < until); k++) {
         const r = src ? sendTrafficPacket(sim, src, spec, run.sent + run.failed + k + 1) : { ok: false, reason: "no-device" as const };
         if (r.ok) sent += 1;
         else {
@@ -807,11 +868,16 @@ export const useLabStore = create<LabState>((set, get) => {
         if (iface) {
           iface.connectedTo = undefined;
           iface.operState = "down";
+          rebuildConnectedRoutes(dev);
+          rebuildConnectedRoutes6(dev);
         }
       }
       return !touches;
     });
     delete next.devices[id];
+    if (get().traffic?.spec.srcDeviceId === id) get().stopTraffic();
+    capturePredicates.delete(id);
+    const without = <T,>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([k]) => k !== id));
     const nextTerminals = { ...terminals };
     delete nextTerminals[id];
     const nextHistory = { ...get().terminalHistory };
@@ -820,18 +886,24 @@ export const useLabStore = create<LabState>((set, get) => {
       network: next,
       terminals: nextTerminals,
       terminalHistory: nextHistory,
+      liveCaptures: without(get().liveCaptures),
+      cliMode: without(get().cliMode),
+      deviceViewId: get().deviceViewId === id ? null : get().deviceViewId,
       selectedDeviceId: get().selectedDeviceId === id ? undefined : get().selectedDeviceId,
     });
   },
 
-  renameDevice(id, name) {
-    const next = structuredClone(get().network);
-    const dev = next.devices[id];
-    if (dev) {
-      dev.name = name;
-      dev.config.hostname = name;
-    }
+  renameDevice(id, raw) {
+    const name = raw.trim();
+    const { network } = get();
+    if (!network.devices[id]) return { ok: false, error: "No such device" };
+    if (!name) return { ok: false, error: "A device needs a name" };
+    if (Object.values(network.devices).some((d) => d.id !== id && d.name === name)) return { ok: false, error: `The name ${name} is already in use` };
+    const next = structuredClone(network);
+    next.devices[id].name = name;
+    next.devices[id].config.hostname = name;
     set({ network: next });
+    return { ok: true };
   },
 
   moveDevice(id, x, y) {
@@ -1178,7 +1250,7 @@ export const useLabStore = create<LabState>((set, get) => {
       lineKind: e.lineKind,
     }));
     set({
-      terminals: { ...state.terminals, [deviceId]: [...prior, ...lines] },
+      terminals: { ...state.terminals, [deviceId]: [...prior, ...lines].slice(-MAX_SCROLLBACK) },
       lineSeq: seq,
     });
   },
@@ -1192,7 +1264,7 @@ export const useLabStore = create<LabState>((set, get) => {
     const state = get();
     const prior = state.terminalHistory[deviceId] ?? [];
     if (prior[prior.length - 1] === command) return; // skip consecutive dupes
-    set({ terminalHistory: { ...state.terminalHistory, [deviceId]: [...prior, command] } });
+    set({ terminalHistory: { ...state.terminalHistory, [deviceId]: [...prior, command].slice(-MAX_HISTORY) } });
   },
 
   openTerminal() {
@@ -1229,29 +1301,7 @@ export const useLabStore = create<LabState>((set, get) => {
     // (addDevice keeps it past MACs of anything imported later).
     resetMacCounter(1);
     capturePredicates.clear();
-    set({
-      liveCaptures: {},
-      traffic: null,
-      sflowErrors: {},
-      controlEvents: [],
-      mission: null,
-      deviceViewId: null,
-      network: { devices: {}, connections: [] },
-      labName: "Untitled Lab",
-      events: [],
-      captures: [],
-      terminals: {},
-      terminalHistory: {},
-      cliMode: {},
-      configChanges: [],
-      selectedDeviceId: undefined,
-      selectedEventId: undefined,
-      playback: { index: 0, playing: false },
-      deviceSeq: 1,
-      currentSessionId: null,
-      cloudSyncStatus: "idle",
-      cloudError: null,
-    });
+    set(freshLab());
     getAppStorage().removeItem("sonic_simulator_active_session_id");
   },
 
@@ -1413,41 +1463,12 @@ export const useLabStore = create<LabState>((set, get) => {
   },
 
   importLab(json) {
-    try {
-      const data = JSON.parse(json) as {
-        name?: string;
-        devices: Device[];
-        connections: Connection[];
-      };
-      const devices: Record<string, Device> = {};
-      for (const d of data.devices) devices[d.id] = d;
-      // avoid id collisions with future additions
-      const maxSeq = data.devices.reduce((m, d) => {
-        const n = parseInt(d.id.replace(/\D/g, ""), 10);
-        return Number.isFinite(n) ? Math.max(m, n) : m;
-      }, 0);
-      stopTrafficTimer();
-      capturePredicates.clear();
-      set({
-        liveCaptures: {},
-        traffic: null,
-        sflowErrors: {},
-        network: { devices, connections: data.connections ?? [] },
-        labName: data.name ?? "Imported Lab",
-        events: [],
-        captures: [],
-        terminals: {},
-        terminalHistory: {},
-        configChanges: [],
-        selectedDeviceId: undefined,
-        selectedEventId: undefined,
-        playback: { index: 0, playing: false },
-        deviceSeq: maxSeq + 1,
-      });
-      return true;
-    } catch {
-      return false;
-    }
+    const data = parseLabFile(json);
+    if (!data) return false;
+    get().newLab(); // a new, unsaved lab: the session that was open keeps its own content
+    const devices = Object.fromEntries(data.devices.map((d) => [d.id, d]));
+    set({ network: { devices, connections: data.connections }, labName: data.name, deviceSeq: nextDeviceSeq(devices) });
+    return true;
   },
 
   setCurrentSessionId(id) {
@@ -1462,6 +1483,7 @@ export const useLabStore = create<LabState>((set, get) => {
 
   async saveToCloud(name) {
     const { currentSessionId, labName, network, terminals, terminalHistory, cliMode, selectedDeviceId } = get();
+    const key = userStateKey(get());
     set({ cloudSyncStatus: "saving", cloudError: null });
     try {
       const sessionName = name || labName || "SONiC Lab Session";
@@ -1478,10 +1500,11 @@ export const useLabStore = create<LabState>((set, get) => {
       set({
         currentSessionId: saved.id,
         labName: saved.name,
-        cloudSyncStatus: "synced",
+        cloudSyncStatus: saved.storage === "cloud" ? "synced" : "offline",
         lastSavedAt: saved.updatedAt,
-        cloudError: null,
+        cloudError: saved.storageNote ?? null,
       });
+      savedKey = key;
 
       getAppStorage().setItem("sonic_simulator_active_session_id", saved.id);
 
@@ -1506,10 +1529,6 @@ export const useLabStore = create<LabState>((set, get) => {
       capturePredicates.clear();
 
       const devices = session.network.devices || {};
-      const maxSeq = Object.values(devices).reduce((m, d) => {
-        const n = parseInt(d.id.replace(/\D/g, ""), 10);
-        return Number.isFinite(n) ? Math.max(m, n) : m;
-      }, 0);
 
       let selectedDeviceId = session.selectedDeviceId;
       if (!selectedDeviceId || !devices[selectedDeviceId]) {
@@ -1518,6 +1537,7 @@ export const useLabStore = create<LabState>((set, get) => {
       }
 
       set({
+        ...freshLab(),
         currentSessionId: session.id,
         labName: session.name,
         network: session.network,
@@ -1525,18 +1545,11 @@ export const useLabStore = create<LabState>((set, get) => {
         terminalHistory: session.terminalHistory || {},
         cliMode: session.cliMode || {},
         selectedDeviceId,
-        selectedEventId: undefined,
-        events: [],
-        captures: [],
-        liveCaptures: {},
-        traffic: null,
-        sflowErrors: {},
-        playback: { index: 0, playing: false },
-        deviceSeq: maxSeq + 1,
-        cloudSyncStatus: "synced",
-        cloudError: null,
+        deviceSeq: nextDeviceSeq(devices),
+        cloudSyncStatus: session.storage === "browser" ? "offline" : "synced",
         lastSavedAt: session.updatedAt,
       });
+      savedKey = userStateKey(get());
 
       getAppStorage().setItem("sonic_simulator_active_session_id", session.id);
 

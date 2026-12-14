@@ -20,6 +20,7 @@ import { createInterface } from "../models/interface";
 import { generateMac } from "../models/mac";
 import { SimEvent } from "../engine";
 import { CommandContext, OutputLine, line, muted, err } from "./types";
+import { delVlan } from "../models/vlan-ops";
 import { saveConfig } from "../sonicdb/persist";
 import { rebuildConnectedRoutes, rebuildConnectedRoutes6 } from "../models/factory";
 import { execute } from "./index";
@@ -241,6 +242,8 @@ function configMode(cmd: string, rest: string[], raw: string, stack: CliStack, c
     // `interface Management 0` (interface.xml Management) configures the management port, eth0 here.
     const mgmt = name === "Management0" && !isNo ? ctx.device.interfaces.find((i) => i.management) : undefined;
     if (mgmt) return { output: [], stack: [...stack, `if-${mgmt.name}`] };
+    const vid = name.startsWith("Vlan") ? Number(name.slice(4)) : undefined;
+    if (vid !== undefined && !(Number.isInteger(vid) && vid >= 1 && vid <= 4094)) return stay([err(`% Error: Invalid VLAN ID ${args.slice(1).join(" ") || name.slice(4)} (valid range 1-4094).`)]);
     if (isNo) {
       // `no interface Vlan/Loopback/PortChannel <n>` deletes the logical interface.
       const iface = ctx.device.interfaces.find((i) => i.name === name);
@@ -255,6 +258,7 @@ function configMode(cmd: string, rest: string[], raw: string, stack: CliStack, c
         }
         return stay(delegate(`config portchannel del ${name}`).filter((o) => o.kind === "error"));
       }
+      if (vid !== undefined && vid !== 1) delVlan(ctx.device, vid); // the VLAN and its memberships go with it
       // The netdev goes away: the kernel flushes its neighbours and zebra its connected routes.
       ctx.device.interfaces = ctx.device.interfaces.filter((i) => i.name !== name);
       ctx.device.arpTable = ctx.device.arpTable.filter((a) => a.interfaceId !== iface.id);
@@ -265,10 +269,9 @@ function configMode(cmd: string, rest: string[], raw: string, stack: CliStack, c
     }
     // Ethernet/Management must already exist; Vlan SVI / Loopback / PortChannel are
     // created on entry (as on the real device). A Vlan SVI implies its VLAN.
-    if (name.startsWith("Vlan")) {
-      const vid = Number(name.slice(4));
+    if (vid !== undefined) {
       const vlans = (ctx.device.config.vlans ??= []);
-      if (Number.isFinite(vid) && !vlans.some((v) => v.id === vid)) vlans.push({ id: vid, name });
+      if (!vlans.some((v) => v.id === vid)) vlans.push({ id: vid, name });
     }
     if (!ensureInterface(ctx.device, name)) {
       return stay([err(`% Interface ${name} does not exist on this device.`)]);

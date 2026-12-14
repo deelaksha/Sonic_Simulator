@@ -69,7 +69,11 @@ let appInstance: FirebaseApp | null = null;
 let dbInstance: Firestore | null = null;
 let currentConfigString: string | null = null;
 
+/** NEXT_PUBLIC_CLOUD=off keeps every lab in the browser (and the test suite away from the live database). */
+export const cloudDisabled = () => process.env.NEXT_PUBLIC_CLOUD === "off";
+
 export function getFirebaseApp(): FirebaseApp | null {
+  if (cloudDisabled()) return null;
   const config = getStoredFirebaseConfig();
   if (!config || !config.apiKey || !config.projectId) {
     return null;
@@ -126,6 +130,7 @@ export function getFirestoreDb(): Firestore | null {
 }
 
 export function isFirebaseConfigured(): boolean {
+  if (cloudDisabled()) return false;
   const config = getStoredFirebaseConfig();
   return Boolean(config && config.apiKey && config.projectId);
 }

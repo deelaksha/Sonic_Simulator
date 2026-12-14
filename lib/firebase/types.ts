@@ -72,6 +72,10 @@ export interface CloudSessionData {
   cliMode: Record<string, CliStack>;
   selectedDeviceId?: string;
   switches: Record<string, SwitchConfigDetail>;
+  /** Where the last save ended up (not stored in the cloud document). */
+  storage?: "cloud" | "browser";
+  /** Why it is only in this browser. */
+  storageNote?: string;
 }
 
 export interface SwitchSnapshot {
