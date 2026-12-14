@@ -18,7 +18,7 @@ const STEPS = [1, 4, 8];
 const MAX_PORTS = 64;
 const names = (step: number, ports: number) => {
   const n = (i: number) => `Ethernet${i * step}`;
-  return ports <= 3 ? Array.from({ length: ports }, (_, i) => n(i)).join(", ") : `${n(0)}, ${n(1)}, ${n(2)} … ${n(ports - 1)}`;
+  return ports <= 4 ? Array.from({ length: ports }, (_, i) => n(i)).join(", ") : `${n(0)}, ${n(1)}, ${n(2)} … ${n(ports - 1)}`;
 };
 const input = "w-full rounded-md border border-edge bg-panel-2 px-2.5 py-1.5 text-xs text-fg";
 

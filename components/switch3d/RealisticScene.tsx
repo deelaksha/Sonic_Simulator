@@ -133,7 +133,7 @@ export function RealisticScene({ onEdit }: { onEdit(): void }) {
 
   // Pan (drag the background) and zoom (wheel / buttons) the whole scene.
   const viewport = useRef<HTMLDivElement>(null);
-  const [view, setView] = useState({ x: 0, y: 0, z: 1 });
+  const [view, setView] = useState(() => (left?.sessionId === useLabStore.getState().currentSessionId ? left!.view : { x: 0, y: 0, z: 1 }));
   const touched = useRef(false);
   const zoomRef = useRef(1);
   zoomRef.current = view.z;
@@ -228,18 +228,16 @@ export function RealisticScene({ onEdit }: { onEdit(): void }) {
 
   // Back from the topology: the same view as before. Otherwise fit everything, and again when
   // devices come and go or the space changes, until the user moves the view.
-  const latest = useRef(view);
-  latest.current = view;
+  useEffect(() => {
+    if (touched.current) left = { sessionId, devices: devices.length, view };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
   useEffect(() => {
     const same = left && left.sessionId === sessionId && left.devices === devices.length;
     if (same) setView(left!.view);
     touched.current = !!same;
-    left = null;
     const t = setTimeout(() => !touched.current && fit(), 50);
-    return () => {
-      clearTimeout(t);
-      if (touched.current) left = { sessionId, devices: devices.length, view: latest.current };
-    };
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, devices.length]);
   useEffect(() => {
@@ -300,6 +298,7 @@ export function RealisticScene({ onEdit }: { onEdit(): void }) {
           label="Show everything"
           onClick={() => {
             touched.current = false;
+            left = null;
             fit();
           }}
           className="!h-7"

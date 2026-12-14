@@ -124,7 +124,7 @@ export function TabBar<T extends string>({ tabs, value, onChange, label, right }
             role="tab"
             aria-selected={value === t.id}
             onClick={() => onChange(t.id)}
-            className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 text-xs font-medium transition-colors ${value === t.id ? "border-accent-2 text-fg" : "border-transparent text-muted hover:text-fg"}`}
+            className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium transition-colors ${value === t.id ? "border-accent-2 text-fg" : "border-transparent text-muted hover:text-fg"}`}
           >
             {t.icon}
             {t.label}
@@ -184,12 +184,13 @@ export function MenuList({ items, x, y, onClose, label }: { items: MenuItem[]; x
   }, [x, y]);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
-    box.current!.querySelector<HTMLElement>("[role^=menuitem]:not(:disabled)")?.focus();
-    const outside = (e: PointerEvent) => !box.current?.contains(e.target as Element) && !(e.target as Element).closest?.("[data-menu-bar]") && close.current();
+    const me = box.current!;
+    me.querySelector<HTMLElement>("[role^=menuitem]:not(:disabled)")?.focus();
+    const outside = (e: PointerEvent) => !me.contains(e.target as Element) && !(e.target as Element).closest?.("[data-menu-bar]") && close.current();
     window.addEventListener("pointerdown", outside, true);
     return () => {
       window.removeEventListener("pointerdown", outside, true);
-      if (box.current?.contains(document.activeElement)) before?.focus();
+      if (me.contains(document.activeElement)) before?.focus();
     };
   }, []);
   const onKeyDown = (e: React.KeyboardEvent) => {

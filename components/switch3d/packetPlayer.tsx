@@ -60,10 +60,10 @@ export function usePacketPlayer(): PacketPlayer {
   return { hops, hop: index >= 0 ? hops[index] : undefined, index, hopMs: HOP_MS / speed, speed, setSpeed, replay, run };
 }
 
-const btn = "flex h-6 w-6 items-center justify-center rounded text-muted hover:bg-panel-3 hover:text-fg disabled:opacity-35";
+const btn = "flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted hover:bg-panel-3 hover:text-fg disabled:opacity-35";
 
 /** The one set of playback controls: hop shown, step, pause, replay, speed, trace. Same state in every view. */
-export function PacketToolbar({ p, extra }: { p: PacketPlayer; extra?: React.ReactNode }) {
+export function PacketToolbar({ p }: { p: PacketPlayer }) {
   const paused = useLabStore((s) => !!s.packetAnim.paused);
   const show = useLabStore((s) => s.showPacketHop);
   const setPaused = useLabStore((s) => s.setPacketPaused);
@@ -71,9 +71,9 @@ export function PacketToolbar({ p, extra }: { p: PacketPlayer; extra?: React.Rea
   const done = p.index < 0 || p.index >= p.hops.length;
   const at = done ? p.hops.length : p.index;
   const shown = p.hop ?? (done ? p.hops[p.hops.length - 1] : undefined);
-  if (!p.hops.length) return extra ? <div className="flex h-8 items-center gap-1 rounded-md border border-edge bg-panel/95 px-1.5 text-[11px] shadow">{extra}</div> : null;
+  if (!p.hops.length) return null;
   return (
-    <div className="flex h-8 max-w-full items-center gap-1 rounded-md border border-edge bg-panel/95 px-1.5 text-[11px] shadow" role="group" aria-label="Packet playback">
+    <div className="flex h-8 min-w-0 max-w-full items-center gap-1 rounded-md border border-edge bg-panel/95 px-1.5 text-[11px] shadow" role="group" aria-label="Packet playback">
       <button className={btn} onClick={() => show(at - 1)} disabled={at <= 0} title="Previous hop" aria-label="Previous hop">
         <SkipBack size={13} />
       </button>
@@ -118,7 +118,6 @@ export function PacketToolbar({ p, extra }: { p: PacketPlayer; extra?: React.Rea
           <ScanSearch size={13} />
         </button>
       )}
-      {extra}
     </div>
   );
 }

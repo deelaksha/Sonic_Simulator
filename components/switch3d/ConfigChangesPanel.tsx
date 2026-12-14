@@ -1,6 +1,7 @@
 "use client";
-/** Bottom-panel tab listing every configuration change made in this lab, live. */
+/** Every configuration change made in this lab, live: what was there before, and what is there now. */
 import { useMemo, useState } from "react";
+import { ask } from "@/components/ui/kit";
 import { useLabStore } from "@/lib/store/lab-store";
 import type { ConfigChange } from "@/lib/store/config-changes";
 
@@ -20,7 +21,7 @@ export function ConfigChangesPanel() {
   const rows = useMemo(() => changes.filter((c) => (!device || c.deviceName === device) && kinds[c.kind]).slice().reverse(), [changes, device, kinds]);
   return (
     <div className="flex h-full flex-col" aria-label="Configuration changes">
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-edge px-3 py-1.5 text-[10px]">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-edge px-3 py-1.5 text-[11px]">
         <select value={device} onChange={(e) => setDevice(e.target.value)} className="rounded border border-edge bg-panel-2 px-1 py-0.5 text-fg" aria-label="Filter by device">
           <option value="">all devices</option>
           {devices.map((d) => (
@@ -33,28 +34,28 @@ export function ConfigChangesPanel() {
           </button>
         ))}
         {changes.length > 0 && (
-          <button onClick={() => confirm("Clear the configuration change history? (The configuration itself is not changed.)") && clear()} className="ml-auto text-muted hover:text-red-300">
-            clear
+          <button onClick={async () => (await ask({ title: "Clear this list?", body: "The configuration itself is not changed.", actions: [{ id: "yes", label: "Clear the list", tone: "danger" }] })) && clear()} className="ml-auto rounded px-1.5 py-0.5 text-muted hover:text-red-300">
+            Clear
           </button>
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {!rows.length && (
-          <div className="rounded border border-dashed border-edge p-4 text-center text-[11px] text-faint">
+          <div className="rounded border border-dashed border-edge p-4 text-center text-[11px] text-muted">
             {changes.length ? "No changes match the filter." : "No configuration changes yet. Configure a device in the terminal (e.g. ip addr add …, config vlan add …, or sonic-cli) and they appear here as they happen."}
           </div>
         )}
         {rows.map((c) => (
           <div key={c.id} className={`mb-1.5 rounded border-l-2 bg-panel-2/70 px-2 py-1.5 text-[11px] ${KIND[c.kind].cls.split(" ")[0]}`} data-testid="config-change">
             <div className="flex items-center gap-1.5">
-              <span className={`rounded border px-1 text-[9px] font-semibold uppercase ${KIND[c.kind].cls}`}>{KIND[c.kind].label}</span>
+              <span className={`rounded border px-1 text-[10px] ${KIND[c.kind].cls}`}>{KIND[c.kind].label}</span>
               <span className="font-semibold text-fg">{c.deviceName}</span>
               <span className={`text-[10px] ${c.status === "ok" ? "text-emerald-400" : "text-red-400"}`} title={c.message}>
                 {c.status === "ok" ? "ok" : "error"}
               </span>
               <span className="ml-auto font-mono text-[10px] text-faint">{new Date(c.ts).toLocaleTimeString()}</span>
             </div>
-            <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#79c0ff]" title={c.command}>
+            <div className="mt-0.5 truncate font-mono text-[10.5px] text-fg2" title={c.command}>
               $ {c.command}
             </div>
             {c.key && <div className="mt-0.5 break-all font-mono text-[10.5px] text-fg2">{c.key}</div>}

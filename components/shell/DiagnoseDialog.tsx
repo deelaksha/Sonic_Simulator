@@ -1,12 +1,12 @@
 "use client";
 /** Why does it fail? Runs the checker on the open lab, and makes a link other people (or an AI) can read. */
 import { useEffect, useState } from "react";
-import { CircleAlert, Copy, Info, Link2, LoaderCircle, Wrench, X } from "lucide-react";
+import { CircleAlert, Copy, Info, Link2, LoaderCircle, Wrench } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { diagnose, Finding, Report } from "@/lib/diagnose";
 import { fixPrompt, toMarkdown } from "@/lib/diagnose/markdown";
 import { loadGrammarBrowser } from "@/lib/sonic/grammar";
-import { IconButton, useEscape } from "@/components/ui/kit";
+import { Dialog } from "@/components/ui/kit";
 
 const BLAME = { configuration: "Your configuration", simulator: "The simulator", unclear: "Not clear" };
 
@@ -16,7 +16,6 @@ export function DiagnoseDialog({ onClose }: { onClose(): void }) {
   const [link, setLink] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
-  useEscape(onClose);
 
   useEffect(() => {
     const s = useLabStore.getState();
@@ -42,14 +41,7 @@ export function DiagnoseDialog({ onClose }: { onClose(): void }) {
   const prompt = report && fixPrompt(report);
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label="Diagnose this lab" className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-edge bg-panel shadow-2xl">
-        <div className="flex items-center gap-2 border-b border-edge px-4 py-3">
-          <h2 className="text-sm font-semibold">Diagnose this lab</h2>
-          <IconButton label="Close" onClick={onClose} className="ml-auto">
-            <X size={16} />
-          </IconButton>
-        </div>
+    <Dialog title="Diagnose this lab" onClose={onClose} className="max-w-2xl">
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 text-xs">
           {!report && !error && (
             <p className="flex items-center gap-2 text-muted">
@@ -101,8 +93,7 @@ export function DiagnoseDialog({ onClose }: { onClose(): void }) {
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </Dialog>
   );
 }
 

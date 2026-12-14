@@ -70,6 +70,18 @@ describe("changes made without the terminal", () => {
     expect(c.some((x) => x.key?.startsWith("VLAN_MEMBER|Vlan20"))).toBe(true);
   });
 
+  it("a PC moved to another subnet loses the gateway of the old one, like on Linux", () => {
+    S().newLab();
+    const pc = S().addDevice("pc");
+    S().setInterfaceIp(pc, `${pc}-if0`, "192.168.1.10", 24);
+    S().setDefaultGateway(pc, "192.168.1.1");
+    S().setInterfaceIp(pc, `${pc}-if0`, "192.168.1.11", 24);
+    expect(S().network.devices[pc].config.defaultGateway).toBe("192.168.1.1");
+    S().setInterfaceIp(pc, `${pc}-if0`, "10.0.0.1", 24);
+    expect(S().network.devices[pc].config.defaultGateway).toBeUndefined();
+    expect(S().network.devices[pc].routingTable.some((r) => r.prefix === 0)).toBe(false);
+  });
+
   it("a lab that was just opened has no changes; a broken one does not give its fault away", () => {
     S().loadFeatureLab("ospf");
     expect(S().configChanges).toEqual([]);

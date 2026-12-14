@@ -4,26 +4,32 @@
  * database, and which entries the last packet used. All of it is projected from the live
  * device (lib/sonicdb), the same data `redis-cli` and `sonic-db-cli` show in the terminal.
  */
-import { useDeferredValue, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Database, Search } from "lucide-react";
+import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Copy, Database, Search } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
 import { isSonicDevice } from "@/lib/sonicdb/config-db";
 import { keyspace } from "@/lib/sonicdb/project";
 import { DbName, DBS } from "@/lib/sonicdb/schema";
 import { entriesUsed, propagation } from "@/lib/sonicdb/explain";
+import { chipTables, kernelTables } from "@/lib/sonicdb/tables";
 import { Empty, TabBar } from "@/components/ui/kit";
 
-const ABOUT: Record<DbName, string> = {
+/** Redis databases, and the two places outside Redis that hold forwarding state. */
+type Source = DbName | "Linux kernel" | "Switching chip";
+const ABOUT: Record<Source, string> = {
   CONFIG_DB: "What you configured",
   APPL_DB: "What the applications want programmed (routes, neighbours, VLANs)",
   ASIC_DB: "The SAI objects syncd writes into the chip",
   STATE_DB: "Operational state reported back",
   COUNTERS_DB: "Counters read from the chip",
   FLEX_COUNTER_DB: "Which counters are polled, and how often",
+  "Linux kernel": "Not a database: the tables of the switch's own network stack",
+  "Switching chip": "Not a database: the simulated chip's own tables. Packets are looked up here and never in Redis",
 };
 const ORDER: DbName[] = ["CONFIG_DB", "APPL_DB", "ASIC_DB", "STATE_DB", "COUNTERS_DB", "FLEX_COUNTER_DB"];
 const MAX_ROWS = 300;
+const rowsOf = (d: Device, s: Source) => (s === "Linux kernel" ? kernelTables(d) : s === "Switching chip" ? chipTables(d) : keyspace(d, s));
 
 export function DatabaseExplorer() {
   const devices = useLabStore((s) => s.network.devices);
@@ -67,30 +73,76 @@ export function DatabaseExplorer() {
   );
 }
 
+const FRESH_MS = 20_000;
+type Op = "added" | "modified" | "removed";
+
+/** Entries that changed in the last seconds while this table was open. */
+function useRecent(id: string, rows: Map<string, Record<string, string>>): Map<string, Op> {
+  const before = useRef({ id, rows });
+  const [recent, setRecent] = useState<Map<string, { op: Op; until: number }>>(new Map());
+  useEffect(() => {
+    const was = before.current;
+    before.current = { id, rows };
+    if (was.id !== id) return setRecent(new Map());
+    const now = Date.now();
+    const found: [string, { op: Op; until: number }][] = [];
+    for (const [k, v] of rows) {
+      const o = was.rows.get(k);
+      if (!o) found.push([k, { op: "added", until: now + FRESH_MS }]);
+      else if (JSON.stringify(o) !== JSON.stringify(v)) found.push([k, { op: "modified", until: now + FRESH_MS }]);
+    }
+    for (const k of was.rows.keys()) if (!rows.has(k)) found.push([k, { op: "removed", until: now + FRESH_MS }]);
+    if (found.length) setRecent((r) => new Map([...r, ...found]));
+  }, [id, rows]);
+  useEffect(() => {
+    if (!recent.size) return;
+    const t = setTimeout(() => setRecent((r) => new Map([...r].filter(([, x]) => x.until > Date.now()))), Math.max(200, Math.min(...[...recent.values()].map((x) => x.until)) - Date.now() + 50));
+    return () => clearTimeout(t);
+  }, [recent]);
+  return useMemo(() => new Map([...recent].map(([k, x]) => [k, x.op])), [recent]);
+}
+
 function Tables({ device }: { device: Device }) {
-  const [db, setDb] = useState<DbName>("CONFIG_DB");
+  const [db, setDb] = useState<Source>("CONFIG_DB");
   const [table, setTable] = useState("");
   const [query, setQuery] = useState("");
+  const [field, setField] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
   const current = useDeferredValue(device);
-  const ks = useMemo(() => keyspace(current, db), [current, db]);
-  const tableOf = (k: string) => (db === "ASIC_DB" && k.startsWith("ASIC_STATE:") ? k.split(":")[1].replace("SAI_OBJECT_TYPE_", "") : k.split(DBS.find((d) => d.name === db)!.separator)[0]);
+  const ks = useMemo(() => rowsOf(current, db), [current, db]);
+  const all = useRecent(`${device.id}|${db}`, ks);
+  const separator = DBS.find((d) => d.name === db)?.separator ?? "|";
+  const tableOf = (k: string) => (db === "ASIC_DB" && k.startsWith("ASIC_STATE:") ? k.split(":")[1].replace("SAI_OBJECT_TYPE_", "") : k.split(separator)[0]);
   const tables = useMemo(() => {
     const n = new Map<string, number>();
     for (const k of ks.keys()) n.set(tableOf(k), (n.get(tableOf(k)) ?? 0) + 1);
     return [...n].sort(([a], [b]) => a.localeCompare(b));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ks]);
+  // Counters change all the time: marking them would mark everything.
+  const recent = db === "COUNTERS_DB" ? new Map([...all].filter(([, op]) => op !== "modified")) : all;
+  const inTable = [...ks, ...[...recent].filter(([k, op]) => op === "removed" && !ks.has(k)).map(([k]) => [k, {}] as [string, Record<string, string>])].filter(([k]) => !table || tableOf(k) === table);
+  const fields = table ? [...new Set(inTable.flatMap(([, v]) => Object.keys(v)))].sort() : [];
   const q = query.trim().toLowerCase();
-  const rows = [...ks].filter(([k, v]) => (!table || tableOf(k) === table) && (!q || k.toLowerCase().includes(q) || Object.entries(v).some(([f, x]) => `${f}=${x}`.toLowerCase().includes(q))));
+  const rows = inTable.filter(([k, v]) => (!field || v[field] !== undefined) && (!q || k.toLowerCase().includes(q) || Object.entries(v).some(([f, x]) => (!field || f === field) && `${f}=${x}`.toLowerCase().includes(q))));
+  const copy = (k: string, text: string) => navigator.clipboard.writeText(text).then(() => (setCopied(k), setTimeout(() => setCopied(null), 1500)));
+  const pick = "max-w-[12rem] rounded border border-edge bg-panel-2 px-1.5 py-1 font-mono text-fg";
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5 border-b border-edge p-2 text-[11px]">
-        <select value={db} onChange={(e) => (setDb(e.target.value as DbName), setTable(""))} className="rounded border border-edge bg-panel-2 px-1.5 py-1 font-mono text-fg" aria-label="Database">
-          {ORDER.map((d) => (
-            <option key={d}>{d}</option>
-          ))}
+        <select value={db} onChange={(e) => (setDb(e.target.value as Source), setTable(""), setField(""), setOpen(null))} className={pick} aria-label="Database">
+          <optgroup label="Redis databases">
+            {ORDER.map((d) => (
+              <option key={d}>{d}</option>
+            ))}
+          </optgroup>
+          <optgroup label="Outside Redis">
+            <option>Linux kernel</option>
+            <option>Switching chip</option>
+          </optgroup>
         </select>
-        <select value={table} onChange={(e) => setTable(e.target.value)} className="max-w-[12rem] rounded border border-edge bg-panel-2 px-1.5 py-1 font-mono text-fg" aria-label="Table">
+        <select value={table} onChange={(e) => (setTable(e.target.value), setField(""))} className={pick} aria-label="Table">
           <option value="">all tables ({ks.size})</option>
           {tables.map(([t, n]) => (
             <option key={t} value={t}>
@@ -98,35 +150,67 @@ function Tables({ device }: { device: Device }) {
             </option>
           ))}
         </select>
+        {fields.length > 0 && (
+          <select value={field} onChange={(e) => setField(e.target.value)} className={pick} aria-label="Field">
+            <option value="">all fields</option>
+            {fields.map((f) => (
+              <option key={f}>{f}</option>
+            ))}
+          </select>
+        )}
         <label className="relative min-w-[8rem] flex-1">
           <Search size={12} className="absolute left-2 top-[7px] text-faint" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search keys and values" className="w-full rounded border border-edge bg-panel-2 py-1 pl-6 pr-2 text-fg" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search keys and values" aria-label="Search keys and values" className="w-full rounded border border-edge bg-panel-2 py-1 pl-6 pr-2 text-fg" />
         </label>
       </div>
-      <p className="px-2.5 pt-1.5 text-[11px] text-muted">{ABOUT[db]}.</p>
-      <div className="min-h-0 flex-1 overflow-auto p-2">
+      <p className="px-2.5 py-1.5 text-[11px] text-muted">{ABOUT[db]}.</p>
+      <div className="min-h-0 flex-1 overflow-auto">
         {!rows.length && <p className="p-3 text-xs text-muted">{ks.size ? "Nothing matches." : `${db} has no entries yet.`}</p>}
-        {rows.slice(0, MAX_ROWS).map(([k, v]) => (
-          <Entry key={k} k={k} v={v} />
-        ))}
+        <table className="w-full table-fixed text-left font-mono text-[11px]">
+          <tbody>
+            {rows.slice(0, MAX_ROWS).map(([k, v]) => {
+              const op = recent.get(k);
+              const on = open === k;
+              const entries = Object.entries(v).filter(([f]) => !field || f === field);
+              return (
+                <Fragment key={k}>
+                  <tr className={`border-b border-edge/50 ${op ? `border-l-2 ${OP[op].split(" ")[0]} bg-panel-2` : ""}`}>
+                    <td className="w-[45%] p-0 align-top">
+                      <button onClick={() => setOpen(on ? null : k)} aria-expanded={on} title={k} className="flex w-full items-center gap-1 py-1 pl-1 pr-2 text-left hover:bg-panel-3">
+                        <ChevronRight size={11} className={`shrink-0 text-faint ${on ? "rotate-90" : ""}`} />
+                        <span className={`min-w-0 ${on ? "break-all" : "truncate"} ${op === "removed" ? "text-muted line-through" : "text-accent-2"}`}>{k}</span>
+                        {op && <span className={`ml-auto shrink-0 font-sans text-[10px] ${OP[op].split(" ")[1]}`}>{op}</span>}
+                      </button>
+                    </td>
+                    <td className="truncate py-1 pr-2 align-top text-fg2" title={entries.map(([f, x]) => `${f}=${x}`).join("  ")}>
+                      {!on && entries.map(([f, x]) => (field ? x : `${f}=${x}`)).join("  ")}
+                    </td>
+                  </tr>
+                  {on && (
+                    <tr className="border-b border-edge/50 bg-panel-2">
+                      <td colSpan={2} className="px-5 py-1.5">
+                        <dl>
+                          {entries.map(([f, x]) => (
+                            <div key={f} className="flex gap-3">
+                              <dt className="w-40 shrink-0 break-all text-muted">{f}</dt>
+                              <dd className="min-w-0 break-all text-fg">{x}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <button className="mt-1 flex items-center gap-1 rounded font-sans text-muted hover:text-fg" onClick={() => copy(k, JSON.stringify({ [k]: v }, null, 2))}>
+                          <Copy size={11} /> {copied === k ? "Copied" : "Copy entry"}
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
         {rows.length > MAX_ROWS && <p className="p-2 text-[11px] text-muted">{rows.length - MAX_ROWS} more entries. Choose a table or search to narrow it down.</p>}
       </div>
     </>
-  );
-}
-
-function Entry({ k, v }: { k: string; v: Record<string, string> }) {
-  return (
-    <div className="border-b border-edge/60 py-1.5 font-mono text-[11px]">
-      <div className="break-all text-accent-2">{k}</div>
-      <div className="break-all pl-3 text-fg2">
-        {Object.entries(v).map(([f, x]) => (
-          <span key={f} className="mr-3 inline-block">
-            <span className="text-muted">{f}</span>=<span>{x}</span>
-          </span>
-        ))}
-      </div>
-    </div>
   );
 }
 

@@ -29,7 +29,7 @@ export function DevicePanel({ device }: { device: Device }) {
     ...(onePort ? [] : [{ id: "ports" as const, label: "Interfaces" }]),
     ...(sw ? [{ id: "config" as const, label: "Config" }] : []),
     { id: "tables" as const, label: "Tables" },
-    { id: "stats" as const, label: "Statistics" },
+    { id: "stats" as const, label: "Counters" },
   ];
   const at = tabs.some((t) => t.id === section) ? section : "overview";
   return (

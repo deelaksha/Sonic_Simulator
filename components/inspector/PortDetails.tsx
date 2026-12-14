@@ -134,7 +134,7 @@ function PortDetails({ device, i }: { device: Device; i: NetInterface }) {
           ["dropped", s.rxDropped, s.txDropped],
         ]}
       />
-      {drops.length > 0 && <Facts rows={drops.map(([k, n]) => [k, <span className="text-red-300">{n} dropped</span>])} />}
+      {drops.length > 0 && <Facts rows={drops.map(([k, n]) => [k, <span key={k} className="text-red-300">{n} dropped</span>])} />}
       {frames.length > 0 && (
         <div>
           <Title>Last frames on this port</Title>

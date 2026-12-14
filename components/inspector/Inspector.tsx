@@ -24,7 +24,7 @@ export function Inspector({ onClose }: { onClose(): void }) {
   useEffect(() => void (event && setKind("packet")), [event]);
 
   const tabs = [
-    ...(device ? [{ id: "device" as const, label: device.name, icon: <SlidersHorizontal size={13} /> }] : []),
+    ...(device ? [{ id: "device" as const, label: "Device", icon: <SlidersHorizontal size={13} /> }] : []),
     ...(cable ? [{ id: "cable" as const, label: "Cable", icon: <Cable size={13} /> }] : []),
     ...(event ? [{ id: "packet" as const, label: "Packet", icon: <Package size={13} /> }] : []),
   ];

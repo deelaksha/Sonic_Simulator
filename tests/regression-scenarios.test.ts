@@ -326,3 +326,17 @@ describe("packet sizes", () => {
     expect(new Set(sizes)).toEqual(new Set([Number(size) + 8 + 20 + 14 + 4]));
   });
 });
+
+describe("ip link flags", () => {
+  it("a port without a cable shows NO-CARRIER, one with a link LOWER_UP, one shut down neither", () => {
+    useLabStore.getState().newLab();
+    useLabStore.getState().loadSample();
+    const pc = Object.values(useLabStore.getState().network.devices).find((d) => d.name === "PC1")!;
+    const link = () => useLabStore.getState().execCommand(pc.id, "ip link show eth0").output[0].text;
+    expect(link()).toContain("<BROADCAST,MULTICAST,UP,LOWER_UP>");
+    useLabStore.getState().disconnect(useLabStore.getState().network.connections[0].id);
+    expect(link()).toContain("<NO-CARRIER,BROADCAST,MULTICAST,UP>");
+    useLabStore.getState().setAdminState(pc.id, `${pc.id}-if0`, false);
+    expect(link()).toContain("<BROADCAST,MULTICAST>");
+  });
+});

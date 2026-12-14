@@ -43,15 +43,12 @@ export function PacketInspector() {
   return (
     <div className="flex h-full flex-col">
       <div className="border-b border-edge p-2.5">
-        <label className="block text-[11px] text-muted" htmlFor="packet-pick">
-          Packet
-        </label>
-        <div className="relative mt-1">
-          <select id="packet-pick" value={key ?? ""} onChange={(e) => selectEvent(packets.find((p) => p.key === e.target.value)?.eventId)} className="w-full appearance-none truncate rounded-md border border-edge bg-panel-2 py-1.5 pl-2 pr-7 text-xs text-fg">
+        <div className="relative">
+          <select aria-label="Packet" value={key ?? ""} onChange={(e) => selectEvent(packets.find((p) => p.key === e.target.value)?.eventId)} className="w-full appearance-none truncate rounded-md border border-edge bg-panel-2 py-1.5 pl-2 pr-7 text-xs text-fg">
             {!packets.some((p) => p.key === key) && <option value={key ?? ""}>{event ? "(the event below has no packet)" : "Choose a packet…"}</option>}
             {packets.map((p, i) => (
               <option key={p.key} value={p.key}>
-                {i + 1}. {p.summary}
+                #{i + 1} {p.summary}
                 {p.dropped ? " — dropped" : ""}
               </option>
             ))}
@@ -110,8 +107,24 @@ function previousFrame(events: readonly SimEvent[], event: SimEvent): Frame | un
 // ------------------------------------------------------------------ trace
 
 function Trace({ journey, selected, onPick }: { journey: Journey; selected: SimEvent; onPick(e: SimEvent): void }) {
+  const last = journey.visits[journey.visits.length - 1];
+  const original = journey.visits[0].egress[0]?.event.frame;
+  const final = journey.visits.length > 1 ? last.ingress?.frame : undefined;
+  const changes = original && final ? headerChanges(original, final) : [];
   return (
     <ol className="space-y-2" data-testid="packet-trace">
+      {final && (
+        <details className="rounded-lg border border-edge px-2.5 py-1.5 text-[11px]">
+          <summary className="cursor-pointer text-fg2">
+            From {journey.visits[0].deviceName} to {last.deviceName}: {changes.length ? `${changes.length} header field${changes.length === 1 ? "" : "s"} changed on the way` : "it arrived as it was sent"}
+          </summary>
+          {changes.length > 0 && (
+            <div className="pt-2">
+              <Changes changes={changes} />
+            </div>
+          )}
+        </details>
+      )}
       {journey.visits.map((v, i) => (
         <VisitCard key={`${v.deviceId}-${i}`} v={v} n={i + 1} selected={selected} onPick={onPick} last={i === journey.visits.length - 1} />
       ))}

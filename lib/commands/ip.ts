@@ -44,6 +44,7 @@ function showAddr(device: Device, withAddr: boolean): OutputLine[] {
     const flags = ["BROADCAST", "MULTICAST"];
     if (iface.adminState === "up") flags.push("UP");
     if (iface.operState === "up") flags.push("LOWER_UP");
+    else if (iface.adminState === "up") flags.unshift("NO-CARRIER"); // as iproute2: up, but no link
     out.push(line(`${idx + 1}: ${iface.name}: <${flags.join(",")}> mtu 1500 state ${iface.operState.toUpperCase()}`));
     out.push(muted(`    link/ether ${iface.mac} brd ff:ff:ff:ff:ff:ff`));
     if (withAddr) {

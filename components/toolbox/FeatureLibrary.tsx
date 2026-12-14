@@ -75,7 +75,7 @@ export function FeatureLibrary({ onClose }: { onClose(): void }) {
                 <section key={g.group} className="mb-3">
                   <h3 className="px-2 pb-1 text-[11px] text-muted">{g.label}</h3>
                   {rows.map((f) => (
-                    <button key={f.id} onClick={() => setPicked(f.id)} aria-current={feature === f} className={row(feature === f)}>
+                    <button key={f.id} data-feature={f.id} onClick={() => setPicked(f.id)} aria-current={feature === f} className={row(feature === f)}>
                       <span className="min-w-0 flex-1 truncate">{f.label}</span>
                       <Status f={f} />
                     </button>

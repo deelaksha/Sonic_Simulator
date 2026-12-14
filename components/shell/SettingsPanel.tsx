@@ -4,9 +4,11 @@ import { useLabStore } from "@/lib/store/lab-store";
 import { FirebaseConfigModal } from "@/components/cloud/FirebaseConfigModal";
 
 const KEYS: [string, string][] = [
+  ["Ctrl+S", "Save"],
   ["Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"],
-  ["Shift+drag", "Select several devices"],
   ["Delete", "Delete what is selected"],
+  ["Shift+drag", "Select several devices"],
+  ["Right-click", "Menu of a device or cable"],
   ["Double-click a device", "Open its hardware"],
   ["Tab, ?", "Complete / help in a terminal"],
   ["Ctrl+C", "Stop the running command"],
@@ -32,7 +34,7 @@ export function SettingsPanel({ theme, setTheme, onReset }: { theme: "dark" | "l
         <input type="checkbox" checked={autoSave} onChange={(e) => useLabStore.getState().setAutoSave(e.target.checked)} className="mt-0.5" />
         <span>
           <span className="font-medium text-fg">Save by itself</span>
-          <span className="mt-0.5 block leading-relaxed text-muted">Every 25 seconds when something changed. A lab goes to the cloud only after you press Save once.</span>
+          <span className="mt-0.5 block leading-relaxed text-muted">Every 25 seconds when something changed. A lab goes to the cloud only after you saved it once yourself.</span>
         </span>
       </label>
       <div>

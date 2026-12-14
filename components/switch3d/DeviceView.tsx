@@ -100,7 +100,7 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
   }, []);
   const CHROME = 92; // the toolbar, and the note under the inside view
   const wanted = shot === "inside" ? D * 0.95 + 60 : H + 190; // projected box height at scale 1
-  const scale = Math.max(0.2, Math.min(1.5, (room.w - 32) / W, (room.h - CHROME) / wanted));
+  const scale = Math.max(0.2, Math.min(1.5, (room.w - 48) / ((W * 1600) / (1600 - D / 2)), (room.h - CHROME) / wanted));
 
   const linksUp = ports.filter((p) => p.oper === "up").length;
 
@@ -132,7 +132,7 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 
   return (
-    <div ref={rootRef} data-theme="dark" className="absolute inset-0 z-10 flex flex-col overflow-hidden bg-[#0b0d11] text-fg" aria-label={`${device.name} hardware view`} role="region">
+    <div ref={rootRef} data-theme="dark" className="absolute inset-0 z-[35] flex flex-col overflow-hidden bg-[#0b0d11] text-fg" aria-label={`${device.name} hardware view`} role="region">
       <style>{CSS}</style>
       <div className="flex h-12 shrink-0 items-center gap-2 pl-2 pr-24">
         <button onClick={onClose} className="flex h-8 items-center gap-1 rounded-md px-2 text-xs text-fg2 hover:bg-panel-3" title="Back to the lab (Esc)">

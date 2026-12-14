@@ -20,7 +20,8 @@ import { AlertTriangle, FlaskConical, LayoutGrid, Minus, Play, Plus, Redo2, Scan
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device, DeviceType } from "@/lib/models/device";
 import { NetInterface } from "@/lib/models/interface";
-import { chassisKind, speedLabel } from "@/lib/switch3d/model";
+import { chassisKind } from "@/lib/switch3d/model";
+import type { NetworkState } from "@/lib/models/topology";
 import { connectionFor } from "@/lib/models/topology";
 import { DeviceNode, nodeData, PORT_STATE } from "./DeviceNode";
 import { EndLabel, PacketEdge, PacketEdgeData } from "./PacketEdge";
@@ -48,6 +49,27 @@ function keep<T extends { id: string }>(prev: T[], next: T[], same: (x: T) => st
     return o && same(o) === same(n) ? o : n;
   });
   return out.length === prev.length && out.every((x, i) => x === prev[i]) ? prev : out;
+}
+
+/** Port names are wider than the distance between ports: each goes into the nearest row below the device where it fits. */
+function labelLanes(net: NetworkState): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const d of Object.values(net.devices)) {
+    const { ports, width } = nodeData(d, net.devices);
+    const ends = { top: [] as number[], bottom: [] as number[] };
+    ports.forEach((p, n) => {
+      const i = d.interfaces.find((x) => x.id === p.id)!;
+      if (!i.connectedTo) return;
+      const row = ends[p.top ? "top" : "bottom"];
+      const x = ((n + 1) / (ports.length + 1)) * width;
+      const half = (`${i.name} ${vlanLabel(d, i) ?? ""}`.trim().length * 5.9 + 10) / 2;
+      const free = row.findIndex((end) => end <= x - half);
+      const lane = free < 0 ? row.length : free;
+      row[lane] = x + half;
+      out.set(i.id, lane);
+    });
+  }
+  return out;
 }
 
 interface Props {
@@ -78,7 +100,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge<PacketEdgeData>>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { screenToFlowPosition, fitView, zoomIn, zoomOut, getViewport, setViewport } = useReactFlow();
+  const { screenToFlowPosition, fitView, zoomIn, zoomOut, setViewport } = useReactFlow();
   const { hop, hopMs, run } = usePacketPlayer();
   const canvasRef = useRef<HTMLDivElement>(null);
   const item = useItemMenu(onEdit);
@@ -115,6 +137,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
   }, [selectedDeviceId, setNodes]);
 
   useEffect(() => {
+    const lanes = labels ? labelLanes(network) : new Map<string, number>();
     const next = network.connections.map((c): Edge<PacketEdgeData> => {
       const [da, db] = [network.devices[c.a.deviceId], network.devices[c.b.deviceId]];
       const ia = da?.interfaces.find((i) => i.id === c.a.interfaceId);
@@ -123,7 +146,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
       const shut = ia?.adminState === "down" || ib?.adminState === "down";
       const ids = [c.a.interfaceId, c.b.interfaceId];
       const onThis = hop && ids.includes(hop.fromIfaceId) && ids.includes(hop.toIfaceId);
-      const end = (d?: Device, i?: NetInterface): EndLabel => ({ port: i?.name ?? "?", vlan: d && i && vlanLabel(d, i), lane: d && i && d.interfaces.filter((x) => !x.management && !x.logical).length > 1 ? d.interfaces.indexOf(i) % 2 : 0 });
+      const end = (d?: Device, i?: NetInterface): EndLabel => ({ port: i?.name ?? "?", vlan: d && i && vlanLabel(d, i), lane: i && lanes.get(i.id) });
       return {
         id: c.id,
         type: "packet",
@@ -133,7 +156,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
         targetHandle: c.b.interfaceId,
         data: {
           ...(onThis ? { hop, forward: c.a.interfaceId === hop.fromIfaceId, ms: hopMs, animKey: `${hop.id}-${run}` } : {}),
-          ...(labels ? { ends: [end(da, ia), end(db, ib)] as [EndLabel, EndLabel], mid: up ? (ia?.speed ? speedLabel(ia.speed) : undefined) : shut ? "shut down" : "link down" } : {}),
+          ...(labels ? { ends: [end(da, ia), end(db, ib)] as [EndLabel, EndLabel], mid: up ? undefined : shut ? "shut down" : "link down" } : {}),
         },
         className: c.id === picked.edge ? "active-edge" : undefined,
         style: {
@@ -157,14 +180,10 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
   const deviceCount = Object.keys(network.devices).length;
   useEffect(() => {
     const same = left?.sessionId === sessionId ? left!.view : undefined;
-    left = null;
     touched.current = !!same;
     const t = setTimeout(() => (same ? void setViewport(same) : fit(0)), 60); // after React Flow measured the nodes
-    return () => {
-      clearTimeout(t);
-      if (touched.current) left = { sessionId, view: getViewport() };
-    };
-  }, [sessionId, firstDevice, fit, getViewport, setViewport]);
+    return () => clearTimeout(t);
+  }, [sessionId, firstDevice, fit, setViewport]);
   useEffect(() => {
     const t = setTimeout(() => !touched.current && fit(), 80); // a device added from the list may be outside the view
     return () => clearTimeout(t);
@@ -224,6 +243,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
         nodeDragThreshold={4} // a click that shakes a little is not a move
         onConnect={onConnect}
         onMoveStart={(e) => e && (touched.current = true)}
+        onMoveEnd={(_, view) => (left = touched.current ? { sessionId, view } : null)}
         onNodeClick={(e, node) => !e.shiftKey && !e.ctrlKey && !e.metaKey && act().selectDevice(node.id)}
         onNodeDoubleClick={(_, node) => {
           const t = network.devices[node.id]?.type;

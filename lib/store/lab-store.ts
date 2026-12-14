@@ -22,6 +22,7 @@ import { sflowAgentTick } from "../sflow/agent";
 import { nextControlDue, runControlTick } from "../control";
 import { getLab, LabApi } from "../labs";
 import { getMission, holds, makeCheckCtx } from "../missions";
+import { sameSubnet } from "../models/ip";
 import { autoGateway, autoLease, isStatic, markStatic, wantsAutoDhcp, wantsAutoGateway } from "../models/auto-dhcp";
 import { startCollector, stopCollector, resetCollector } from "../sflow/collector";
 import { isSwitch } from "../models/device";
@@ -1058,6 +1059,10 @@ export const useLabStore = create<LabState>((set, get) => {
     const next = structuredClone(get().network);
     const iface = next.devices[deviceId]?.interfaces.find((i) => i.id === ifaceId);
     if (iface) {
+      const d = next.devices[deviceId];
+      const gw = d.config.defaultGateway;
+      // Linux drops routes through a gateway that is no longer on the link.
+      if (gw && iface.ipv4.some((a) => sameSubnet(a.address, gw, a.prefix)) && !sameSubnet(address, gw, prefix)) d.config.defaultGateway = undefined;
       iface.ipv4 = [{ address, prefix }]; // MVP: single primary address per interface
       markStatic(next.devices[deviceId], ifaceId); // set by hand: automatic DHCP leaves it alone
       rebuildConnectedRoutes(next.devices[deviceId]);

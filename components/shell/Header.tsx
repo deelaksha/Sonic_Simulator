@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Copy, Network, PanelRight, Settings, Square, Stethoscope } from "lucide-react";
+import { Copy, Network, Settings, Square, Stethoscope } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { IconButton, MenuBar, MenuItem } from "@/components/ui/kit";
 import { SaveStatus } from "./SaveStatus";
@@ -12,11 +12,9 @@ interface Props {
   onTraffic(): void;
   settings: boolean;
   onSettings(): void;
-  /** Small screens: the inspector opens over the canvas, with this button. */
-  inspector?: { open: boolean; toggle(): void };
 }
 
-export function Header({ menus, tabs, onDiagnose, onTraffic, settings, onSettings, inspector }: Props) {
+export function Header({ menus, tabs, onDiagnose, onTraffic, settings, onSettings }: Props) {
   const labName = useLabStore((s) => s.labName);
   const id = useLabStore((s) => s.currentSessionId);
   const traffic = useLabStore((s) => s.traffic);
@@ -81,11 +79,6 @@ export function Header({ menus, tabs, onDiagnose, onTraffic, settings, onSetting
         <IconButton label="Settings" active={settings} onClick={onSettings}>
           <Settings size={16} />
         </IconButton>
-        {inspector && (
-          <IconButton label={inspector.open ? "Hide the inspector" : "Show the inspector"} active={inspector.open} onClick={inspector.toggle}>
-            <PanelRight size={16} />
-          </IconButton>
-        )}
       </div>
     </header>
   );

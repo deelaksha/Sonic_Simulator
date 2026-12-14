@@ -1,8 +1,11 @@
 "use client";
 import { useState } from "react";
+import Link from "next/link";
+import { Cpu } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { allMissions, getMission, Mission } from "@/lib/missions";
 import { SONIC_FEATURES } from "@/lib/sonic/feature-registry";
+import { openLab } from "@/components/shell/open-lab";
 
 /**
  * Lab missions and troubleshooting labs (lib/missions): pick one, work in the
@@ -35,6 +38,13 @@ function MissionList() {
 
   return (
     <div className="space-y-3 p-3">
+      <Link href="/lab" className="flex items-start gap-2 rounded-md border border-edge bg-panel-2 p-2 text-[11px] leading-snug text-muted hover:border-accent-2">
+        <Cpu size={15} className="mt-0.5 shrink-0 text-accent-2" />
+        <span>
+          <span className="block text-[12px] font-medium text-fg">Inside one switch</span>
+          A separate lab: one switch, and what its software, kernel and chip do with a packet.
+        </span>
+      </Link>
       <div className="flex items-center justify-between">
         <div className="text-[11px] text-muted">
           {solved}/{allMissions().length} solved
@@ -49,7 +59,7 @@ function MissionList() {
       </div>
       {[...byLab.entries()].map(([labId, ms]) => (
         <div key={labId}>
-          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-faint">{labLabel(labId)}</div>
+          <div className="mb-1 text-[11px] font-semibold text-faint">{labLabel(labId)}</div>
           <div className="space-y-1.5">
             {ms.map((m) => (
               <div key={m.id} className="rounded-md border border-edge bg-panel-2 p-2">
@@ -61,7 +71,7 @@ function MissionList() {
                 <div className="mt-1 text-[12px] font-medium text-fg">{m.title}</div>
                 <div className="mt-0.5 text-[11px] leading-snug text-muted">{m.summary}</div>
                 <button
-                  onClick={() => start(m.id)}
+                  onClick={() => openLab(() => start(m.id))}
                   className="mt-1.5 rounded border border-edge px-2 py-0.5 text-[11px] text-fg2 hover:border-accent-2 hover:text-accent-2"
                 >
                   {progress[m.id] ? "Play again" : "Start"}
@@ -96,12 +106,12 @@ function ActiveMission() {
       </div>
       <div className="text-[13px] font-semibold text-fg">{m.title}</div>
       <div className={`rounded-md border p-2 text-[11.5px] leading-relaxed ${m.kind === "troubleshoot" ? "border-amber-500/30 bg-amber-500/5 text-amber-100" : "border-edge bg-panel-2 text-fg2"}`}>
-        {m.kind === "troubleshoot" && <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-amber-300">Ticket</div>}
+        {m.kind === "troubleshoot" && <div className="mb-1 text-[11px] font-semibold text-amber-300">Ticket</div>}
         {m.summary}
       </div>
 
       <div>
-        <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-faint">
+        <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-faint">
           <span>{m.kind === "troubleshoot" ? "Fixed when" : "Objectives"}</span>
           <span>
             {met}/{m.objectives.length}
@@ -146,7 +156,7 @@ function ActiveMission() {
       <div>
         {active.solutionShown ? (
           <div className="rounded-md border border-edge bg-panel-2 p-2">
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-faint">Reference solution</div>
+            <div className="mb-1 text-[11px] font-semibold text-faint">Reference solution</div>
             {m.solution.map((s, i) => (
               <div key={i} className="mb-1.5">
                 <div className="text-[11px] font-semibold text-fg2">{s.device}</div>

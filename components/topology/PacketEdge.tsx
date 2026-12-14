@@ -24,9 +24,12 @@ function End({ x, y, l }: { x: number; y: number; l: EndLabel }) {
 }
 
 export const PacketEdge = memo(function PacketEdge(props: EdgeProps<Edge<PacketEdgeData>>) {
-  const [path, mx, my] = getBezierPath(props);
   const d = props.data;
   const { sourceX: sx, sourceY: sy, targetX: tx, targetY: ty } = props;
+  // Ports on the same side of devices next to each other: hang the cable below (or above) whatever stands between them.
+  const dip = (props.sourcePosition === "top" ? -1 : 1) * Math.min(160, 40 + Math.abs(tx - sx) * 0.16);
+  const sag = props.sourcePosition === props.targetPosition && props.sourcePosition !== "left" && Math.abs(ty - sy) < 40;
+  const [path, mx, my] = sag ? [`M${sx},${sy} C${sx},${sy + dip} ${tx},${ty + dip} ${tx},${ty}`, (sx + tx) / 2, (sy + ty) / 2 + dip * 0.75] : getBezierPath(props);
   const at = (x: number, y: number, pos: string, l: EndLabel) => (pos === "left" ? { x: x - 30, y: y - 10 } : { x, y: y + (pos === "top" ? -1 : 1) * (18 + (l.lane ?? 0) * 13) });
   return (
     <>

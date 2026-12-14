@@ -39,7 +39,7 @@ describe("SONiC platform feature (task §41)", () => {
     const res = execute("show platform summary", ctxFor(state, sw));
     const text = textOf(res);
     expect(text).toContain("Platform: networklab-sim");
-    expect(text).toContain("HwSKU: simulated");
+    expect(text).toContain("HwSKU: NetworkLab-Sim"); // as in DEVICE_METADATA
     expect(text).toContain("ASIC: simulated");
     // Port count is taken from the live device (data ports only, excluding the
     // out-of-band eth0 management port), not fabricated.
