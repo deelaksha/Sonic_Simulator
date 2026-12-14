@@ -30,6 +30,7 @@ import { NetInterface } from "../models/interface";
 import { Frame } from "../models/packet";
 import { featureState, peekFeatureState } from "../models/feature-state";
 import { cidrContains } from "../models/ip";
+import { longestPrefixMatch } from "../models/route";
 import { isBroadcast, isMulticast } from "../models/mac";
 import { SimContext } from "../engine/context";
 import { resolveArp } from "../protocols/arp";
@@ -251,6 +252,11 @@ function random(rt: SflowRuntime): number {
  * is taken with probability 1/rate.
  */
 export function sflowSample(ctx: SimContext, sw: Device, iface: NetInterface, frame: Frame, dir: "rx" | "tx"): void {
+  sflowSampleFlow(ctx, sw, iface, frame, dir, 1);
+}
+
+/** The same for `count` equal packets of a flow (iperf3 streams are counted, not sent one by one). */
+export function sflowSampleFlow(ctx: SimContext, sw: Device, iface: NetInterface, frame: Frame, dir: "rx" | "tx", count: number): void {
   const st = peekSflowState(sw);
   if (!st?.enabled) return;
   const session = sflowSessions(sw).find((s) => s.port === iface.name);
@@ -260,9 +266,11 @@ export function sflowSample(ctx: SimContext, sw: Device, iface: NetInterface, fr
   if (ifIndex === undefined) return;
 
   const rt = runtime(sw, ctx.wallNow());
-  rt.stats.sampledPortPackets += 1;
-  if (random(rt) >= 1 / session.sampleRate) return;
+  rt.stats.sampledPortPackets += count;
+  for (let n = 0; n < count; n++) if (random(rt) < 1 / session.sampleRate) takeSample(ctx, rt, sw, iface, ifIndex, session, frame, dir);
+}
 
+function takeSample(ctx: SimContext, rt: SflowRuntime, sw: Device, iface: NetInterface, ifIndex: number, session: SflowSession, frame: Frame, dir: "rx" | "tx"): void {
   const sampler = (rt.samplers[iface.name] ??= { seq: 0, pool: 0 });
   sampler.seq += 1;
   sampler.pool += session.sampleRate;
@@ -341,12 +349,16 @@ function counterSample(rt: SflowRuntime, iface: NetInterface, ifIndex: number): 
   };
 }
 
-/** Egress interface the switch kernel would use to reach a collector (connected routes). */
-function collectorEgress(sw: Device, c: SflowCollector): NetInterface | undefined {
-  return sw.interfaces
+/** Interface and next hop the switch kernel uses to reach a collector: on a connected subnet, else by the routing table. */
+function collectorEgress(sw: Device, c: SflowCollector): { iface: NetInterface; nextHop: string } | undefined {
+  const connected = sw.interfaces
     .filter((i) => i.adminState === "up" && (c.vrf !== "mgmt" || i.management)) // eth0, SVIs and routed ports are all kernel netdevs
     .flatMap((i) => i.ipv4.filter((a) => cidrContains(a.address, a.prefix, c.ip)).map((a) => ({ i, prefix: a.prefix })))
     .sort((a, b) => b.prefix - a.prefix)[0]?.i;
+  if (connected) return { iface: connected, nextHop: c.ip };
+  const match = longestPrefixMatch(sw.routingTable, c.ip, c.vrf);
+  const iface = match && sw.interfaces.find((i) => i.id === match.route.interfaceId);
+  return iface?.ipv4.length ? { iface, nextHop: match!.nextHopIp } : undefined;
 }
 
 export interface SflowTickResult {
@@ -415,13 +427,14 @@ export function sflowAgentTick(ctx: SimContext, sw: Device, nowMs: number): Sflo
   });
 
   for (const c of st.collectors) {
-    const egress = collectorEgress(sw, c);
-    if (!egress) {
-      result.errors.push(`no route to collector ${c.ip} (vrf ${c.vrf}) — configure an SVI, routed-port or eth0 address in its subnet`);
+    const via = collectorEgress(sw, c);
+    if (!via) {
+      result.errors.push(`no route to collector ${c.ip} (vrf ${c.vrf}) — add a route, or an SVI, routed-port or eth0 address in its subnet`);
       continue;
     }
+    const egress = via.iface;
     const srcIp = egress.ipv4[0].address;
-    const dstMac = resolveArp(ctx, sw, egress, c.ip);
+    const dstMac = resolveArp(ctx, sw, egress, via.nextHop);
     if (!dstMac) {
       result.errors.push(`collector ${c.ip}: ARP unresolved via ${egress.name} — collector unreachable`);
       continue;

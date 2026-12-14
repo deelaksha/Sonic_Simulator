@@ -202,7 +202,9 @@ export function pbrForward(ctx: SimContext, device: Device, ingress: NetInterfac
     { ipv4: { ...ip, ttl: newTtl }, icmp: frame.icmp, udp: frame.udp, ntp: frame.ntp, dhcp: frame.dhcp, dns: frame.dns, tcp: frame.tcp, bgp: frame.bgp },
   );
   if (frame.rawL3) out.rawL3 = frame.rawL3;
+  if (frame.sflow) out.sflow = frame.sflow;
   out.meta.forwarded = true;
+  if (frame.meta.packetId) out.meta.packetId = frame.meta.packetId;
   ctx.emit({
     type: "IP_PACKET_CREATED",
     deviceId: device.id,

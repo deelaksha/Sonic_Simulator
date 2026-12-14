@@ -16,6 +16,8 @@ import { formatPacket } from "../lib/commands/tcpdump";
 import { toPcap } from "../lib/trace/pcap";
 import { ospfRuntime } from "../lib/protocols/ospf-daemon";
 import { buildFrame } from "../lib/protocols/ethernet";
+import { peekCollector } from "../lib/sflow/collector";
+import { decodeDatagram } from "../lib/sflow/datagram";
 import { frameToBytes, inetChecksum } from "../lib/sflow/wire";
 import type { Frame } from "../lib/models/packet";
 
@@ -488,5 +490,42 @@ describe("services and routing protocols", () => {
     expect(port(sw, "Ethernet0").ipv6.map((x) => x.address)).toContain("2001:db8::1");
     expect(run(sw, "sudo config interface ip remove Ethernet0 2001:db8::1/64")).not.toMatch(/Usage|rror|unknown/);
     expect(port(sw, "Ethernet0").ipv6.map((x) => x.address)).not.toContain("2001:db8::1");
+  });
+
+  it("34. sFlow samples iperf3 traffic at the configured rate, with the headers of the stream", () => {
+    vi.useFakeTimers();
+    try {
+      S().loadFeatureLab("lan");
+      const id = (n: string) => Object.values(S().network.devices).find((x) => x.name === n)!.id;
+      S().runCliScript(id("SW1"), ["configure terminal", "sflow enable", "sflow collector 10.0.50.10 6343", "interface Ethernet 0", "sflow sampling-rate 256", "end"]);
+      run(id("SRV"), "iperf3 -s");
+      run(id("H1"), "iperf3 -c 10.0.50.10 -u -b 100M -t 5 -S 184");
+      for (let t = 0; t < 100; t++) { vi.advanceTimersByTime(100); S().controlTick(); if (t % 10 === 0) S().sflowTick(); }
+      const flows = peekCollector(dev(id("SRV")))!.recent.flatMap((d) => decodeDatagram(d.bytes).samples).flatMap((x) => (x.kind === "flow" && x.dsIndex === 1 ? [x] : []));
+      const sentPkts = port(id("SW1"), "Ethernet0").statistics.rxFrames;
+      expect(sentPkts).toBeGreaterThan(40_000);
+      expect((flows.length * 256) / sentPkts).toBeGreaterThan(0.6);
+      expect((flows.length * 256) / sentPkts).toBeLessThan(1.4);
+      const h = flows[0].header!;
+      expect(Array.from(h.bytes.slice(26, 34))).toEqual([10, 0, 10, 11, 10, 0, 50, 10]);
+      expect([h.bytes[15], h.bytes[23], (h.bytes[36] << 8) | h.bytes[37]]).toEqual([184, 17, 5201]);
+      expect((h.bytes[16] << 8) | h.bytes[17]).toBe(h.frameLength - 18); // IP length = frame - Ethernet - FCS
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("35. a router keeps the DSCP of the packets it forwards", () => {
+    const { a, b, sw } = routed();
+    run(a, "ping -c 1 10.0.20.1");
+    const sim = new Simulation(structuredClone(S().network));
+    const f = buildFrame(
+      { srcMac: port(a, "eth0").mac, dstMac: port(sw, "Ethernet0").mac, etherType: "IPv4", payloadBytes: 128, summary: "EF" },
+      { ipv4: { srcIp: "10.0.10.1", dstIp: "10.0.20.1", ttl: 64, protocol: "UDP", identification: 1, dscp: 46 }, udp: { srcPort: 4000, dstPort: 4001, length: 108 } },
+    );
+    sim.transmit(a, `${a}-if0`, f);
+    const arrived = sim.events.find((e) => e.type === "FRAME_RECEIVED" && e.deviceId === b && e.frame?.udp?.dstPort === 4001)!.frame!;
+    expect(arrived.ipv4!.dscp).toBe(46);
+    expect(frameToBytes(arrived)[15]).toBe(46 << 2);
   });
 });

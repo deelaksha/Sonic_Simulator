@@ -70,6 +70,9 @@ import { Frame } from "../models/packet";
 import { l4Payload } from "../control/packet";
 import { bytesToFrame } from "../packetgen/frame";
 import { sendTrafficPacket } from "./traffic";
+import { sflowSampleFlow } from "../sflow/agent";
+import { SimContext } from "../engine/context";
+import { NetInterface } from "../models/interface";
 import type { QosState } from "../commands/sonic/qos";
 import type { PfcState } from "../commands/sonic/qospfc";
 
@@ -93,6 +96,8 @@ export interface FlowHop {
   outIf: string;
   peerDev: string;
   peerIf: string;
+  /** The traced packet as it crossed this link. */
+  frame?: Frame;
 }
 
 export interface QosFlow {
@@ -205,6 +210,8 @@ export interface FlowProbe {
   proto: "tcp" | "udp";
   srcPort: number;
   dstPort: number;
+  /** Payload bytes. */
+  size?: number;
 }
 
 /** Inner frame of a VXLAN packet (UDP/4789), so a flow is followed across the overlay. */
@@ -232,7 +239,7 @@ export function traceFlowPath(state: NetworkState, srcId: string, dstIp: string,
   let isProbe = (f: Frame) => f.icmp?.type === "echo-request" && f.ipv4?.dstIp === dstIp;
   if (probe) {
     from = sim.events.length;
-    const spec = { srcDeviceId: srcId, dstIp, protocol: probe.proto, srcPort: probe.srcPort, dstPort: probe.dstPort, size: 0, count: 1, intervalMs: 0, continuous: false };
+    const spec = { srcDeviceId: srcId, dstIp, protocol: probe.proto, srcPort: probe.srcPort, dstPort: probe.dstPort, size: probe.size ?? 0, count: 1, intervalMs: 0, continuous: false };
     sendTrafficPacket(sim, sim.state.devices[srcId], spec, 1);
     isProbe = (f: Frame) => f.ipv4?.dstIp === dstIp && (probe.proto === "tcp" ? f.tcp?.dstPort : f.udp?.dstPort) === probe.dstPort;
   }
@@ -240,7 +247,7 @@ export function traceFlowPath(state: NetworkState, srcId: string, dstIp: string,
   const edges = sim.events
     .slice(from)
     .filter((e) => e.type === "FRAME_SENT" && e.link && e.frame && carries(e.frame))
-    .map((e) => e.link!);
+    .map((e) => ({ ...e.link!, frame: e.frame! }));
   const used = new Set<number>();
   const walk = (dev: string, from: number, inIfId?: string): FlowHop[] | null => {
     if (dev === dst.id) return [];
@@ -260,6 +267,7 @@ export function traceFlowPath(state: NetworkState, srcId: string, dstIp: string,
             outIf: name(l.fromInterfaceId)!,
             peerDev: l.toDeviceId,
             peerIf: peer.interfaces.find((x) => x.id === l.toInterfaceId)!.name,
+            frame: l.frame,
           },
           ...rest,
         ];
@@ -606,11 +614,21 @@ function take(carry: number[], k: number, x: number): number {
 export function refreshPaths(state: NetworkState, flows: QosFlow[], nowMs: number): void {
   for (const f of flows) {
     if (f.hops.length && nowMs - f.tracedMs < TRACE_MS) continue;
-    f.hops = traceFlowPath(state, f.srcId, f.dstIp, { proto: f.proto, srcPort: f.srcPort, dstPort: f.dstPort }) ?? [];
+    const probe = { proto: f.proto, srcPort: f.srcPort, dstPort: f.dstPort };
+    // With its payload, so that sFlow samples have true lengths; without, where that does not fit the MTU.
+    f.hops = traceFlowPath(state, f.srcId, f.dstIp, { ...probe, size: f.payload }) ?? traceFlowPath(state, f.srcId, f.dstIp, probe) ?? [];
     f.tracedMs = nowMs;
     f.carry = f.hops.map(() => 0);
     f.dropCarry = f.hops.map(() => 0);
   }
+}
+
+/** sFlow sampling of a flow's packets on one port: the traced packet, marked and acknowledged as the stream's are. */
+function sample(ctx: SimContext, f: QosFlow, h: FlowHop, sw: Device, port: NetInterface, dir: "rx" | "tx", n: number): void {
+  if (!h.frame || port.management) return;
+  const { ipv4, tcp } = h.frame;
+  const frame = { ...h.frame, ipv4: ipv4 && { ...ipv4, dscp: ipv4.dscp ?? f.dscp }, tcp: tcp && { ...tcp, flags: ["ACK"] } };
+  sflowSampleFlow(ctx, sw, port, frame, dir, n);
 }
 
 /**
@@ -618,7 +636,8 @@ export function refreshPaths(state: NetworkState, flows: QosFlow[], nowMs: numbe
  * cursor on queue/port/drop/PFC counters, then retire finished flows.
  * Returns true when anything changed.
  */
-export function accountTick(state: NetworkState, nowMs: number): boolean {
+export function accountTick(ctx: SimContext, nowMs: number): boolean {
+  const state = ctx.state;
   const flows = allFlows(state);
   if (!flows.length) return false;
   const pending = flows.filter((f) => f.lastMs < Math.min(nowMs, f.endMs) && f.startMs < nowMs);
@@ -653,10 +672,12 @@ export function accountTick(state: NetworkState, nowMs: number): boolean {
         out.statistics.txFrames += n;
         out.statistics.txBytes += n * f.frameBytes;
         out.statistics.txDropped += nd;
+        if (isSwitch(dev.type)) sample(ctx, f, h, dev, out, "tx", n);
       }
       if (pin) {
         pin.statistics.rxFrames += n;
         pin.statistics.rxBytes += n * f.frameBytes;
+        if (isSwitch(peer.type)) sample(ctx, f, h, peer, pin, "rx", n);
       }
       if (isSwitch(dev.type)) {
         const q = portQueues(dev, h.outIf)[hr.queue];

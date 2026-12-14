@@ -17,6 +17,6 @@ registerDaemon({
     return Math.min(...st.flows.map((f) => Math.max(f.startMs, f.lastMs) + TICK_MS));
   },
   tick(ctx, _device, nowMs) {
-    return accountTick(ctx.state, nowMs);
+    return accountTick(ctx, nowMs);
   },
 });

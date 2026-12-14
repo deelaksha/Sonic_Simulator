@@ -50,6 +50,9 @@ export interface IpOutputOpts {
   dns?: DnsPayload;
   tcp?: TcpHeader;
   bgp?: BgpPayload;
+  sflow?: Frame["sflow"];
+  /** DiffServ code point of a transit packet, kept across the hop. */
+  dscp?: number;
   /** Override the destination MAC (e.g. broadcast for DHCP); default resolves via ARP. */
   dstMacOverride?: string;
   /** Engine-built packet bytes (IP header onward) to carry verbatim (Frame.rawL3). */
@@ -176,6 +179,7 @@ function ipFrame(opts: IpOutputOpts, srcMac: string, dstMac: string, df?: boolea
     protocol: opts.protocol,
     identification: opts.identification,
     ...(opts.protocolNumber !== undefined ? { protocolNumber: opts.protocolNumber } : {}),
+    ...(opts.dscp !== undefined ? { dscp: opts.dscp } : {}),
     ...(df === false ? { dontFragment: false } : {}),
     ...(opts.moreFragments ? { moreFragments: true } : {}),
     ...(opts.fragmentOffset ? { fragmentOffset: opts.fragmentOffset } : {}),
@@ -190,6 +194,7 @@ function ipFrame(opts: IpOutputOpts, srcMac: string, dstMac: string, df?: boolea
     },
     { ipv4, icmp: opts.icmp, udp: opts.udp, ntp: opts.ntp, dhcp: opts.dhcp, dns: opts.dns, tcp: opts.tcp, bgp: opts.bgp },
   );
+  if (opts.sflow) frame.sflow = opts.sflow;
   if (opts.rawL3) frame.rawL3 = opts.rawL3;
   if (opts.forwarded) frame.meta.forwarded = true;
   if (opts.packetId) frame.meta.packetId = opts.packetId;

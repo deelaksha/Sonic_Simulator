@@ -224,7 +224,7 @@ function runClient(o: Opts, ctx: CommandContext): CommandResult {
       endMs,
       lastMs: now,
       hops,
-      tracedMs: now,
+      tracedMs: 0, // the path of the control connection: the stream's own is traced at the first tick
       carry: hops.map(() => 0),
       dropCarry: hops.map(() => 0),
       sentPkts: 0,

@@ -303,6 +303,13 @@ await test("D. two tabs: tcpdump in one sees traffic made in the other; another 
   await shot(a, "capture-other-tab");
   await button(a, "Packet capture");
   await until(a, () => document.querySelectorAll("[data-testid=capture-panel] tbody tr").length >= 8);
+  // Save PCAP: look at the bytes of the file instead of downloading it.
+  await a.evaluate(() => {
+    URL.createObjectURL = (blob) => (blob.arrayBuffer().then((x) => (window.savedPcap = [...new Uint8Array(x)])), "#");
+  });
+  await button(a, "Save PCAP");
+  await until(a, () => window.savedPcap?.length > 24);
+  eq(await a.evaluate(() => window.savedPcap.slice(0, 4)), [0xd4, 0xc3, 0xb2, 0xa1], "pcap magic number");
   await a.evaluate(() => [...document.querySelectorAll("input")].find((i) => i.ariaLabel === "Terminal of PC2").focus());
   await a.keyboard.down("Control");
   await a.keyboard.press("c");

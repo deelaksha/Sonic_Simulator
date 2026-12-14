@@ -180,6 +180,8 @@ export function routerReceive(
     dns: frame.dns,
     tcp: frame.tcp,
     bgp: frame.bgp,
+    sflow: frame.sflow,
+    dscp: ip.dscp,
     upperBytes: upperBytesOf(frame),
     summary: frame.meta.summary,
     // Engine-built packets keep their bytes across the hop (TTL is re-applied on the wire).
