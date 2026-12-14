@@ -85,10 +85,10 @@ describe("sonic-cli nat (config-plane)", () => {
     // nat-zone on a VLAN interface (VLAN names bypass the interface-exists check).
     s = run(state, device, s, "exit").stack; // leave NAT sub-view -> config
     s = run(state, device, s, "interface Vlan10").stack;
-    s = run(state, device, s, "nat-zone 5").stack;
+    s = run(state, device, s, "nat-zone 3").stack;
     const zones = run(state, device, s, "show nat config zones").text;
     expect(zones).toContain("Vlan10");
-    expect(zones).toContain("5");
+    expect(zones).toContain("3");
     s = run(state, device, s, "no nat-zone").stack;
     expect(run(state, device, s, "show nat config zones").text).toContain("No NAT zones configured");
   });

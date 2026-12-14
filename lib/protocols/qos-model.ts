@@ -246,8 +246,8 @@ export function traceFlowPath(state: NetworkState, srcId: string, dstIp: string,
   const carries = (f: Frame) => isProbe(f) || (() => { const i = vxlanInner(f); return !!i && isProbe(i); })();
   const edges = sim.events
     .slice(from)
-    .filter((e) => e.type === "FRAME_SENT" && e.link && e.frame && carries(e.frame))
-    .map((e) => ({ ...e.link!, frame: e.frame! }));
+    .filter((e) => e.type === "FRAME_SENT" && e.link && e.frame && carries(e.clear ?? e.frame))
+    .map((e) => ({ ...e.link!, frame: e.clear ?? e.frame! }));
   const used = new Set<number>();
   const walk = (dev: string, from: number, inIfId?: string): FlowHop[] | null => {
     if (dev === dst.id) return [];

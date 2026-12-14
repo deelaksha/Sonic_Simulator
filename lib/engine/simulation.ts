@@ -22,7 +22,7 @@ import { switchForward, switchInject, sviVlanId } from "../protocols/switch";
 import { sflowSample, countCast } from "../sflow/agent";
 import { classifyDrop, recordDrop } from "../control/drops";
 import { dispatchL2, isLinkLocalControl } from "../control";
-import { egressMember, lagOf, rejectingEgress, rejectingIngress, trapToCpu } from "../control/hooks";
+import { egressMember, lagOf, lineEgress, lineIngress, rejectingEgress, rejectingIngress, trapToCpu } from "../control/hooks";
 import { hostReceive } from "../protocols/host";
 import { routerReceive } from "../protocols/router";
 import { echoPayload, ICMP_ECHO_TOTAL, ICMP_HEADER_BYTES } from "../protocols/icmp";
@@ -214,6 +214,7 @@ export class Simulation implements SimContext {
       seq: this.seq,
       timeMs: this.clock,
       frame: e.frame ? cloneFrame(e.frame) : undefined,
+      ...(e.clear ? { clear: cloneFrame(e.clear) } : {}),
     });
   }
 
@@ -543,8 +544,25 @@ export class Simulation implements SimContext {
       return;
     }
 
+    // MACsec protects the frame at the port's MAC: everything before this point, port captures included, sees it clear.
+    const wire = iface.logical ? frame : lineEgress(this, device, iface, frame);
+    if (typeof wire === "string") {
+      iface.statistics.txDropped += 1;
+      this.emit({
+        type: "FRAME_DROPPED",
+        deviceId,
+        deviceName: device.name,
+        interfaceId,
+        interfaceName: iface.name,
+        message: `${device.name} ${iface.name}: ${wire}`,
+        osiLayers: [2],
+        frame,
+      });
+      return;
+    }
+
     iface.statistics.txFrames += 1;
-    iface.statistics.txBytes += frame.meta.sizeBytes;
+    iface.statistics.txBytes += wire.meta.sizeBytes;
     countCast(iface.statistics, "tx", frame.ethernet.dstMac);
     this.capture(deviceId, interfaceId, "tx", frame);
 
@@ -664,9 +682,10 @@ export class Simulation implements SimContext {
       deviceName: device.name,
       interfaceId,
       interfaceName: iface.name,
-      message: `${device.name} ${iface.name} → ${peerDevice?.name} ${peerIface?.name}: ${frame.meta.summary}`,
+      message: `${device.name} ${iface.name} → ${peerDevice?.name} ${peerIface?.name}: ${wire.meta.summary}`,
       osiLayers: [1, 2],
-      frame,
+      frame: wire,
+      ...(wire === frame ? {} : { clear: frame }),
       link: {
         fromDeviceId: deviceId,
         fromInterfaceId: interfaceId,
@@ -676,10 +695,10 @@ export class Simulation implements SimContext {
     });
 
     this.advance(LINK_LATENCY_MS);
-    this.deliverToDevice(peer.endpoint.deviceId, peer.endpoint.interfaceId, frame);
+    this.deliverToDevice(peer.endpoint.deviceId, peer.endpoint.interfaceId, wire);
   }
 
-  private deliverToDevice(deviceId: string, interfaceId: string, frame: Frame): void {
+  private deliverToDevice(deviceId: string, interfaceId: string, wire: Frame): void {
     const device = this.state.devices[deviceId];
     if (!device) return;
     const iface = findInterface(device, interfaceId);
@@ -694,7 +713,23 @@ export class Simulation implements SimContext {
         interfaceName: iface.name,
         message: `${device.name} ${iface.name}: ingress interface down — frame dropped`,
         osiLayers: [1],
-        frame,
+        frame: wire,
+      });
+      return;
+    }
+
+    const frame = lineIngress(this, device, iface, wire);
+    if (typeof frame === "string") {
+      iface.statistics.rxDropped += 1;
+      this.emit({
+        type: "FRAME_DROPPED",
+        deviceId,
+        deviceName: device.name,
+        interfaceId,
+        interfaceName: iface.name,
+        message: `${device.name} ${iface.name}: ${frame}`,
+        osiLayers: [2],
+        frame: wire,
       });
       return;
     }
@@ -715,7 +750,7 @@ export class Simulation implements SimContext {
     }
 
     iface.statistics.rxFrames += 1;
-    iface.statistics.rxBytes += frame.meta.sizeBytes;
+    iface.statistics.rxBytes += wire.meta.sizeBytes;
     countCast(iface.statistics, "rx", frame.ethernet.dstMac);
     this.capture(deviceId, interfaceId, "rx", frame);
 

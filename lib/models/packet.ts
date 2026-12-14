@@ -216,6 +216,8 @@ export interface FrameMeta {
   summary: string; // one-line description for timelines / tcpdump
   /** Transit frame (bridged or routed by a switch/router), not originated by its CPU. */
   forwarded?: boolean;
+  /** Switches that have bridged this frame so far. */
+  bridgeHops?: number;
   /** The packet's identity on its whole way: kept when a router builds a new frame for it. */
   packetId?: string;
 }
@@ -321,6 +323,25 @@ export function describeFrame(f: Frame): InspectorLayer[] {
           label: "Encapsulated",
           value: etherTypeLabel(f.ethernet),
         },
+      ],
+    });
+  }
+
+  if (f.ethernet.typeCode === 0x88e5 && f.rawL3) {
+    // IEEE 802.1AE SecTAG: TCI/AN, short length, packet number, SCI. The rest is ciphertext (or clear, if only protected) and the ICV.
+    const b = f.rawL3;
+    const hex = (from: number, to: number) => b.slice(from, to).map((x) => x.toString(16).padStart(2, "0")).join("");
+    layers.push({
+      osiLayer: 2,
+      title: "802.1AE Security Tag (MACsec)",
+      fields: [
+        { label: "Encrypted", value: b[0] & 0x08 ? "Yes (E and C bits set)" : "No (integrity only)" },
+        { label: "Association number", value: String(b[0] & 3) },
+        { label: "Short length", value: String(b[1] & 0x3f) },
+        { label: "Packet number", value: String(parseInt(hex(2, 6), 16)) },
+        ...(b[0] & 0x20 ? [{ label: "SCI", value: hex(6, 14) }] : []),
+        { label: b[0] & 0x08 ? "Ciphertext" : "User data", value: `${b.length - (b[0] & 0x20 ? 14 : 6) - 16} bytes` },
+        { label: "Integrity check value", value: hex(b.length - 16, b.length) },
       ],
     });
   }

@@ -10,6 +10,8 @@ import type { Device } from "../models/device";
 import type { OutputLine } from "../commands/types";
 import { projectConfigDb, isSonicDevice } from "../sonicdb/config-db";
 import { flatten } from "../sonicdb/schema";
+import type { DbChange } from "../sonicdb/explain";
+import { effectsOf, Via, viaOf } from "../sonicdb/flow";
 
 export interface ConfigChange {
   id: number;
@@ -27,6 +29,9 @@ export interface ConfigChange {
   next?: string;
   status: "ok" | "error";
   message?: string;
+  /** On the first change of a command: how it was given, and what it did in every database (lib/sonicdb/flow.ts). */
+  via?: Via;
+  effects?: DbChange[];
 }
 
 type Proj = Map<string, Record<string, string>>;
@@ -108,4 +113,19 @@ export function diffConfig(
   if (!out.length && errors.length && (base.inConfigMode || CONFIG_CMD.test(cmd)) && !/^(do\s+)?show\b/.test(cmd))
     out.push(mk({ kind: "fail" }));
   return out;
+}
+
+const EFFECTS_KEPT = 40;
+export const CONFIG_CHANGE_LIMIT = 500;
+
+/** Add the changes of one command to the list. What it did in the databases is kept for the latest commands only. */
+export function appendChanges(list: ConfigChange[], fresh: ConfigChange[], before?: Device, after?: Device, klish = false): ConfigChange[] {
+  if (!fresh.length) return list;
+  if (before && after && isSonicDevice(after) && fresh[0].kind !== "fail") {
+    const effects = effectsOf(before, after);
+    fresh = [{ ...fresh[0], via: viaOf(fresh[0].command, klish), effects }, ...fresh.slice(1)];
+  }
+  const all = [...list, ...fresh].slice(-CONFIG_CHANGE_LIMIT);
+  let left = all.filter((c) => c.effects).length - EFFECTS_KEPT;
+  return left > 0 ? all.map((c) => (c.effects && left-- > 0 ? { ...c, effects: undefined } : c)) : all;
 }

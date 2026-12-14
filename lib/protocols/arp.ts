@@ -7,6 +7,9 @@
  *   - Other ARP (requests for someone else, gratuitous ARP, broadcast replies)
  *     only update an EXISTING entry, never create one: arp_accept=0 on SONiC
  *     (files/image_config/sysctl/sysctl-net.conf:8,20) and stock Linux.
+ *   - A different MAC within locktime (1 s) of the last update is ignored, so of two
+ *     hosts that answer for one address the first reply is kept. A gratuitous ARP and
+ *     a request to us replace the MAC at once.
  *   - An INCOMPLETE entry is created before the request goes out, so the reply
  *     finds it (that is what makes a solicited reply acceptable).
  *   - Using a STALE entry sends with the cached MAC and schedules a unicast probe
@@ -37,6 +40,8 @@ import { featureState, peekFeatureState } from "../models/feature-state";
 export const DELAY_FIRST_PROBE_MS = 5_000;
 export const RETRANS_MS = 1_000;
 export const UCAST_PROBES = 3;
+/** arp_process: an entry is not overridden by another MAC this soon after its last update. */
+export const LOCKTIME_MS = 1_000;
 
 /** Per-entry timing kept beside the ArpEntry (keyed by neighKey). */
 export interface NeighTimer {
@@ -176,6 +181,8 @@ export interface LearnOpts {
   state?: "reachable" | "stale";
   /** Create the entry if it does not exist (default true). */
   create?: boolean;
+  /** Keep a valid entry that was updated less than LOCKTIME_MS ago when the MAC differs. */
+  locktime?: boolean;
 }
 
 /** Insert/update a neighbour cache entry (neigh_update). Returns true if new or changed. */
@@ -190,6 +197,7 @@ export function learnArp(device: Device, ip: string, mac: string, interfaceId: s
   if (existing) {
     // A STALE update with the same lladdr keeps a valid entry's state (neigh_update).
     if (state === "stale" && existing.state !== "incomplete" && normalizeMac(existing.mac) === normMac) return false;
+    if (opts.locktime && existing.state !== "incomplete" && normalizeMac(existing.mac) !== normMac && now <= (rt.nb[key]?.t ?? 0) + LOCKTIME_MS) return false;
     const changed = normalizeMac(existing.mac) !== normMac || existing.state !== state;
     existing.mac = mac;
     existing.state = state;
@@ -336,13 +344,13 @@ export function handleArpFrame(
   if (arp.senderIp !== "0.0.0.0") {
     if (replyForUs) {
       // Unicast/solicited reply to us: learn as reachable (create if not present)
-      learnArp(device, arp.senderIp, arp.senderMac, ingress.id, { now, state: "reachable", create: true });
+      learnArp(device, arp.senderIp, arp.senderMac, ingress.id, { now, state: "reachable", create: true, locktime: !garp });
     } else if (forUs && !garp) {
       // neigh_event_ns: the requester becomes a STALE neighbour.
       learnArp(device, arp.senderIp, arp.senderMac, ingress.id, { now, state: "stale", create: true });
     } else {
       // Unsolicited reply, gratuitous ARP, or request for someone else: only update existing entry (arp_accept=0)
-      learnArp(device, arp.senderIp, arp.senderMac, ingress.id, { now, state: "stale", create: false });
+      learnArp(device, arp.senderIp, arp.senderMac, ingress.id, { now, state: "stale", create: false, locktime: !garp });
     }
   }
 

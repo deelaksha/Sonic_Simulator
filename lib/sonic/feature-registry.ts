@@ -171,6 +171,19 @@ export const SONIC_FEATURES: SonicFeature[] = [
     simulated: true,
   },
   {
+    id: "stp",
+    label: "Spanning tree",
+    group: "L2",
+    level: "intermediate",
+    objective: "Build a ring of switches that is not a loop",
+    phase: 2,
+    catalogFeatures: [],
+    sourceFiles: [],
+    description: "Root bridge election, port roles, one blocked port, and what a layer-2 loop does without it.",
+    topology: "SW1 — SW2 — SW3 — SW1 (ring) + H1/H2/H3",
+    simulated: true,
+  },
+  {
     id: "lacp",
     label: "LACP / PortChannel",
     group: "L2",
@@ -557,6 +570,19 @@ export const SONIC_FEATURES: SonicFeature[] = [
     topology: "H1/H2 behind S1 (NAT) with two uplinks to ISP S2 and WEB",
     simulated: true,
   },
+  {
+    id: "macsec",
+    label: "MACsec",
+    group: "Security",
+    level: "advanced",
+    objective: "Encrypt the cable between two switches and read its keys and counters",
+    phase: 6,
+    catalogFeatures: [],
+    sourceFiles: [],
+    description: "802.1AE encryption of a link with MKA key agreement: profiles, key server, SAK changes, replay protection, counters.",
+    topology: "PC1 — SW1 ═ MACsec ═ SW2 — PC2",
+    simulated: true,
+  },
 ];
 
 export const FEATURE_GROUPS: { group: FeatureGroup; label: string }[] = [
@@ -576,5 +602,6 @@ export const ROADMAP: { label: string; today: string }[] = [
   { label: "Port breakout", today: "The breakout mode is stored. The ports of the switch stay the same." },
   { label: "Port descriptions", today: "The CLI accepts the command and says that it is not modelled." },
   { label: "Counter polling intervals", today: "The interval is stored. Counters are always read every second." },
-  { label: "IS-IS, MACsec and SRv6", today: "There are no commands and no protocol for them." },
+  { label: "IS-IS, 802.1X and MSTP", today: "The CLI saves the commands and says that nothing acts on them." },
+  { label: "SRv6", today: "There are no commands and no protocol for them." },
 ];

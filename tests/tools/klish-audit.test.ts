@@ -56,7 +56,7 @@ it.skipIf(!process.env.KLISH_AUDIT)("KLISH show coverage", () => {
   for (const cmd of [...found].sort()) {
     const out = S().execCommand(id, cmd).output.map((o) => o.text).join(" ").trim();
     if (/not simulated in this lab/.test(out)) res.notSimulated.push(cmd);
-    else if (/Unrecognized command/.test(out)) res.unrecognized.push(cmd);
+    else if (/Unrecognized command|Invalid input detected at "\^"/.test(out)) res.unrecognized.push(cmd);
     else if (/^%/.test(out)) res.error.push(`${cmd}  =>  ${out.slice(0, 100)}`);
     else res.ok.push(cmd);
   }

@@ -177,7 +177,7 @@ export function TrafficPanel() {
         </div>
         <div className="grid grid-cols-[78px_minmax(0,1fr)] items-center gap-1 text-[11px]">
           <span className="text-faint">Source</span>
-          <select className={input} value={srcId} onChange={(e) => setSrcId(e.target.value)} disabled={running}>
+          <select className={input} aria-label="Source" value={srcId} onChange={(e) => setSrcId(e.target.value)} disabled={running}>
             {hosts.map((h) => (
               <option key={h.id} value={h.id}>
                 {h.name} {h.interfaces[0]?.ipv4[0]?.address ?? "(no IP)"}
@@ -186,8 +186,8 @@ export function TrafficPanel() {
           </select>
           <span className="text-faint">Destination</span>
           <div className="flex gap-1">
-            <input className={`${input} min-w-0 flex-1`} value={dstIp} onChange={(e) => setDstIp(e.target.value)} disabled={running} />
-            <select className={`${input} w-20`} value="" onChange={(e) => e.target.value && setDstIp(e.target.value)} disabled={running}>
+            <input className={`${input} min-w-0 flex-1`} aria-label="Destination IP address" value={dstIp} onChange={(e) => setDstIp(e.target.value)} disabled={running} />
+            <select className={`${input} w-20`} aria-label="Choose a destination host" value="" onChange={(e) => e.target.value && setDstIp(e.target.value)} disabled={running}>
               <option value="">host…</option>
               {hosts
                 .filter((h) => h.id !== srcId && h.interfaces[0]?.ipv4[0])
@@ -221,15 +221,15 @@ export function TrafficPanel() {
             <>
               <span className="text-faint">Src / dst port</span>
               <div className="flex gap-1">
-                <input className={`${input} flex-1`} value={srcPort} onChange={(e) => setSrcPort(e.target.value)} disabled={running} />
-                <input className={`${input} flex-1`} value={dstPort} onChange={(e) => setDstPort(e.target.value)} disabled={running} />
+                <input className={`${input} flex-1`} aria-label="Source port" value={srcPort} onChange={(e) => setSrcPort(e.target.value)} disabled={running} />
+                <input className={`${input} flex-1`} aria-label="Destination port" value={dstPort} onChange={(e) => setDstPort(e.target.value)} disabled={running} />
               </div>
             </>
           )}
           {protocol !== "engine" && (
             <>
               <span className="text-faint">Payload (B)</span>
-              <input className={input} value={size} onChange={(e) => setSize(e.target.value)} disabled={running} />
+              <input className={input} aria-label="Payload size in bytes" value={size} onChange={(e) => setSize(e.target.value)} disabled={running} />
             </>
           )}
           <span className="text-faint">Packets/s</span>

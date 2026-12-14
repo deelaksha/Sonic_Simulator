@@ -14,6 +14,7 @@ import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
 import { ChassisKind, activityOf, chassisKind, cpuView, hopUsesCpu, peerOf, portViews } from "@/lib/switch3d/model";
 import { PacketToolbar, usePacketPlayer } from "./packetPlayer";
+import { AsicView } from "./AsicView";
 import { CSS } from "./styles";
 import { FaceProps, InternetFace, PcRear, RouterFace, ServerRear, SwitchFace } from "./faces";
 import { DevicePacket, Internals, InternetInternals } from "./internals";
@@ -29,13 +30,14 @@ const SIZE: Record<ChassisKind, { W: number; H: number; D: number }> = {
   internet: { W: 720, H: 150, D: 400 },
 };
 
-type Shot = "face" | "angled" | "inside";
+type Shot = "face" | "angled" | "inside" | "asic";
 /** Kept while going from device to device, and back to the lab. */
 let lastShot: Shot = "angled";
 const SHOTS: Record<Shot, { rx: number; ry: number }> = {
   face: { rx: 0, ry: 0 },
   angled: { rx: 14, ry: -18 },
   inside: { rx: 58, ry: 0 },
+  asic: { rx: 0, ry: 0 }, // not a side of the box: components/switch3d/AsicView.tsx
 };
 
 export function DeviceView() {
@@ -58,7 +60,7 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
   const { W, H, D } = SIZE[kind];
   const host = kind === "pc" || kind === "server" || kind === "internet";
 
-  const [shot, setShot] = useState<Shot>(lastShot);
+  const [shot, setShot] = useState<Shot>(lastShot === "asic" && kind !== "switch" ? "inside" : lastShot);
   useEffect(() => void (lastShot = shot), [shot]);
   const [oledPage, setOledPage] = useState(0);
   const rot = SHOTS[shot];
@@ -147,9 +149,9 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
           ))}
         </select>
         <div className="flex h-8 rounded-md border border-edge bg-panel p-0.5 text-[11px]" role="group" aria-label="Side shown">
-          {(["face", "angled", "inside"] as const).map((v) => (
+          {(["face", "angled", "inside", ...(kind === "switch" ? ["asic" as const] : [])] as const).map((v) => (
             <button key={v} onClick={() => setShot(v)} aria-pressed={shot === v} className={`rounded px-2 ${shot === v ? "bg-accent-2/15 text-accent-2" : "text-muted hover:text-fg"}`}>
-              {v === "face" ? (kind === "pc" || kind === "server" ? "Back panel" : "Front") : v === "angled" ? "Angled" : "Inside"}
+              {v === "face" ? (kind === "pc" || kind === "server" ? "Back panel" : "Front") : v === "angled" ? "Angled" : v === "inside" ? "Inside" : "Chip"}
             </button>
           ))}
         </div>
@@ -160,7 +162,11 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
           <PacketToolbar p={player} />
         </div>
       </div>
-      <div className="sw-stage relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+      <div className="px-2 pb-1 lg:hidden">
+        <PacketToolbar p={player} />
+      </div>
+      {shot === "asic" && <AsicView device={device} player={player} />}
+      <div className={`sw-stage relative min-h-0 flex-1 items-center justify-center overflow-hidden ${shot === "asic" ? "hidden" : "flex"}`}>
         <div style={{ transform: `scale(${scale})`, perspective: 1600 }}>
           <div className="sw-box" style={{ width: W, height: H, transform: `rotateX(${-rot.rx}deg) rotateY(${rot.ry}deg)` }}>
             <div className="sw-face" style={{ width: W, height: H, transform: `translateZ(${D / 2}px)` }}>

@@ -1,9 +1,7 @@
 /**
- * QoS / buffer counter-poll (flex-counter) SONiC feature module. Config-plane
- * only (simulated CONFIG_DB FLEX_COUNTER_TABLE): commands mutate per-device
- * feature state and `show counterpoll` renders SOLELY from that stored state.
- * This configures flex-counter POLLING (status + poll interval) — it does NOT
- * produce or fabricate any polled counter values.
+ * Flex-counter polling (CONFIG_DB FLEX_COUNTER_TABLE): status and interval per
+ * type. lib/protocols/flex-counters.ts obeys them: they decide when the counters
+ * that the show commands, SNMP and sFlow read are updated.
  *
  * Commands are the SONiC click `config counterpoll` family (path ["counterpoll",
  * ...]); the counter types, interval ranges/defaults and error strings are taken
@@ -33,37 +31,14 @@
  *     type or verb omitted (truncated command):
  *       `% Error: Ambiguous command.`                      (TC-38)
  */
-import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../types";
+import { CommandContext, CommandHandler, CommandResult, OutputLine, line, err, muted } from "../types";
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
-import { featureState } from "../../models/feature-state";
+import { featureState, peekFeatureState } from "../../models/feature-state";
+import { CounterpollState, POLL_TYPES, PollType, pollConfig, pollFlex } from "../../protocols/flex-counters";
+import { tabulate } from "./counters";
+import type { CountersState } from "../../protocols/counters-daemon";
 
-interface CounterEntry {
-  enabled: boolean;
-  intervalMs?: number;
-}
-
-interface CounterpollState {
-  types: Record<string, CounterEntry>;
-}
-
-/** Per-type interval range/default (ms) and CONFIG_DB display keys (qos_counterpoll.txt). */
-interface TypeMeta {
-  min: number;
-  max: number;
-  default: number;
-  keys: string[];
-}
-
-const TYPES: Record<string, TypeMeta> = {
-  port: { min: 100, max: 30000, default: 1000, keys: ["PORT"] },
-  queue: { min: 100, max: 30000, default: 10000, keys: ["QUEUE"] },
-  "pg-drop": { min: 1000, max: 30000, default: 10000, keys: ["PG_DROP"] },
-  "port-buffer-drop": { min: 30000, max: 300000, default: 60000, keys: ["PORT_BUFFER_DROP"] },
-  rif: { min: 1000, max: 30000, default: 1000, keys: ["RIF"] },
-  "flowcnt-trap": { min: 1000, max: 30000, default: 10000, keys: ["FLOW_CNT_TRAP"] },
-  // watermark fans out to all three watermark keys in one command (TC-9/TC-10).
-  watermark: { min: 1000, max: 60000, default: 60000, keys: ["QUEUE_WATERMARK", "PG_WATERMARK", "BUFFER_POOL_WATERMARK"] },
-};
+const TYPES: Record<string, (typeof POLL_TYPES)[PollType]> = POLL_TYPES;
 
 // Exact CLI error strings (qos_counterpoll.txt ERROR-STRING TAXONOMY note).
 const INVALID = '% Error: Invalid input detected at "^" marker.';
@@ -77,7 +52,7 @@ const AMBIGUOUS = "% Error: Ambiguous command.";
  */
 function state(ctx: CommandContext): CounterpollState {
   return featureState<CounterpollState>(ctx.device, "counterpoll", () => {
-    const types: Record<string, CounterEntry> = {};
+    const types: CounterpollState["types"] = {};
     for (const [t, meta] of Object.entries(TYPES)) types[t] = { enabled: true, intervalMs: meta.default };
     return { types };
   });
@@ -101,6 +76,11 @@ const config: SonicCmd[] = [
 
       if (verb === "enable" || verb === "disable") {
         if (pos.length > 2) return { output: [err(INVALID)] }; // trailing garbage (TC-39)
+        if (verb === "disable") {
+          // The values stay what the last poll read.
+          const st = featureState<CountersState>(ctx.device, "counters", () => ({ lastPollMs: 0, ports: {}, history: [] }));
+          pollFlex(ctx.device, (st.db ??= {}), Date.now(), type as PollType);
+        }
         entry.enabled = verb === "enable"; // independent of interval (TC-34)
         return { output: [muted(`counterpoll ${type} ${verb}`)] };
       }
@@ -144,5 +124,37 @@ function renderTable(ctx: CommandContext): OutputLine[] {
 const show: SonicCmd[] = [
   { path: ["counterpoll"], summary: "Show flex-counter polling status/interval table", run: (_a, ctx) => ({ output: renderTable(ctx) }) },
 ];
+
+/** The `counterpoll` program of sonic-utilities (counterpoll/main.py); `show counterpoll` is the KLISH layout. */
+export const counterpollCommand: CommandHandler = {
+  name: "counterpoll",
+  cli: "sonic",
+  summary: "Configure how often the SONiC counters are read from the chip",
+  usage: "counterpoll <type> enable|disable|interval <ms> | show",
+  help: [
+    "COUNTERPOLL",
+    "",
+    "Usage:",
+    "  counterpoll show",
+    `  counterpoll ${Object.keys(TYPES).join("|")} enable|disable`,
+    "  counterpoll <type> interval <ms>",
+  ],
+  run(args, ctx): CommandResult {
+    if (args[0] !== "show") {
+      const r = config[0].run(args, ctx);
+      return r.output.some((o) => o.kind === "error") ? r : { output: [] }; // the program prints nothing
+    }
+    const st = peekFeatureState<CounterpollState>(ctx.device, "counterpoll");
+    const row = (name: string, t: PollType) => {
+      const set = st?.types[t]?.intervalMs;
+      return [name, set === undefined ? `default (${POLL_TYPES[t].default})` : set, pollConfig(ctx.device, t).enabled ? "enable" : "disable"];
+    };
+    const rows = [
+      row("QUEUE_STAT", "queue"), row("PORT_STAT", "port"), row("PORT_BUFFER_DROP", "port-buffer-drop"), row("RIF_STAT", "rif"), row("QUEUE_WATERMARK_STAT", "watermark"),
+      row("PG_WATERMARK_STAT", "watermark"), row("PG_DROP_STAT", "pg-drop"), row("BUFFER_POOL_WATERMARK_STAT", "watermark"), row("FLOW_CNT_TRAP_STAT", "flowcnt-trap"),
+    ];
+    return { output: tabulate(["Type", "Interval (in ms)", "Status"], rows, "left").map((t) => line(t)) };
+  },
+};
 
 export const qosCounterpollModule: SonicFeatureModule = { id: "qos-counterpoll", config, show };

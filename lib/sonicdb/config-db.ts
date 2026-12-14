@@ -31,6 +31,8 @@ import { peekFeatureState } from "../models/feature-state";
 import { isLinkLocal6 } from "../models/ipv6";
 import { vrfOf, DEFAULT_VRF } from "../models/vrf";
 import { inactiveStatics } from "../models/static-routes";
+import { CounterpollState, POLL_TYPES, PollType, pollConfig } from "../protocols/flex-counters";
+import { cages, portHardware } from "../models/port-breakout";
 import { listVlans, vlanMembers } from "../models/vlan-ops";
 import { peekSflowState } from "../sflow/agent";
 import { getBgpConfig } from "../protocols/bgp";
@@ -43,6 +45,8 @@ import { cpList } from "../commands/sonic-cli/config-plane";
 import { Tables, put, Row } from "./schema";
 import { projectBgp, projectPolicy, projectOspf, projectNd, projectEvpn, projectL2Protect, projectMulticast, projectL3Services } from "./config-db-features";
 import { projectQosConfig, projectCoppConfig } from "./qos-copp-db";
+import { projectMacsecConfig } from "./macsec-db";
+import { peekMacsec } from "../protocols/macsec";
 
 /** Front-panel ports (PORT table): not mgmt, not logical. */
 export function frontPorts(d: Device): NetInterface[] {
@@ -105,21 +109,34 @@ export function projectConfigDb(d: Device): Tables {
   put(t, "DEVICE_METADATA", "localhost", meta);
 
   // PORT (sonic-port.yang) — live capture row: admin_status/alias/index/lanes/mtu/speed
+  const hw = portHardware(d);
   for (const p of frontPorts(d)) {
     const n = portNum(p.name);
     put(t, "PORT", p.name, {
       admin_status: p.adminState,
-      alias: `etp${n + 1}`,
-      index: str(n + 1),
-      lanes: str(n + 1),
+      alias: hw[p.name]?.alias ?? `etp${n + 1}`,
+      index: str(hw[p.name]?.index ?? n + 1),
+      lanes: hw[p.name]?.lanes ?? str(n + 1),
       mtu: str(mtuOf(d, p)),
       speed: str(p.speed),
+      ...(hw[p.name]?.subport ? { subport: str(hw[p.name].subport) } : {}),
+      ...(p.description ? { description: p.description } : {}),
+      ...(peekMacsec(d)?.ports[p.name] ? { macsec: peekMacsec(d)!.ports[p.name] } : {}),
     });
   }
+  projectMacsecConfig(d, t);
+  for (const c of cages(d)) put(t, "BREAKOUT_CFG", c.parent, { brkout_mode: c.mode });
+
+  // FLEX_COUNTER_TABLE: enabled at first boot (docker-orchagent enable_counters.py), then `counterpoll`.
+  if (isSwitch(d.type))
+    for (const [type, meta] of Object.entries(POLL_TYPES)) {
+      const set = peekFeatureState<CounterpollState>(d, "counterpoll")?.types[type]?.intervalMs;
+      for (const key of meta.keys) put(t, "FLEX_COUNTER_TABLE", key, { FLEX_COUNTER_STATUS: pollConfig(d, type as PollType).enabled ? "enable" : "disable", ...(set ? { POLL_INTERVAL: str(set) } : {}) });
+    }
 
   // MGMT_PORT / MGMT_INTERFACE (sonic-mgmt_port.yang, sonic-mgmt_interface.yang)
   for (const m of d.interfaces.filter((i) => i.management)) {
-    put(t, "MGMT_PORT", m.name, { admin_status: m.adminState, alias: m.name });
+    put(t, "MGMT_PORT", m.name, { admin_status: m.adminState, alias: m.name, ...(m.description ? { description: m.description } : {}) });
     for (const a of ifAddrs(m)) put(t, "MGMT_INTERFACE", `${m.name}|${a}`);
   }
 
@@ -129,6 +146,7 @@ export function projectConfigDb(d: Device): Tables {
     const row: Row = { vlanid: str(v.id) };
     const svi = d.interfaces.find((i) => i.name === `Vlan${v.id}`);
     if (svi?.mtu) row.mtu = str(svi.mtu);
+    if (svi?.description) row.description = svi.description;
     if (mem.length) row.members = mem.map((m) => m.port);
     put(t, "VLAN", `Vlan${v.id}`, row);
     for (const m of mem) put(t, "VLAN_MEMBER", `Vlan${v.id}|${m.port}`, { tagging_mode: m.tagged ? "tagged" : "untagged" });
@@ -141,6 +159,7 @@ export function projectConfigDb(d: Device): Tables {
     if (lag.minLinks !== undefined) row.min_links = str(lag.minLinks);
     if (lag.fallback !== undefined) row.fallback = bool(lag.fallback);
     if (lag.fastRate !== undefined) row.fast_rate = bool(lag.fastRate);
+    if (iface?.description) row.description = iface.description;
     put(t, "PORTCHANNEL", lag.name, row);
     for (const m of lag.members) put(t, "PORTCHANNEL_MEMBER", `${lag.name}|${m}`);
   }
@@ -148,6 +167,9 @@ export function projectConfigDb(d: Device): Tables {
   // VRF (sonic-vrf.yang:28-50)
   const vrfs = peekFeatureState<{ vrfs: { name: string; interfaces: string[] }[] }>(d, "vrf")?.vrfs ?? [];
   for (const v of vrfs) put(t, "VRF", v.name);
+
+  // LOOPBACK|<name>: only the description, which KLISH writes there (interface.xml).
+  for (const i of d.interfaces) if (/^Loopback\d+$/.test(i.name) && i.description) put(t, "LOOPBACK", i.name, { description: i.description });
 
   // INTERFACE / VLAN_INTERFACE / LOOPBACK_INTERFACE / PORTCHANNEL_INTERFACE:
   // "<ifname>" (vrf_name) + "<ifname>|<ip/prefix>" rows, as config interface ip add writes.
@@ -304,7 +326,7 @@ export function projectConfigDb(d: Device): Tables {
 
   // AAA / TACACS+ / RADIUS (sonic-system-aaa.yang:28-80, sonic-system-tacacs.yang:51-144,
   // sonic-system-radius.yang:72-221; field names as sonic-utilities config/aaa.py writes them)
-  const aaa = peekFeatureState<{ loginMethods: string[]; failthrough: boolean; fallback: boolean }>(d, "aaa");
+  const aaa = peekFeatureState<{ loginMethods: string[]; failthrough: boolean; fallback: boolean; authorization?: string[]; accounting?: string[] }>(d, "aaa");
   if (aaa && (aaa.loginMethods.length || aaa.failthrough || aaa.fallback)) {
     const row: Row = {};
     if (aaa.loginMethods.length) row.login = aaa.loginMethods.join(",");
@@ -312,13 +334,16 @@ export function projectConfigDb(d: Device): Tables {
     if (aaa.fallback) row.fallback = "True";
     put(t, "AAA", "authentication", row);
   }
+  if (aaa?.authorization) put(t, "AAA", "authorization", { login: aaa.authorization.join(",") });
+  if (aaa?.accounting) put(t, "AAA", "accounting", { login: aaa.accounting.join(",") });
   type Srv = { ip: string; key?: string; priority?: number; type?: string; timeout?: number; port?: number; vrf?: string };
-  const tac = peekFeatureState<{ servers: Srv[]; globalKey?: string; authType?: string; timeout?: number }>(d, "tacacs");
+  const tac = peekFeatureState<{ servers: Srv[]; globalKey?: string; authType?: string; timeout?: number; sourceInterface?: string }>(d, "tacacs");
   if (tac) {
     const g: Row = {};
     if (tac.authType) g.auth_type = tac.authType;
     if (tac.timeout !== undefined) g.timeout = str(tac.timeout);
     if (tac.globalKey) g.passkey = tac.globalKey;
+    if (tac.sourceInterface) g.src_intf = tac.sourceInterface;
     if (Object.keys(g).length) put(t, "TACPLUS", "global", g);
     for (const sv of tac.servers) {
       const row: Row = { tcp_port: str(sv.port ?? 49), priority: str(sv.priority ?? 1) };

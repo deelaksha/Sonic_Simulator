@@ -20,7 +20,7 @@ import { primaryIpv4 } from "../models/interface";
 import { Frame, TcpHeader } from "../models/packet";
 import { featureState, peekFeatureState } from "../models/feature-state";
 import { longestPrefixMatch } from "../models/route";
-import { isOwnAddress } from "../models/vrf";
+import { DEFAULT_VRF, isOwnAddress, vrfOf } from "../models/vrf";
 import { SimContext } from "../engine/context";
 import { IpOutputResult } from "./ipv4";
 import { sendIpv4, l4Payload } from "../control/packet";
@@ -55,13 +55,35 @@ export interface TcpConn {
   unacked?: Segment[];
   /** Given up after RETRIES retransmissions (ETIMEDOUT). */
   timedOut?: boolean;
+  /** Received bytes of a binary protocol, not yet read by its program (registerTcpService and its clients). */
+  rxBytes?: number[];
+  /** Program that owns the socket, for `ss` (default nc). */
+  process?: string;
+  /** VRF the socket is bound to (default VRF when unset). */
+  vrf?: string;
 }
 
 interface Segment {
   seq: number;
   flags: string[];
   payload: number[];
+  /** What the payload is, for the packet summary. */
+  label?: string;
 }
+
+/** A program that listens on TCP, registered by its own module (e.g. tac_plus in ./aaa/servers.ts). */
+export interface TcpService {
+  process: string;
+  /** Port it listens on on this device, undefined = not running. */
+  port(device: Device): number | undefined;
+  /** New data is in conn.rxBytes. */
+  onData(ctx: SimContext, device: Device, conn: TcpConn): void;
+}
+const SERVICES: TcpService[] = [];
+export function registerTcpService(s: TcpService): void {
+  SERVICES.push(s);
+}
+const serviceAt = (device: Device, port: number) => SERVICES.find((s) => s.port(device) === port);
 
 /** An `nc -l` listener (TCP or UDP). */
 export interface NcListener {
@@ -113,9 +135,9 @@ function serviceOn(device: Device, port: number): "sshd" | "nginx" | undefined {
 }
 
 /** Who listens on TCP `port` (nc listener or built-in daemon). */
-export function tcpListenerOwner(device: Device, port: number): "nc" | "sshd" | "nginx" | undefined {
+export function tcpListenerOwner(device: Device, port: number): "nc" | "sshd" | "nginx" | "service" | undefined {
   if (peekTcpStack(device)?.listeners[lkey("tcp", port)]) return "nc";
-  return serviceOn(device, port);
+  return serviceOn(device, port) ?? (serviceAt(device, port) ? "service" : undefined);
 }
 
 const bytes = (s: string) => Array.from(new TextEncoder().encode(s));
@@ -136,8 +158,8 @@ function flagLetters(flags: string[]): string {
 const seqLen = (s: Segment) => s.payload.length + (s.flags.includes("SYN") ? 1 : 0) + (s.flags.includes("FIN") ? 1 : 0);
 
 /** Send one new segment on a connection and advance SND.NXT. */
-function sendSeg(ctx: SimContext, device: Device, c: TcpConn, flags: string[], payload: number[] = []): IpOutputResult {
-  const s: Segment = { seq: c.sndNxt >>> 0, flags, payload };
+function sendSeg(ctx: SimContext, device: Device, c: TcpConn, flags: string[], payload: number[] = [], label?: string): IpOutputResult {
+  const s: Segment = { seq: c.sndNxt >>> 0, flags, payload, ...(label ? { label } : {}) };
   c.sndNxt = (c.sndNxt + seqLen(s)) >>> 0;
   if (seqLen(s)) (c.unacked ??= []).push(s);
   return transmitSeg(ctx, device, c, s);
@@ -145,16 +167,19 @@ function sendSeg(ctx: SimContext, device: Device, c: TcpConn, flags: string[], p
 
 /**
  * The retransmission timers of both ends of `c`, run to the end: time passes
- * until everything is acknowledged or an end gives up.
+ * until everything is acknowledged or an end gives up (after `limitMs` at the latest).
  */
-function retransmit(ctx: SimContext, c: TcpConn): void {
+function retransmit(ctx: SimContext, c: TcpConn, limitMs = Infinity): void {
   const waiting = () =>
     Object.values(ctx.state.devices).flatMap((d) =>
       (peekTcpStack(d)?.conns ?? []).filter((x) => x.unacked?.length && (x === c || x.remotePort === c.localPort || x.localPort === c.remotePort)).map((x) => [d, x] as const),
     );
   let rto = c.state === "SYN-SENT" ? RTO_SYN : RTO_DATA;
+  let left = limitMs;
   for (let n = 0; n < RETRIES && waiting().length; n++, rto *= 2) {
-    ctx.advance(rto);
+    ctx.advance(Math.min(rto, left));
+    left -= rto;
+    if (left <= 0) break;
     ctx.resetSteps();
     for (const [d, x] of waiting()) {
       const s = x.unacked?.[0];
@@ -182,8 +207,15 @@ function transmitSeg(ctx: SimContext, device: Device, c: TcpConn, s: Segment, no
     dst: c.remoteIp,
     tcp: hdr,
     payload,
-    summary: `TCP ${c.localPort} → ${c.remotePort} [${flagLetters(flags)}]${payload.length ? ` len ${payload.length}` : ""}${note}`,
+    vrf: c.vrf,
+    summary: `TCP ${c.localPort} → ${c.remotePort} [${flagLetters(flags)}]${payload.length ? ` len ${payload.length}` : ""}${s.label ? ` ${s.label}` : ""}${note}`,
   });
+}
+
+/** VRF of the interface that owns a local address (undefined = default). */
+function vrfOfAddress(device: Device, ip: string): string | undefined {
+  const v = vrfOf(device, device.interfaces.find((i) => i.ipv4.some((a) => a.address === ip)));
+  return v === DEFAULT_VRF ? undefined : v;
 }
 
 /** RST for a segment that matches no socket (RFC 9293 §3.10.7.1). */
@@ -201,7 +233,7 @@ function sendReset(ctx: SimContext, device: Device, frame: Frame, segLen: number
         flags: ["RST", "ACK"],
         window: 0,
       };
-  sendIpv4(ctx, device, { src: ip.dstIp, dst: ip.srcIp, tcp, payload: [], summary: `TCP ${tcp.srcPort} → ${tcp.dstPort} [${flagLetters(tcp.flags)}]` });
+  sendIpv4(ctx, device, { src: ip.dstIp, dst: ip.srcIp, tcp, payload: [], vrf: vrfOfAddress(device, ip.dstIp), summary: `TCP ${tcp.srcPort} → ${tcp.dstPort} [${flagLetters(tcp.flags)}]` });
 }
 
 function addConn(st: TcpStackState, c: TcpConn): void {
@@ -229,7 +261,13 @@ function closed(st: TcpStackState, c: TcpConn): void {
 }
 
 /** Application-level reaction to newly received data on a passive socket. */
-function deliver(ctx: SimContext, device: Device, st: TcpStackState, c: TcpConn, data: string): void {
+function deliver(ctx: SimContext, device: Device, st: TcpStackState, c: TcpConn, payload: Uint8Array): void {
+  if (c.rxBytes) {
+    c.rxBytes.push(...payload);
+    if (c.listenPort !== undefined) serviceAt(device, c.listenPort)?.onData(ctx, device, c);
+    return;
+  }
+  const data = text(payload);
   c.rx += data;
   if (c.listenPort === undefined) return;
   const owner = tcpListenerOwner(device, c.listenPort);
@@ -277,6 +315,11 @@ export function tcpInput(ctx: SimContext, device: Device, frame: Frame): boolean
         rx: "",
         listenPort: t.dstPort,
       };
+      const owner = tcpListenerOwner(device, t.dstPort);
+      if (owner === "service") Object.assign(nc, { rxBytes: [], process: serviceAt(device, t.dstPort)!.process });
+      else if (owner !== "nc") nc.process = owner;
+      const vrf = vrfOfAddress(device, ip.dstIp);
+      if (vrf) nc.vrf = vrf;
       addConn(st, nc);
       sendSeg(ctx, device, nc, ["SYN", "ACK"]);
       return true;
@@ -332,7 +375,7 @@ export function tcpInput(ctx: SimContext, device: Device, frame: Frame): boolean
   if (payload.length > 0 && t.seq === c.rcvNxt && (c.state === "ESTABLISHED" || c.state === "FIN-WAIT-1" || c.state === "FIN-WAIT-2")) {
     c.rcvNxt = (c.rcvNxt + payload.length) >>> 0;
     if (!has("FIN")) sendSeg(ctx, device, c, ["ACK"]);
-    deliver(ctx, device, st, c, text(payload));
+    deliver(ctx, device, st, c, payload);
   }
 
   if (has("FIN") && ((t.seq + payload.length) >>> 0) === c.rcvNxt) {
@@ -358,9 +401,9 @@ export type ConnectResult =
   | { ok: false; reason: "refused" | "timeout" | "no-route" | "arp-failed" | "no-src-ip" | "iface-down" };
 
 /** Source address the kernel would pick for `dstIp` (egress interface's primary IPv4). */
-export function sourceFor(device: Device, dstIp: string): { ip?: string; reason?: "no-route" | "iface-down" | "no-src-ip" } {
-  if (isOwnAddress(device, dstIp)) return { ip: dstIp };
-  const m = longestPrefixMatch(device.routingTable, dstIp);
+export function sourceFor(device: Device, dstIp: string, vrf?: string): { ip?: string; reason?: "no-route" | "iface-down" | "no-src-ip" } {
+  if (isOwnAddress(device, dstIp, vrf)) return { ip: dstIp };
+  const m = longestPrefixMatch(device.routingTable, dstIp, vrf);
   if (!m) return { reason: "no-route" };
   const egress = findInterface(device, m.route.interfaceId);
   if (!egress || egress.adminState !== "up") return { reason: "iface-down" };
@@ -375,9 +418,21 @@ export function allocPort(device: Device): number {
   return p;
 }
 
+export interface ConnectOpts {
+  process?: string;
+  /** Bound source address. */
+  srcIp?: string;
+  vrf?: string;
+  /** The program gives up after this long, before TCP does. */
+  timeoutMs?: number;
+  /** Keep received data as bytes (conn.rxBytes), not as text. */
+  binary?: boolean;
+}
+
 /** connect(): SYN → (SYN-ACK → ACK) | RST | nothing. */
-export function tcpConnect(ctx: SimContext, device: Device, dstIp: string, dstPort: number): ConnectResult {
-  const src = sourceFor(device, dstIp);
+export function tcpConnect(ctx: SimContext, device: Device, dstIp: string, dstPort: number, o: ConnectOpts = {}): ConnectResult {
+  const route = sourceFor(device, dstIp, o.vrf);
+  const src = route.ip && o.srcIp ? { ip: o.srcIp } : route;
   if (!src.ip) return { ok: false, reason: src.reason! };
   const st = tcpStack(device);
   const lport = allocPort(device);
@@ -390,6 +445,9 @@ export function tcpConnect(ctx: SimContext, device: Device, dstIp: string, dstPo
     sndNxt: isn(src.ip, lport, dstIp, dstPort, ctx.now()),
     rcvNxt: 0,
     rx: "",
+    ...(o.process ? { process: o.process } : {}),
+    ...(o.vrf && o.vrf !== DEFAULT_VRF ? { vrf: o.vrf } : {}),
+    ...(o.binary ? { rxBytes: [] } : {}),
   };
   addConn(st, c);
   const r = sendSeg(ctx, device, c, ["SYN"]);
@@ -397,16 +455,16 @@ export function tcpConnect(ctx: SimContext, device: Device, dstIp: string, dstPo
     st.conns = st.conns.filter((x) => x !== c);
     return { ok: false, reason: r.reason === "arp-failed" ? "arp-failed" : "no-route" };
   }
-  retransmit(ctx, c);
+  retransmit(ctx, c, o.timeoutMs);
   if (c.state === "ESTABLISHED" || c.state === "CLOSE-WAIT" || c.state === "LAST-ACK") return { ok: true, conn: c };
   st.conns = st.conns.filter((x) => x !== c);
   return { ok: false, reason: c.reset ? "refused" : "timeout" };
 }
 
 /** write(): one PSH,ACK data segment. */
-export function tcpSend(ctx: SimContext, device: Device, c: TcpConn, data: string): void {
+export function tcpSend(ctx: SimContext, device: Device, c: TcpConn, data: string | number[], label?: string): void {
   if (c.state !== "ESTABLISHED" && c.state !== "CLOSE-WAIT") return;
-  sendSeg(ctx, device, c, ["PSH", "ACK"], bytes(data));
+  sendSeg(ctx, device, c, ["PSH", "ACK"], typeof data === "string" ? bytes(data) : data, label);
   retransmit(ctx, c);
 }
 
@@ -452,7 +510,7 @@ export function tcpSockets(device: Device): SocketRow[] {
     process: "nc",
   }));
   for (const c of st.conns) {
-    rows.push({ netid: "tcp", state: c.state === "ESTABLISHED" ? "ESTAB" : c.state, local: `${c.localIp}:${c.localPort}`, peer: `${c.remoteIp}:${c.remotePort}`, process: "nc" });
+    rows.push({ netid: "tcp", state: c.state === "ESTABLISHED" ? "ESTAB" : c.state, local: `${c.localIp}:${c.localPort}`, peer: `${c.remoteIp}:${c.remotePort}`, process: c.process ?? "nc" });
   }
   return rows;
 }

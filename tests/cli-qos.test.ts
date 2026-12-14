@@ -61,7 +61,7 @@ describe("sonic-cli QoS sub-modes", () => {
       "exit",
     ]);
     // recorded prompt before line 3 is the sub-view
-    expect(prompts).toContain("sw1(config-dscp-tc-map)#");
+    expect(prompts).toContain("sw1(config-dscp-tc-map-dmap)#");
     const map = qos(device).dscpTcMaps.find((m) => m.name === "dmap");
     expect(map?.entries).toEqual([
       { key: 10, value: 3 },
@@ -91,7 +91,7 @@ describe("sonic-cli QoS sub-modes", () => {
       "exit",
       "exit",
     ]);
-    expect(prompts).toContain("sw1(config-wred)#");
+    expect(prompts).toContain("sw1(config-wred-wp1)#");
     const wp = qos(device).wredPolicies.find((p) => p.name === "wp1");
     expect(wp?.colors).toEqual([{ color: "green", min: 1000, max: 2000, prob: 5 }]);
   });

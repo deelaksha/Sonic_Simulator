@@ -78,11 +78,17 @@ export function getStpPriority(dev: Device): number {
 /** Per-interface `spanning-tree …` config row (cp_stp.interfaces). */
 const stpIntf = (dev: Device, name: string) => cpList(dev, "stp", "interfaces").find((r) => r.ifname === name);
 
+/** STP is switched off by `no spanning-tree mode` (whole switch) or `no spanning-tree vlan <id>` (that VLAN). */
+export function stpDisabled(dev: Device, vid?: number): boolean {
+  if (cpGet(dev, "stp")?.mode === "none") return true;
+  return vid !== undefined && cpList(dev, "stp", "vlans").some((r) => Number(r.vlan) === vid && r.disabled === true);
+}
+
 const isUp = (i: NetInterface) => i.adminState === "up" && i.operState === "up";
 
 /** A bridge port STP runs on: a switchport that is not a LAG member, or a PortChannel; never routed/mgmt. */
 function isStpPort(sw: Device, i: NetInterface): boolean {
-  if (i.management || i.ipv4.length > 0) return false;
+  if (i.management || i.ipv4.length > 0 || stpIntf(sw, i.name)?.enable === false) return false;
   if (i.logical) return /^PortChannel\d+$/.test(i.name);
   return lagOf(sw, i) === undefined;
 }
@@ -93,6 +99,11 @@ function stpPortOf(sw: Device, i: NetInterface): NetInterface | undefined {
   const lag = lagOf(sw, i);
   if (lag === undefined) return i;
   return lag && isStpPort(sw, lag) ? lag : undefined;
+}
+
+/** Does this port exchange BPDUs? Not without STP, and not with `spanning-tree bpdufilter enable`. */
+function hearsBpdus(sw: Device, i: NetInterface, vid?: number): boolean {
+  return !stpDisabled(sw, vid) && isStpPort(sw, i) && stpIntf(sw, i.name)?.bpdu_filter !== "enable";
 }
 
 /** Format Bridge ID as <priority>.<mac> in lower-case hex. */
@@ -119,8 +130,10 @@ export function getBaseMac(dev: Device): string {
 /**
  * Compute the authoritative Spanning Tree topology for the network.
  * Returns a map of deviceId -> StpBridgeOper for all switches.
+ * A switch without STP has no STP ports: it forwards on all of them, and because it takes
+ * BPDUs to its CPU and does not pass them on, its neighbours do not see each other through it.
  */
-export function computeStp(state: NetworkState): Record<string, StpBridgeOper> {
+export function computeStp(state: NetworkState, vid?: number): Record<string, StpBridgeOper> {
   const switches = Object.values(state.devices).filter((d) => isSwitch(d.type) && d.state !== "down");
   const result: Record<string, StpBridgeOper> = {};
 
@@ -138,7 +151,7 @@ export function computeStp(state: NetworkState): Record<string, StpBridgeOper> {
     for (const iface of [...sw.interfaces.filter((i) => !i.logical), ...sw.interfaces.filter((i) => i.logical)]) {
       if (iface.management || (iface.logical && !isStpPort(sw, iface))) continue;
       const num = portNum++;
-      if (!isStpPort(sw, iface)) continue; // LAG member / routed port: not a bridge port
+      if (stpDisabled(sw, vid) || !isStpPort(sw, iface)) continue; // LAG member / routed port: not a bridge port
       const adminUp = iface.adminState === "up";
       const cost = stpIntf(sw, iface.name)?.cost;
       ports[iface.id] = {
@@ -194,6 +207,7 @@ export function computeStp(state: NetworkState): Record<string, StpBridgeOper> {
     const ifA = stpPortOf(devA, cabA);
     const ifB = stpPortOf(devB, cabB);
     if (!ifA || !ifB || !isUp(ifA) || !isUp(ifB)) continue;
+    if (!hearsBpdus(devA, ifA, vid) || !hearsBpdus(devB, ifB, vid)) continue; // the two ends do not know of each other
     const key = `${devA.id}/${ifA.id}|${devB.id}/${ifB.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -373,8 +387,8 @@ export function computeStp(state: NetworkState): Record<string, StpBridgeOper> {
 }
 
 /** Get the operational STP status for a bridge. */
-export function getStpBridgeOper(state: NetworkState, dev: Device): StpBridgeOper {
-  const all = computeStp(state);
+export function getStpBridgeOper(state: NetworkState, dev: Device, vid?: number): StpBridgeOper {
+  const all = computeStp(state, vid);
   return (
     all[dev.id] ?? {
       deviceId: dev.id,
@@ -409,17 +423,16 @@ function hasSwitchLoop(state: NetworkState): boolean {
   return false;
 }
 
-/** Get the STP forwarding/blocking state of a port. Returns FORWARDING if STP not active. */
-export function getStpPortState(sw: Device, interfaceId: string, state?: NetworkState): StpPortState {
-  if (!isSwitch(sw.type)) return "FORWARDING";
-  if (!state) return "FORWARDING";
+/** Get the STP forwarding/blocking state of a port (in a VLAN). Returns FORWARDING if STP not active. */
+export function getStpPortState(sw: Device, interfaceId: string, state?: NetworkState, vid?: number): StpPortState {
+  if (!isSwitch(sw.type) || !state || stpDisabled(sw, vid)) return "FORWARDING";
   // Without a loop between switches nothing can be blocked, so the election (which looks at every
   // port of the network, for every port of every flooded frame) is not needed.
   const iface = sw.interfaces.find((i) => i.id === interfaceId);
   if (iface && sw.state !== "down" && !hasSwitchLoop(state)) {
     return isStpPort(sw, iface) && iface.adminState !== "up" ? "BLOCKING" : "FORWARDING";
   }
-  const bridgeOper = getStpBridgeOper(state, sw);
+  const bridgeOper = getStpBridgeOper(state, sw, vid);
   const p = bridgeOper.ports[interfaceId];
   return p ? p.state : "FORWARDING";
 }
@@ -478,7 +491,7 @@ function bpduGuardTrips(ctx: SimContext, device: Device, iface: NetInterface, no
 export const stpDaemon: ControlDaemon = {
   id: "stp",
   nextDue(device: Device, nowMs: number): number | undefined {
-    if (!isSwitch(device.type) || device.state === "down") return undefined;
+    if (!isSwitch(device.type) || device.state === "down" || stpDisabled(device)) return undefined;
     // Pure routed L3 switches with no L2 switchports do not run STP BPDUs
     const hasL2 = device.interfaces.some((i) => !i.management && !i.logical && i.ipv4.length === 0);
     if (!hasL2) return undefined;
@@ -521,7 +534,7 @@ export const stpDaemon: ControlDaemon = {
       // BPDU guard: the bridge at the far end sends BPDUs on this link (every RSTP
       // port proposes on link-up, whatever role it settles in) → guard trips.
       if (port.peerDeviceId && bpduGuardTrips(ctx, device, iface, nowMs)) continue;
-      if (port.role === "Designated" && port.state === "FORWARDING") {
+      if (port.role === "Designated" && port.state === "FORWARDING" && hearsBpdus(device, iface)) {
         const bpdu = buildBpduFrame(device, iface, oper);
         ctx.emit({
           type: "STP_BPDU_SENT",
@@ -544,7 +557,7 @@ export const stpDaemon: ControlDaemon = {
     if (!isSwitch(device.type)) return false;
     if (frame.ethernet.dstMac.toUpperCase() !== STP_MULTICAST_MAC && !frame.stp) return false;
 
-    if (frame.stp) {
+    if (frame.stp && hearsBpdus(device, lagOf(device, ingress) || ingress)) {
       bumpBpdu(device, ingress.name, "rx");
       if (bpduGuardTrips(ctx, device, lagOf(device, ingress) || ingress, ctx.wallNow())) return true;
       ctx.emit({

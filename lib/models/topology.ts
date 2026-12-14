@@ -2,7 +2,8 @@
  * Topology + whole-network state (spec §34, §61). This is the single source of
  * truth: the store, terminal, engine, and UI all read/write this shape.
  */
-import { Device, findInterface } from "./device";
+import { Device, findInterface, isSwitch } from "./device";
+import { NetInterface } from "./interface";
 
 export type LinkState = "up" | "down";
 
@@ -58,6 +59,13 @@ export function getPeer(
   return { endpoint, connection: conn };
 }
 
+/**
+ * A port that breakout changed links only with a switch port of the same speed.
+ * NICs of hosts and routers have no speed setting in the lab: they follow the switch.
+ */
+const speedFits = (d: Device, i: NetInterface, pd: Device, p: NetInterface) =>
+  (i.subport === undefined && p.subport === undefined) || !isSwitch(d.type) || !isSwitch(pd.type) || i.management || p.management || i.speed === p.speed;
+
 /** Recompute an interface's operational state from admin state + link presence. */
 function refreshOperState(state: NetworkState, deviceId: string, interfaceId: string): void {
   const dev = state.devices[deviceId];
@@ -68,7 +76,8 @@ function refreshOperState(state: NetworkState, deviceId: string, interfaceId: st
   const peerEp = conn && (conn.a.deviceId === deviceId && conn.a.interfaceId === interfaceId ? conn.b : conn.a);
   const peerDev = peerEp && state.devices[peerEp.deviceId];
   const peer = peerDev && findInterface(peerDev, peerEp!.interfaceId);
-  iface.operState = conn && conn.state === "up" && iface.adminState === "up" && (!peer || peer.adminState === "up") ? "up" : "down";
+  const carrier = !peer || (peer.adminState === "up" && speedFits(dev, iface, peerDev!, peer));
+  iface.operState = conn && conn.state === "up" && iface.adminState === "up" && carrier ? "up" : "down";
 }
 
 /** Recompute carrier on both ends of the cable attached to an interface. */

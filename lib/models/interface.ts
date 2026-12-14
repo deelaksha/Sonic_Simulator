@@ -43,6 +43,10 @@ export interface NetInterface {
   duplex: Duplex;
   /** Configured MTU; unset = the platform default (lib/models/mtu.ts mtuOf). */
   mtu?: number;
+  /** Text of the operator (PORT|VLAN|PORTCHANNEL|LOOPBACK|MGMT_PORT description). */
+  description?: string;
+  /** Port of a cage that is not in its default breakout mode: 1..n for child ports, 0 = undivided (lib/models/port-breakout.ts). */
+  subport?: number;
   /** Proxy ARP, between interfaces and within one (intfmgrd sets proxy_arp and proxy_arp_pvlan). */
   proxyArp?: boolean;
   vlan: InterfaceVlanConfig;

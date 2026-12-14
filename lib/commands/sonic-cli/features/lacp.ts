@@ -26,6 +26,7 @@ import { Device, interfaceByName } from "../../../models/device";
 import { NetInterface } from "../../../models/interface";
 import { lagEntry, lagId, LacpState, MIN_LINKS } from "../../sonic/lacp";
 import { lacpRuntime, lagConfigs } from "../../../protocols/lacp-daemon";
+import { countersDb } from "../../../protocols/flex-counters";
 
 registerModal({
   id: "lacp",
@@ -110,6 +111,7 @@ function showDetail(d: Device, name: string): OutputLine[] {
   const out: string[] = [
     `${name} is ${pc.adminState}, line protocol is ${pc.operState}, mode ${lag.static ? "static" : "LACP"}`,
     `Hardware is PortChannel, address is ${mac}`,
+    ...(pc.description ? [`Description: ${pc.description}`] : []),
     `Minimum number of links to bring PortChannel up is ${lag.minLinks ?? 1}`,
   ];
   if (pc.ipv4.length) out.push(`IPV4 address is ${pc.ipv4.map((a) => `${a.address}/${a.prefix}`).join(",")}`);
@@ -128,7 +130,8 @@ function showDetail(d: Device, name: string): OutputLine[] {
       out.push(`LACP Actor port ${p.actor.port}  address ${p.actor.system.toLowerCase()} key ${p.actor.key}`);
       out.push(`LACP Partner port ${p.partner.port}  address ${p.partner.system.toLowerCase()} key ${p.partner.key}`);
     }
-    const sum = (f: (s: NetInterface["statistics"]) => number) => members.reduce((s, m) => s + f(interfaceByName(d, m)!.statistics), 0);
+    const db = countersDb(d);
+    const sum = (f: (s: NetInterface["statistics"]) => number) => members.reduce((s, m) => s + f(interfaceByName(db, m)!.statistics), 0);
     const inB = sum((s) => s.rxBroadcast ?? 0);
     const inM = sum((s) => s.rxMulticast ?? 0);
     const outB = sum((s) => s.txBroadcast ?? 0);

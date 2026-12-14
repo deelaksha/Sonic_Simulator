@@ -1,97 +1,73 @@
 /**
- * Dynamic Port Breakout (DPB) — CONFIG-PLANE feature (no engine backend; store + show).
+ * Dynamic port breakout, KLISH (data/device-capture/klish-xml/dynamic_port_breakout.xml,
+ * ../port_breakout.xml). The work is done by lib/sonicdb/breakout.ts, as for the Click
+ * `config interface breakout`.
  *
- *   sonic(config)# interface breakout port <slot/port> mode <mode>
- *                                        [total-lane-count <n>] [owner <name>]   store
- *   sonic(config)# no interface breakout port <slot/port>                        clear
- *   sonic(config)# auto-breakout                                                 global enable
- *   sonic(config)# no auto-breakout                                              global disable
- *   sonic# show interface breakout [port <slot/port> | detail]                   render stored
- *   sonic# show interface breakout modes|resources|dependencies port <p>         not simulated
- *
- * Mirrors CONFIG_DB BREAKOUT_CFG|<ifname> (brkout_mode, lane_count, breakout-owner)
- * and DEVICE_METADATA|localhost auto-breakout — see
- * data/device-capture/klish-xml/dynamic_port_breakout.xml. Config is stored per
- * front-panel port and rendered back exactly as configured — nothing fabricated.
- *
- * KLISH DISPATCH NOTE: the per-port command lives in configure-view keyed on the
- * shared "interface" first token (`interface breakout port ... mode ...`). The
- * modal core (lib/commands/sonic-cli.ts) special-cases the bare "interface"
- * keyword for per-interface sub-view entry BEFORE consulting feature handlers, so
- * in the live CLI a raw `interface breakout ...` line is caught there. This handler
- * is written to the registry contract (returns null for any non-breakout
- * "interface" line) and is exercised through runModalHandlers, exactly as the core
- * dispatches configure-view feature commands (cf. features/port_media_fec.ts).
- * `auto-breakout` is a distinct keyword and dispatches normally.
- *
- * DATA-PLANE: the actual breakout operation the box performs (creating/removing the
- * derived member interfaces, the DPB state-machine Status transitions, per-platform
- * supported modes and resource limits) is NOT simulated — only CONFIG_DB state is
- * modelled, so operational columns render "-".
+ *   sonic(config)# interface breakout port <slot/port>|<Ethernet0> mode <mode>
+ *                                        [total-lane-count <n>] [owner <name>] [force]
+ *   sonic(config)# no interface breakout port <slot/port> [force]    back to the default mode
+ *   sonic(config)# auto-breakout | no auto-breakout                  stored: optics are not simulated
+ *   sonic# show interface breakout [port <slot/port> | detail]
+ *   sonic# show interface breakout modes|dependencies                in interface-show.ts
  */
-import { OutputLine, line, err, muted } from "../../types";
+import { CommandContext, OutputLine, line, err, muted } from "../../types";
 import { registerModal } from "../registry";
-import { cpSet, cpUnset, cpGet, cpUpsert, cpRemove, cpList } from "../config-plane";
+import { cpSet, cpUnset, cpGet } from "../config-plane";
+import { BREAKOUT_KEY, BreakoutStore, cages, findMode, plainModes } from "../../../models/port-breakout";
+import { peekFeatureState } from "../../../models/feature-state";
+import { breakOut } from "../../../sonicdb/breakout";
+import { ONE_LANE } from "../../sonic/interface";
 
 const ID = "dynamic_port_breakout";
 
-// DPB_MODE ptype (sonic_types.xml): the platform-supported breakout modes.
-const MODES = [
-  "1x800G", "2x400G", "1x400G", "4x200G", "2x200G", "1x200G",
-  "8x100G", "4x100G", "2x100G", "1x100G", "8x50G", "4x50G", "2x50G", "1x50G",
-  "2x40G", "1x40G", "8x25G", "4x25G", "2x25G", "1x25G", "8x10G", "4x10G", "2x10G", "1x10G",
-];
+const cageOf = (ctx: CommandContext, port: string) =>
+  cages(ctx.device).find((c) => port === `1/${c.index}` || port.toLowerCase() === c.parent.toLowerCase());
 
-interface Brk {
-  port: string;
-  mode: string;
-  lanecount?: string;
-  owner?: string;
-}
-
-const inProgress = (port: string) =>
-  `Dynamic Port Breakout in-progress, use 'show interface breakout port ${port}' to check status.`;
-
-// configure-view: `interface breakout port <slot/port> mode <mode> ...` / `no ...`.
 registerModal({
   id: ID,
   views: ["configure-view"],
   keywords: ["interface"],
   run({ isNo, args, ctx }) {
     if (args[0]?.toLowerCase() !== "breakout") return null; // not ours (interface <name>, media-fec, ...)
-    if (args[1]?.toLowerCase() !== "port" || !args[2])
-      return { output: [err("% usage: interface breakout port <slot/port> mode <mode> [total-lane-count <n>] [owner <name>]")] };
-    const port = args[2];
-    if (!/^\d+\/\d+$/.test(port)) return { output: [err("% front-panel port must be in slot/port format (e.g. 1/1)")] };
+    const t = args.slice(args[1]?.toLowerCase() === "port" ? 2 : 1);
+    const port = t[0];
+    if (!port) return { output: [err("% Error: Incomplete command")] };
+    const cage = cageOf(ctx, port);
+    if (!cage) return { output: [err(`%Error: ${port} is not a breakout capable port`)] };
+    const opt = (k: string) => t.slice(1).findIndex((x) => x.toLowerCase() === k) + 1;
 
-    if (isNo) {
-      cpRemove(ctx.device, ID, "ports", "port", port);
-      return { output: [muted(inProgress(port))] };
-    }
-
-    if (args[3]?.toLowerCase() !== "mode" || !args[4]) return { output: [err("% breakout mode required")] };
-    const mode = MODES.find((m) => m.toLowerCase() === args[4].toLowerCase());
-    if (!mode) return { output: [err(`% breakout mode must be one of ${MODES.join(" ")}`)] };
-
-    const item: Brk = { port, mode };
-    for (let i = 5; i < args.length; ) {
-      const kw = args[i].toLowerCase();
-      const val = args[i + 1];
-      if (kw === "total-lane-count") {
-        const n = Number(val);
-        if (!Number.isInteger(n) || n < 1 || n > 32) return { output: [err("% total-lane-count must be an integer 1-32")] };
-        item.lanecount = String(n);
-        i += 2;
-      } else if (kw === "owner") {
-        if (!val) return { output: [err("% owner requires a name")] };
-        item.owner = val;
-        i += 2;
-      } else {
-        i += 1; // ignore stray token
+    let mode = cage.modes[0];
+    if (!isNo) {
+      const typed = opt("mode") ? t[opt("mode") + 1] : undefined;
+      if (!typed) return { output: [err("% Error: Incomplete command")] };
+      const found = findMode(cage, typed);
+      if (!found) {
+        const text = `%Error: Invalid breakout mode "${typed}" for port ${port}. Supported modes: ${plainModes(cage.modes).join(", ")}`;
+        return { output: [err(text), ...(cage.lanes === 1 ? [muted(ONE_LANE)] : [])] };
       }
+      mode = found.toLowerCase().startsWith(typed.toLowerCase()) ? found : typed.toUpperCase().replace("X", "x");
+      const lanes = opt("total-lane-count") || opt("num-lanes");
+      if (lanes && Number(t[lanes + 1]) !== cage.lanes) return { output: [err(`%Error: Port ${port} has ${cage.lanes} lanes`)] };
     }
-    cpUpsert(ctx.device, ID, "ports", item as unknown as Record<string, unknown>, "port");
-    return { output: [muted(inProgress(port))] };
+    if (mode === cage.mode) return { output: [] };
+    const r = breakOut(ctx.device, ctx.network, cage, mode, opt("force") > 0);
+    if ("deps" in r)
+      return {
+        output: [
+          err(`%Error: Port ${port} has dependent configurations:`),
+          ...r.deps.map((d) => line(d)),
+          line(`Remove them, or add 'force' to the command. See 'show interface breakout dependencies port ${port}'.`),
+        ],
+      };
+    const owner = opt("owner") ? t[opt("owner") + 1] : undefined;
+    const entry = peekFeatureState<BreakoutStore>(ctx.device, BREAKOUT_KEY)?.[cage.parent];
+    if (owner && entry) entry.owner = owner;
+    return {
+      output: [
+        muted(`Dynamic Port Breakout in-progress, use 'show interface breakout port ${port}' to check status.`),
+        ...r.uncabled.map((c) => muted(`(simulator) Cable ${c} was taken out: its lanes have no port of their own now.`)),
+      ],
+    };
   },
 });
 
@@ -106,11 +82,11 @@ registerModal({
       return { output: [] };
     }
     cpSet(ctx.device, ID, "auto_breakout", "ENABLE");
-    return { output: [] };
+    return { output: [muted("(simulator) saved, but not simulated: ports do not break out by the inserted optics")] };
   },
 });
 
-// enable-view: `show interface breakout [port <p> | detail]` renders stored config.
+// enable-view: `show interface breakout [port <p> | detail]`.
 registerModal({
   id: `${ID}-show`,
   views: ["enable-view"],
@@ -118,49 +94,35 @@ registerModal({
   run({ args, ctx }) {
     if (args[0]?.toLowerCase() !== "interface" || args[1]?.toLowerCase() !== "breakout") return null; // not ours
     const sub = (args[2] ?? "").toLowerCase();
+    if (sub === "modes" || sub === "dependencies") return null; // interface-show
+    if (sub === "resources") return { output: [muted("show interface breakout resources: the port limits of the chip are not simulated.")] };
 
-    // modes / dependencies: interface-show renders them from the port speeds / live config.
-    if (sub === "modes" || sub === "dependencies") return null;
-    // Platform resource limits — not fabricated.
-    if (sub === "resources") {
-      return { output: [muted(`show interface breakout ${sub}: platform/operational data not simulated in this lab.`)] };
-    }
-
-    const ports = cpList(ctx.device, ID, "ports") as unknown as Brk[];
-    const list = sub === "port" && args[3] ? ports.filter((p) => p.port === args[3]) : ports;
-
+    const st = peekFeatureState<BreakoutStore>(ctx.device, BREAKOUT_KEY) ?? {};
+    const port = sub === "port" ? args[3] : undefined;
+    const list = cages(ctx.device).filter((c) => (port ? port === `1/${c.index}` : st[c.parent]));
     const auto = cpGet(ctx.device, ID)?.auto_breakout;
     const header: OutputLine[] = auto ? [line(`Auto-breakout: ${auto}`)] : [];
-
     if (!list.length) return { output: [...header, muted("No port breakout configured")] };
 
-    const cell = (v: unknown) => (v === undefined || v === "" ? "-" : String(v));
-
-    if (sub === "detail") {
-      const dash = "-".repeat(47);
-      const out: OutputLine[] = [
+    const dash = line("-".repeat(47));
+    if (sub === "detail")
+      return {
+        output: [
+          ...header,
+          dash,
+          line("Port".padEnd(6) + "Breakout Mode".padEnd(15) + "Lanes".padEnd(8) + "Owner"),
+          dash,
+          ...list.map((c) => line(`1/${c.index}`.padEnd(6) + c.mode.padEnd(15) + String(c.lanes).padEnd(8) + (st[c.parent].owner ?? "-"))),
+        ],
+      };
+    return {
+      output: [
         ...header,
-        line(dash),
-        line("Port".padEnd(6) + "Breakout Mode".padEnd(15) + "Lanes".padEnd(8) + "Owner"),
-        line(dash),
-      ];
-      for (const p of list) {
-        out.push(line(cell(p.port).padEnd(6) + cell(p.mode).padEnd(15) + cell(p.lanecount).padEnd(8) + cell(p.owner)));
-      }
-      return { output: out };
-    }
-
-    // Golden `show interface breakout` layout; Status/Interfaces are operational (not simulated).
-    const dash = "-".repeat(47);
-    const out: OutputLine[] = [
-      ...header,
-      line(dash),
-      line("Port".padEnd(6) + "Breakout Mode".padEnd(15) + "Status".padEnd(14) + "Interfaces"),
-      line(dash),
-    ];
-    for (const p of list) {
-      out.push(line(cell(p.port).padEnd(6) + cell(p.mode).padEnd(15) + "-".padEnd(14) + "-"));
-    }
-    return { output: out };
+        dash,
+        line("Port".padEnd(6) + "Breakout Mode".padEnd(15) + "Status".padEnd(14) + "Interfaces"),
+        dash,
+        ...list.flatMap((c) => c.ports.map((p, k) => line((k ? " ".repeat(35) : `1/${c.index}`.padEnd(6) + c.mode.padEnd(15) + "Completed".padEnd(14)) + p.name))),
+      ],
+    };
   },
 });

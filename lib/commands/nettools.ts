@@ -444,20 +444,22 @@ export const arpingCommand: CommandHandler = {
       const r = ctx.runSim((sim) => {
         const start = sim.wallNow();
         sim.transmit(dev.id, iface.id, buildArpRequest(iface.mac, srcIp, target, unicast ? peerMac : undefined));
-        const rep = sim.captures.find(
+        const reps = sim.captures.filter(
           (c) => c.deviceId === dev.id && c.interfaceId === iface.id && c.dir === "rx" && c.frame.arp?.op === "reply" && c.frame.arp.senderIp === target && c.frame.arp.targetIp === srcIp,
         );
-        return rep ? { mac: rep.frame.arp!.senderMac, rtt: rep.timeMs - start } : undefined;
+        return reps.map((rep) => ({ mac: rep.frame.arp!.senderMac, rtt: rep.timeMs - start }));
       });
       collect(events, r.events);
       sent += 1;
       if (!unicast) bcast += 1;
-      if (r.value) {
+      // Two hosts with the address: both replies are shown, and the last sender gets the unicast probes.
+      const replies = dad || o.o.has("f") ? r.value.slice(0, 1) : r.value;
+      for (const { mac, rtt } of replies) {
         received += 1;
-        peerMac = r.value.mac;
-        out.push(line(`Unicast reply from ${target} [${normalizeMac(r.value.mac).toUpperCase()}]  ${r.value.rtt.toFixed(3)}ms`, "success"));
-        if (dad || o.o.has("f")) break;
+        peerMac = mac;
+        out.push(line(`Unicast reply from ${target} [${normalizeMac(mac).toUpperCase()}]  ${rtt.toFixed(3)}ms`, "success"));
       }
+      if (replies.length && (dad || o.o.has("f"))) break;
     }
     out.push(line(`Sent ${sent} probes (${bcast} broadcast(s))`));
     out.push(line(`Received ${received} response(s)`));

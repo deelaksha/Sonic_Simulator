@@ -20,6 +20,7 @@ import { bgpCommand } from "./bgpctl";
 import { configCommand, showCommand } from "./sonic";
 import { sonicClearCommand } from "./sonic/arpnd";
 import { aclshowCommand } from "./sonic/acl";
+import { counterpollCommand } from "./sonic/qoscounterpoll";
 import { sonicDbCliCommand, redisCliCommand } from "./sonicdb";
 import { dockerCommand } from "./docker";
 import { loggerCommand } from "./logger";
@@ -28,6 +29,8 @@ import { ncCommand, hping3Command, arpingCommand, mtrCommand } from "./nettools"
 import { SNMP_CLIENT_COMMANDS } from "./snmpclient";
 import { ssCommand } from "./ss";
 import { curlCommand } from "./curl";
+import { lastCommand, sshCommand, sshpassCommand } from "./ssh";
+import { freeradiusCommand, tacPlusCommand } from "./aaa-servers";
 import { trafficCommand } from "./traffic";
 import { mcastCommand } from "./mcast";
 import { mclagdctlCommand } from "./mclagdctl";
@@ -72,6 +75,7 @@ const helpCommand: CommandHandler = {
 
 export const COMMANDS: CommandHandler[] = [
   aclshowCommand,
+  counterpollCommand,
   sonicDbCliCommand,
   redisCliCommand,
   dockerCommand,
@@ -100,6 +104,11 @@ export const COMMANDS: CommandHandler[] = [
   ifconfigCommand,
   ssCommand,
   curlCommand,
+  sshCommand,
+  sshpassCommand,
+  lastCommand,
+  tacPlusCommand,
+  freeradiusCommand,
   trafficCommand,
   mcastCommand,
   mclagdctlCommand,

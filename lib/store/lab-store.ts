@@ -37,7 +37,6 @@ import { parseLabFile } from "./lab-file";
 import { packetHops } from "../switch3d/model";
 import { ConfigChange, configHome, diffConfig, projectConfig } from "./config-changes";
 
-const CONFIG_CHANGE_LIMIT = 500;
 let configChangeSeq = 0;
 /** Higher than any in the list, also when that came from a saved lab or from another tab. */
 const nextConfigChangeId = () => (configChangeSeq = Math.max(configChangeSeq, useLabStore.getState().configChanges.at(-1)?.id ?? 0) + 1);
@@ -848,7 +847,7 @@ export const useLabStore = create<LabState>((set, get) => {
     const { network, configChanges } = get();
     const [was, is] = [network.devices[deviceId], next.devices[deviceId]];
     const changes = was && is ? diffConfig(projectConfig(was), projectConfig(is), { deviceId, deviceName: is.name, command: `${what}  (set in the inspector)`, ts: Date.now(), inConfigMode: false, output: [], db: configHome(is) }, nextConfigChangeId) : [];
-    set({ network: next, configChanges: [...configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) });
+    set({ network: next, configChanges: appendChanges(configChanges, changes, was, is) });
   };
   /** Open a ready-made lab: how it starts is not something to undo, to save or to list as a change. */
   const opened = (load: () => void) => {
@@ -1200,7 +1199,7 @@ export const useLabStore = create<LabState>((set, get) => {
     if (changes.some((c) => c.kind !== "fail")) remember(); // a configuration command is an undo step
     // Side effects only — the shell renders the output itself (possibly streamed).
     set({
-      configChanges: changes.length ? [...state.configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) : state.configChanges,
+      configChanges: appendChanges(state.configChanges, changes, state.network.devices[deviceId], device, stack.length > 0),
       network: draft,
       captures: captures.slice(-CAPTURE_LIMIT),
       events: events ?? state.events,
@@ -1247,7 +1246,7 @@ export const useLabStore = create<LabState>((set, get) => {
     }
     const changes = diffConfig(before, projectConfig(device), { deviceId, deviceName: device.name, command: `${lines.join(" ; ")}  (applied from the GUI)`, ts: Date.now(), inConfigMode: true, output: errors, db: configHome(device) }, nextConfigChangeId);
     if (changes.some((c) => c.kind !== "fail")) remember();
-    set({ network: draft, configChanges: changes.length ? [...get().configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) : get().configChanges });
+    set({ network: draft, configChanges: appendChanges(get().configChanges, changes, get().network.devices[deviceId], device, true) });
     if (!opts?.silent) get().appendTerminal(deviceId, transcript);
     return errors;
   },

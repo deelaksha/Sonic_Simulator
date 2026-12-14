@@ -15,6 +15,7 @@ import { NetInterface } from "../models/interface";
 import { Oid, SnmpValue, VarBind, bytesToString, oidCompare, str } from "./snmp-ber";
 import { AgentRuntime } from "./snmp-config";
 import { portDiscards } from "../control/drops";
+import { countersDb } from "./flex-counters";
 
 // ------------------------------------------------------------------ names
 
@@ -308,7 +309,8 @@ export function sysDescr(device: Device): string {
 const BIG = (n: number) => BigInt(Math.max(0, Math.floor(n)));
 
 /** Build the full, sorted MIB view the agent serves right now. */
-export function buildMib(device: Device, rt: AgentRuntime, nowMs: number): MibRow[] {
+export function buildMib(chip: Device, rt: AgentRuntime, nowMs: number): MibRow[] {
+  const device = countersDb(chip, nowMs); // sonic-snmpagent reads COUNTERS_DB
   const rows: MibRow[] = [];
   const ticks = Math.max(0, Math.floor((nowMs - rt.startedAt) / 10));
   const sys = (n: number, value: SnmpValue) => rows.push({ oid: [...o(SYS), n, 0], value });
@@ -380,7 +382,7 @@ export function buildMib(device: Device, rt: AgentRuntime, nowMs: number): MibRo
       { type: "gauge32", value: iface.speed },
       { type: "integer", value: 1 }, // ifPromiscuousMode true(1)
       { type: "integer", value: 1 }, // ifConnectorPresent true(1)
-      str(""), // ifAlias = PORT description, empty if unset (rfc2863.py:204-221)
+      str((!mgmt && !iface.logical && iface.description) || ""), // ifAlias = PORT description; empty for LAG, VLAN and eth0 (rfc2863.py:204-221)
       { type: "timeticks", value: 0 },
     ];
     x.forEach((value, i) => rows.push({ oid: [...o(IFX), i + 1, row], value }));

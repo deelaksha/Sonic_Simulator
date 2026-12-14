@@ -19,7 +19,7 @@ registerModal({
   id: "interface",
   views: ["configure-if-view", "configure-vlan-view", "configure-lag-view", "configure-lo-view"],
   keywords: ["switchport", "shutdown", "ip", "mtu", "description", "speed", "mac"],
-  run({ ctx, head, isNo, args, ifname, delegate }) {
+  run({ ctx, head, isNo, args, raw, ifname, delegate }) {
     const name = ifname ?? "";
     const isVlan = name.startsWith("Vlan");
 
@@ -84,7 +84,19 @@ registerModal({
     }
     if (head === "speed" && !isNo && /^\d+$/.test(args[0] ?? "")) return { output: delegate(`config interface speed ${name} ${args[0]}`) };
 
-    if (["description", "speed", "mac"].includes(head)) {
+    if (head === "description") {
+      // interface.xml: PORT / VLAN / PORTCHANNEL / LOOPBACK / MGMT_PORT description (string, 0..255).
+      const iface = ctx.device.interfaces.find((i) => i.name === name);
+      if (!iface) return null;
+      const text = raw.trim().replace(/^description\s*/i, "").replace(/^"(.*)"$/, "$1");
+      if (!isNo && !text) return { output: [err("% Error: Incomplete command")] };
+      if (text.length > 255) return { output: [err("%Error: description is longer than 255 characters")] };
+      if (isNo) delete iface.description;
+      else iface.description = text;
+      return { output: [] };
+    }
+
+    if (["speed", "mac"].includes(head)) {
       return { output: [muted(`(${head} is not modelled yet)`)] };
     }
     return null;

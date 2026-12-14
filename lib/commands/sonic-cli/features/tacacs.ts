@@ -8,12 +8,15 @@
  *   tacacs-server key <secret> [encrypted]                          global shared secret
  * Delegates to the tested Click `config tacacs add/delete/timeout/authtype/passkey`.
  *
- * Skipped (no `config tacacs` equivalent): `tacacs-server source-interface`, and the
- * global unset forms `no tacacs-server {timeout,auth-type,key,source-interface}` —
- * the Click layer can only set global values, not clear them.
+ * `no tacacs-server {timeout,auth-type,key}` is `config tacacs default ...`.
+ * `[no] tacacs-server source-interface <if>` writes TACPLUS|global src_intf, which
+ * Click has no command for.
  */
-import { err, muted } from "../../types";
+import { err } from "../../types";
 import { registerModal } from "../registry";
+import { featureState } from "../../../models/feature-state";
+import type { TacacsState } from "../../sonic/tacacs";
+import { ifArg } from "./klish-show-util";
 
 /** KLISH `port <n> timeout <n> key <k> [encrypted] type <t> priority <n> vrf mgmt` -> `config tacacs add` flags. */
 function buildHostOpts(rest: string[]): string {
@@ -36,7 +39,7 @@ registerModal({
   id: "tacacs",
   views: ["configure-view"],
   keywords: ["tacacs-server"],
-  run({ isNo, args, delegate }) {
+  run({ ctx, isNo, args, delegate }) {
     const sub = args[0]?.toLowerCase() ?? "";
 
     if (sub === "host") {
@@ -47,25 +50,34 @@ registerModal({
     }
 
     if (sub === "timeout") {
-      if (isNo) return { output: [muted("(no tacacs-server timeout: global timeout cannot be unset via config tacacs)")] };
+      if (isNo) return { output: delegate("config tacacs default timeout") };
       if (!args[1]) return { output: [err("% timeout value required.")] };
       return { output: delegate(`config tacacs timeout ${args[1]}`) };
     }
 
     if (sub === "auth-type") {
-      if (isNo) return { output: [muted("(no tacacs-server auth-type: global auth-type cannot be unset via config tacacs)")] };
+      if (isNo) return { output: delegate("config tacacs default authtype") };
       if (!args[1]) return { output: [err("% auth-type value required.")] };
       return { output: delegate(`config tacacs authtype ${args[1]}`) };
     }
 
     if (sub === "key") {
-      if (isNo) return { output: [muted("(no tacacs-server key: global key cannot be unset via config tacacs)")] };
+      if (isNo) return { output: delegate("config tacacs default passkey") };
       if (!args[1]) return { output: [err("% key value required.")] };
       return { output: delegate(`config tacacs passkey ${args[1]}`) };
     }
 
     if (sub === "source-interface") {
-      return { output: [muted("(tacacs-server source-interface is not modelled — no config tacacs equivalent)")] };
+      const st = featureState<TacacsState>(ctx.device, "tacacs", () => ({ servers: [], globalKey: undefined, authType: undefined, timeout: undefined }));
+      if (isNo) {
+        delete st.sourceInterface;
+        return { output: [] };
+      }
+      const name = ifArg(args, 1)?.name.replace(/^Management0$/, "eth0"); // the management port of the model is eth0
+      if (!name) return { output: [err("% source interface required.")] };
+      if (!ctx.device.interfaces.some((i) => i.name === name)) return { output: [err(`% Interface ${name} does not exist.`)] };
+      st.sourceInterface = name;
+      return { output: [] };
     }
 
     return null;

@@ -87,9 +87,9 @@ describe("show system …", () => {
     expect(cpu).toMatch(/^CPU-ALL +\d+ +\d+ +\d+$/m);
     expect(cpu).toMatch(/^CPU-3 +\d+ +\d+ +\d+$/m);
     run("configure terminal");
-    run("system resource-stats-polling-interval 30");
+    run("system resource-stats-polling-interval 150");
     run("end");
-    expect(run("show system cpu")).toMatch(/^Polling Interval: 30\.0 seconds/);
+    expect(run("show system cpu")).toMatch(/^Polling Interval: 150\.0 seconds/);
   });
 
   it("show system status / config-update-time / vlan reserved", () => {

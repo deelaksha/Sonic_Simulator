@@ -6,7 +6,7 @@
 import { NetworkState } from "../models/topology";
 import { Device } from "../models/device";
 import { Route } from "../models/route";
-import { Simulation } from "../engine";
+import { Simulation, SimEvent } from "../engine";
 import { execute, CommandContext } from "../commands";
 import { enterSonicCli, runSonicCli } from "../commands/sonic-cli";
 
@@ -17,6 +17,8 @@ export interface CheckCtx {
   /** One-shot IPv4 ping on a copy of the network. */
   ping(from: string, ip: string): boolean;
   ping6(from: string, ip: string): boolean;
+  /** Everything that happened during one IPv4 ping on a copy of the network. */
+  trace(from: string, ip: string): SimEvent[];
   /** Output of a Linux/Click command run on a copy (e.g. `show ip route`). */
   shell(device: string, cmd: string): string;
   /** Output of a KLISH exec-mode command run on a copy. */
@@ -54,6 +56,12 @@ export function makeCheckCtx(net: NetworkState, typedLines: Record<string, strin
     dev: (name) => byName(net, name),
     ping: (from, ip) => withCopy((copy) => new Simulation(copy, { wallBase: wallNow }).runPing(byName(copy, from).id, ip, { count: 1 }).received > 0),
     ping6: (from, ip) => withCopy((copy) => new Simulation(copy, { wallBase: wallNow }).runPing6(byName(copy, from).id, ip, { count: 1 }).received > 0),
+    trace: (from, ip) =>
+      withCopy((copy) => {
+        const sim = new Simulation(copy, { wallBase: wallNow });
+        sim.runPing(byName(copy, from).id, ip, { count: 1 });
+        return sim.events;
+      }),
     shell: (device, cmd) => run(device, cmd, false),
     klish: (device, cmd) => run(device, cmd, true),
     route: (device, prefix, vrf = "default") => {

@@ -10,6 +10,11 @@
  *                       ticket describes only the symptom. Solved when every
  *                       objective holds at the same time (no latching).
  *
+ * A troubleshooting mission also says what is expected, which commands show the
+ * fault (`diagnostics`) and what the packet trace shows (`traceHint`). Its
+ * `rootCause`, `explanation` and `solution` may be shown only after it is solved
+ * or when the learner asks for them.
+ *
  * Every mission carries its reference `solution` (shown on request in the UI,
  * and applied by tests to prove the objectives are reachable) and an
  * `explanation` shown once it is solved.
@@ -39,6 +44,19 @@ export interface SolutionStep {
   waitMs?: number;
 }
 
+/** A command that shows the fault. */
+export interface Diagnostic {
+  device: string;
+  /** KLISH exec command, or … */
+  klish?: string;
+  /** … a Linux / Click command. */
+  shell?: string;
+  /** What to look at in the output. It may point at the fault, but it does not give the fix. */
+  look: string;
+  /** Tests: the output matches this while the fault is there, and no longer after the fix. */
+  shows: RegExp;
+}
+
 export interface Mission {
   id: string;
   labId: string;
@@ -50,7 +68,18 @@ export interface Mission {
   objectives: Objective[];
   /** Troubleshoot only: break the freshly loaded lab. */
   inject?(api: LabApi): void;
+  /** Troubleshoot: the devices on the path, with ports and addresses. */
+  topology?: string;
+  /** Troubleshoot: what works when nothing is broken. */
+  expected?: string;
+  /** Troubleshoot: commands that show the fault, in a useful order. */
+  diagnostics?: Diagnostic[];
+  /** Troubleshoot: what to look for in the packet trace (activity list, packet inspector, tcpdump). */
+  traceHint?: string;
+  /** Troubleshoot: the wrong configuration, in one or two sentences. Spoiler. */
+  rootCause?: string;
+  /** Spoiler. */
   solution: SolutionStep[];
-  /** Shown once solved: what was going on and why the fix works. */
+  /** Shown once solved: why it broke the network and why the fix works. Comes after `rootCause`. */
   explanation: string;
 }

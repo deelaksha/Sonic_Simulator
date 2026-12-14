@@ -14,7 +14,7 @@
  * drops all daemon runtime state and learned tables so protocols re-converge.
  */
 import { Device } from "../models/device";
-import { NetworkState, refreshLink } from "../models/topology";
+import { NetworkState, connectionFor, refreshLink, unlinkConnection } from "../models/topology";
 import { NetInterface, createInterface, emptyStats } from "../models/interface";
 import { Route } from "../models/route";
 import { Vlan } from "../models/vlan";
@@ -47,7 +47,7 @@ export const FILES_KEY = "sonicdb_files";
  */
 export const RUNTIME_KEYS = new Set([
   "ospfd", "bgpd", "bfdd", "teamd", "iccpd", "lldpd", "vrrpd", "vxlan-rt", "sflow-agent", "snmp-agent", "counters", "copp-runtime", "cpu-queues", "qos-flows", "qos-queues", "qos-pfc",
-  "ospf6d", "radvd", "slaac", "udld", "errdisable", "storm-control", "dhcp-snooping", "link-track", "mirror", "evpn-mh-rt",
+  "ospf6d", "radvd", "slaac", "udld", "errdisable", "storm-control", "dhcp-snooping", "link-track", "mirror", "evpn-mh-rt", "macsec-rt", "isisd",
 ]);
 const RUNTIME_PREFIXES = ["ospfd:", "bgpd:"];
 
@@ -72,6 +72,10 @@ interface SavedIface {
   speed: number;
   duplex: NetInterface["duplex"];
   vlan: NetInterface["vlan"];
+  mtu?: number;
+  description?: string;
+  proxyArp?: boolean;
+  subport?: number;
 }
 
 export interface SavedConfig {
@@ -120,6 +124,10 @@ export function saveConfig(d: Device, path = DEFAULT_CONFIG_FILE, nowMs = Date.n
       speed: i.speed,
       duplex: i.duplex,
       vlan: clone(i.vlan),
+      ...(i.mtu ? { mtu: i.mtu } : {}),
+      ...(i.description ? { description: i.description } : {}),
+      ...(i.proxyArp ? { proxyArp: true } : {}),
+      ...(i.subport !== undefined ? { subport: i.subport } : {}),
     })),
     vlans: d.config.vlans ? clone(d.config.vlans) : undefined,
     staticRoutes: clone(d.routingTable.filter((r) => r.type === "static")),
@@ -153,7 +161,11 @@ export function restoreConfig(d: Device, net: NetworkState, snap: SavedConfig, m
   for (const cur of d.interfaces) {
     const s = saved.get(cur.id);
     if (!s) {
-      if (!cur.logical || load) next.push(cur); // hardware cannot disappear
+      // A child port of a breakout the file does not have: its lanes belong to other ports.
+      if (cur.subport) {
+        const cable = connectionFor(net, d.id, cur.id);
+        if (cable) unlinkConnection(net, cable.id);
+      } else if (!cur.logical || load) next.push(cur); // hardware cannot disappear
       continue;
     }
     const [v4, v6] = [cur.ipv4, cur.ipv6];
@@ -165,10 +177,12 @@ export function restoreConfig(d: Device, net: NetworkState, snap: SavedConfig, m
     next.push(cur);
   }
   for (const s of snap.interfaces) {
-    if (next.some((i) => i.id === s.id) || !s.logical) continue;
+    if (next.some((i) => i.id === s.id) || !(s.logical || s.subport)) continue;
     const i = createInterface(s.id, s.name, s.mac);
-    i.logical = true;
-    i.operState = /^PortChannel/.test(s.name) ? "down" : "up";
+    if (s.logical) {
+      i.logical = true;
+      i.operState = /^PortChannel/.test(s.name) ? "down" : "up";
+    }
     i.statistics = emptyStats();
     next.push(applyIface(i, s));
   }
@@ -221,6 +235,10 @@ function applyIface(i: NetInterface, s: SavedIface): NetInterface {
   i.speed = s.speed;
   i.duplex = s.duplex;
   i.vlan = clone(s.vlan);
+  i.mtu = s.mtu;
+  i.description = s.description;
+  i.proxyArp = s.proxyArp;
+  i.subport = s.subport;
   if (i.logical && s.adminState === "down") i.operState = "down";
   return i;
 }

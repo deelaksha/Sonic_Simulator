@@ -36,6 +36,7 @@ import { Route, routeDistance } from "../models/route";
 import { peekFeatureState } from "../models/feature-state";
 import { DEFAULT_VRF, vrfOf } from "../models/vrf";
 import { listVlans, vlanMembers } from "../models/vlan-ops";
+import { portHardware } from "../models/port-breakout";
 import { sflowSessions, peekSflowState } from "../sflow/agent";
 import { lagConfigs, lacpRuntime } from "../protocols/lacp-daemon";
 import { peekBgpRuntime } from "../protocols/bgp-daemon";
@@ -67,7 +68,7 @@ export function fibRoutes(d: Device, table: Route[] = d.routingTable): Route[][]
 }
 
 /** fpmsyncd protocol names (zebra route types). */
-const PROTO: Record<string, string> = { connected: "connected", static: "static", default: "static", ospf: "ospf", bgp: "bgp" };
+const PROTO: Record<string, string> = { connected: "connected", static: "static", default: "static", ospf: "ospf", bgp: "bgp", isis: "isis" };
 
 /** "aa:bb:..." lower-case as swss writes MACs. */
 const mac = (m: string) => m.toLowerCase();
@@ -78,6 +79,7 @@ const ifMtu = (d: Device, name: string) => String(d.interfaces.find((i) => i.nam
 export function projectApplDb(d: Device): Tables {
   const t: Tables = {};
 
+  const hw = portHardware(d);
   for (const p of frontPorts(d)) {
     const n = portNum(p.name);
     put(t, "PORT_TABLE", p.name, {
@@ -85,9 +87,10 @@ export function projectApplDb(d: Device): Tables {
       oper_status: p.adminState === "up" ? p.operState : "down",
       speed: String(p.speed),
       mtu: String(mtuOf(d, p)),
-      alias: `etp${n + 1}`,
-      index: String(n + 1),
-      lanes: String(n + 1),
+      alias: hw[p.name]?.alias ?? `etp${n + 1}`,
+      index: String(hw[p.name]?.index ?? n + 1),
+      lanes: hw[p.name]?.lanes ?? String(n + 1),
+      ...(p.description ? { description: p.description } : {}),
     });
   }
 

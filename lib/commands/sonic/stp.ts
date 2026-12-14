@@ -5,7 +5,7 @@ import { SonicFeatureModule, SonicCmd } from "./types";
 import { line, err, muted, OutputLine, CommandContext } from "../types";
 import { Device, isSwitch } from "../../models/device";
 import { cpSet, cpGet, cpList } from "../sonic-cli/config-plane";
-import { getStpBridgeOper, stpCounters, StpBridgeOper } from "../../protocols/stp-daemon";
+import { getStpBridgeOper, stpCounters, stpDisabled, StpBridgeOper } from "../../protocols/stp-daemon";
 import { errdisabledPorts } from "../../protocols/errdisable";
 import { listVlans, vlanMembers } from "../../models/vlan-ops";
 import { natCompare } from "./counters";
@@ -32,6 +32,7 @@ function hexId(id: string, vid: number): string {
 
 /** STP_VLAN_TABLE keys: configured VLANs not disabled with `no spanning-tree vlan`. */
 function stpVlans(d: Device): number[] {
+  if (stpDisabled(d)) return [];
   const off = new Set(cpList(d, "stp", "vlans").filter((v) => v.disabled === true).map((v) => Number(v.vlan)));
   return listVlans(d).map((v) => v.id).filter((v) => !off.has(v)).sort((a, b) => a - b);
 }
@@ -237,6 +238,7 @@ export const stpModule: SonicFeatureModule = {
           return { output: [muted("% Spanning tree is only supported on switches.")] };
         }
         const st = cpGet(ctx.device, "stp");
+        if (stpDisabled(ctx.device)) return { output: [muted("% Spanning tree is disabled on this switch.")] };
         const mode = (st?.mode as string | undefined) ?? "rpvst";
         const oper = ctx.network ? getStpBridgeOper(ctx.network, ctx.device) : undefined;
         const out: OutputLine[] = [line(`Spanning-tree Mode: ${mode.toUpperCase()}`)];

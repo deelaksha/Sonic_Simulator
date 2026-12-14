@@ -217,6 +217,7 @@ export function classifyTrap(device: Device, frame: Frame): Classification {
   if (frame.stp || dst === "01:80:C2:00:00:00") return { candidates: ["stp"], linkLocal: true };
   if (dst === "01:00:0C:CC:CC:CD") return { candidates: ["pvrst"], linkLocal: true };
   if (dst === "01:00:0C:CC:CC:CC") return { candidates: ["udld"], linkLocal: true };
+  if (["01:80:C2:00:00:14", "01:80:C2:00:00:15", "09:00:2B:00:00:05"].includes(dst)) return { candidates: ["isis"], owner: "bgp", linkLocal: false };
   const ip = frame.ipv4;
   if (!ip) return { candidates: [], linkLocal: false }; // unrecognised protocol → default trap group
   const proto = ip.protocol === "OSPF" ? 89 : ip.protocol === "OTHER" ? ip.protocolNumber : undefined;

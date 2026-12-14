@@ -25,6 +25,7 @@ import { registerModal } from "../registry";
 import { cpStoreLine } from "../config-plane";
 import { clearCounters, natCompare, renderPortstat } from "../../sonic/counters";
 import { counterPorts, peekCounters } from "../../../protocols/counters-daemon";
+import { countersDb } from "../../../protocols/flex-counters";
 import { portDiscards } from "../../../control/drops";
 import { DEFAULT_FDB_AGING_SEC, FDB_AGING_MAX, fdbAgingTime, flushDynamicFdb, setFdbAgingTime } from "../../../protocols/macaging-daemon";
 
@@ -65,7 +66,8 @@ function rateTable(args: string[], device: Parameters<typeof counterPorts>[0]): 
   return out;
 }
 
-function dropTable(args: string[], device: Parameters<typeof counterPorts>[0]): OutputLine[] {
+function dropTable(args: string[], chip: Parameters<typeof counterPorts>[0]): OutputLine[] {
+  const device = countersDb(chip);
   const only = joinIf(args);
   const out: OutputLine[] = [
     line("-".repeat(157)),

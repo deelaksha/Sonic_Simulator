@@ -27,7 +27,8 @@ import { execute } from "./index";
 import { runModalHandlers } from "./sonic-cli/registry";
 import { cpStoreLine } from "./sonic-cli/config-plane";
 import { lagEntry } from "./sonic/lacp";
-import { viewForStackTop, isKnownCommand, resolveModeEntry, subViewFrame } from "../sonic/grammar";
+import { LineCheck, viewForStackTop, checkLine, expandLine, isGrammarLoaded, resolveModeEntry, subViewFrame } from "../sonic/grammar";
+import { checkKlishPipes, filterKlish, klishPipeAt } from "./pipe";
 import "./sonic-cli/features"; // side-effect: registers all feature handlers
 
 /** Mode stack: [] = bash; ["exec"] = sonic#; [...,"config"]; [...,"if-Ethernet0"]. */
@@ -52,6 +53,7 @@ export function cliPrompt(stack: CliStack, hostname: string): string {
   const top = stack[stack.length - 1];
   if (!top || top === "exec") return `${hostname}#`;
   if (top.startsWith("gv:")) return `${hostname}(${top.slice(3).split("|")[1] ?? "config"})#`;
+  if (top.startsWith("range:")) return `${hostname}(${top.split("|")[1]})#`;
   if (top === "config") return `${hostname}(config)#`;
   if (top.startsWith("if-")) return `${hostname}(config-if-${top.slice(3)})#`;
   return `${hostname}#`;
@@ -64,6 +66,8 @@ export function enterSonicCli(): SonicCliResult {
     output: [muted("Entering sonic-cli. `configure terminal` to configure, `exit` to leave.")],
   };
 }
+
+const LINUX_TOOLS = ["ping", "ping6", "traceroute", "traceroute6", "tracepath", "tcpdump", "curl", "ss", "netstat"];
 
 type Delegate = (clickCommand: string) => OutputLine[];
 
@@ -136,8 +140,38 @@ export function runSonicCli(input: string, stack: CliStack, ctx: CommandContext)
     if (r.events) events = r.events;
     return r.output;
   };
-  const res = dispatch(input.trim(), stack, ctx, delegate);
-  return { ...res, events };
+  const raw = expandAbbreviations(input.trim(), stack);
+  // `show ... | grep x`: every show command takes the same filters (include/pipe.xml).
+  const pipe = klishPipeAt(raw);
+  if (pipe < 0 || LINUX_TOOLS.includes(raw.split(/\s/)[0])) {
+    const res = dispatch(raw, stack, ctx, delegate);
+    return { ...res, events };
+  }
+  if (!/^(do\s+)?show\s/i.test(raw)) return { output: lineError(raw, { ok: false, column: pipe }, stack, ctx.device), stack };
+  const filter = raw.slice(pipe + 1);
+  const bad = checkKlishPipes(filter);
+  if (bad) return { output: lineError(raw, { ok: false, incomplete: bad.incomplete, column: pipe + 1 + bad.column }, stack, ctx.device), stack };
+  const res = dispatch(raw.slice(0, pipe).trim(), stack, ctx, delegate);
+  return { ...res, output: filterKlish(res.output, filter), events };
+}
+
+/** Write out abbreviated keywords (`sh run`, `no shut`) when that turns the line into a real command. */
+function expandAbbreviations(raw: string, stack: CliStack): string {
+  const [line, pipe] = [raw.replace(/\s\|\s.*$/, ""), raw.match(/\s\|\s.*$/)?.[0] ?? ""];
+  for (const view of new Set([viewForStackTop(stack[stack.length - 1]), "enable-view"])) {
+    if (checkLine(view, line).ok) return raw;
+    const full = expandLine(view, line);
+    if (full.toLowerCase() !== line.toLowerCase() && checkLine(view, full).ok) return full + pipe;
+  }
+  return raw;
+}
+
+/** The answer klish gives to a line it cannot parse: a caret under the first word that does not fit. */
+function lineError(raw: string, check: LineCheck, stack: CliStack, device: Device): OutputLine[] {
+  if (!isGrammarLoaded()) return [err(`% Unrecognized command "${raw}".`)];
+  if (check.incomplete) return [err("% Error: The command is not completed.")];
+  const prompt = cliPrompt(stack, device.config.hostname).length + 1;
+  return [err(" ".repeat(prompt + check.column) + "^"), err(check.range ? `% Error: Value out of range(${check.range}).` : '% Error: Invalid input detected at "^" marker.')];
 }
 
 function dispatch(raw: string, stack: CliStack, ctx: CommandContext, delegate: Delegate): SonicCliResult {
@@ -156,7 +190,7 @@ function dispatch(raw: string, stack: CliStack, ctx: CommandContext, delegate: D
     return { output: [], stack: stack.slice(0, -1) };
   }
   if (cmd === "clear" && rest.length === 0) return { output: [], stack, clear: true };
-  if (cmd === "do") return stay(delegate(rest.join(" ")));
+  if (cmd === "do") return stay(dispatch(rest.join(" "), ["exec"], ctx, delegate).output);
 
   // `show` works from any mode. Config-plane features may register a `show`
   // handler (enable-view, keyword "show") that renders from stored state; try
@@ -170,11 +204,11 @@ function dispatch(raw: string, stack: CliStack, ctx: CommandContext, delegate: D
     // graceful exec fallback (recognized-but-not-simulated) instead of falsely
     // reporting "unknown command" — matching how `clear`/config commands behave.
     if (out.some((o) => o.kind === "error" && /unknown command|No such command/i.test(o.text))) {
-      return stay(unknownIn("enable-view", raw));
+      return stay(execFallback(raw, stack, ctx.device));
     }
     return stay(out);
   }
-  if (["ping", "ping6", "traceroute", "traceroute6", "tracepath", "tcpdump", "curl", "ss", "netstat"].includes(cmd)) {
+  if (LINUX_TOOLS.includes(cmd)) {
     return stay(delegate(raw));
   }
   // `write memory` (config_mgmt.xml → sonic_cli_cfg_mgmt.py rpc_write_memory → xfmr_file_mgmt.go
@@ -194,32 +228,51 @@ function dispatch(raw: string, stack: CliStack, ctx: CommandContext, delegate: D
     // Feature exec commands registered for enable-view (e.g. `clear ip arp`).
     const er = runModalHandlers({ ctx, view: "enable-view", head: cmd, isNo: false, args: rest, raw, delegate });
     if (er) return stay(er.output);
-    return stay(unknownIn("enable-view", raw));
+    return stay(execFallback(raw, stack, ctx.device));
   }
+  // A number outside the range the grammar gives it never reaches the command, whatever the handler would accept.
+  const check = checkLine(viewForStackTop(top), raw);
+  if (check.range) return stay(lineError(raw, check, stack, ctx.device));
+  if (top.startsWith("range:")) return rangeMode(top, raw, stack, ctx, delegate);
   if (top === "config") return configMode(cmd, rest, raw, stack, ctx, delegate);
   if (top.startsWith("if-")) return ifMode(top.slice(3), cmd, rest, raw, stack, ctx, delegate);
   if (top.startsWith("gv:")) return genericView(top, cmd, rest, raw, stack, ctx, delegate);
-  return stay(unknownIn(viewForStackTop(top), raw));
+  return stay(execFallback(raw, stack, ctx.device));
 }
 
-/** exec-mode fallback: recognized-but-not-runnable vs unknown. */
-function unknownIn(view: string, raw: string): OutputLine[] {
-  if (isKnownCommand(view, raw)) return [muted(`% "${raw}" — recognized SONiC command; not simulated in this lab.`)];
-  return [err(`% Unrecognized command "${raw}".`)];
+/** A `show` or exec command without a handler: real but not simulated, or not a command at all. */
+function execFallback(raw: string, stack: CliStack, device: Device): OutputLine[] {
+  const check = checkLine("enable-view", raw);
+  if (!check.ok) return lineError(raw, check, stack, device);
+  return check.stub ? [] : [muted(`% "${raw}" — recognized SONiC command; not simulated in this lab.`)];
 }
 
 /**
- * Config-mode fallback: if the command is a real device command that no specific
- * handler models, ACCEPT it and persist to running-config (config commands are
- * silent on the device). Only truly unknown input errors. `ctxLabel` scopes the
- * stored line to its mode (view + interface).
+ * Config-mode fallback for a line no handler took. A real command of this view is stored in
+ * running-config, with a note that it has no effect here (the device is silent). A command of
+ * the enclosing mode runs there: `interface Ethernet 4` works inside `interface Ethernet 0`.
  */
-function configFallback(ctx: CommandContext, view: string, ctxLabel: string, raw: string, isNo: boolean): OutputLine[] {
-  if (isKnownCommand(view, raw)) {
+const READ_BY_A_DAEMON = /^(ip ospf|ipv6 ospfv3) mtu-ignore$/; // ospf-daemon.ts ospfIfLine
+
+function configFallback(view: string, ctxLabel: string, raw: string, isNo: boolean, stack: CliStack, ctx: CommandContext, delegate: Delegate): SonicCliResult {
+  const check = checkLine(view, raw);
+  if (check.ok) {
+    if (check.stub) return { output: [], stack };
     cpStoreLine(ctx.device, ctxLabel, raw, isNo);
-    return []; // silent accept, like the real device
+    const silent = isNo || READ_BY_A_DAEMON.test(raw);
+    return { output: silent ? [] : [muted("(simulator) saved, but not simulated: nothing in the lab acts on this command")], stack };
   }
-  return [err(`% Unrecognized command "${raw}".`)];
+  return parentMode(raw, stack, ctx, delegate) ?? { output: lineError(raw, check, stack, ctx.device), stack };
+}
+
+/** Run a line in the closest enclosing mode that has the command (klish NAMESPACE), or undefined. */
+function parentMode(raw: string, stack: CliStack, ctx: CommandContext, delegate: Delegate): SonicCliResult | undefined {
+  for (let up = stack.slice(0, -1); up.length; up = up.slice(0, -1)) {
+    if (!checkLine(viewForStackTop(up[up.length - 1]), raw).ok) continue;
+    const res = dispatch(raw, up, ctx, delegate);
+    return res.stack.length > up.length ? res : { ...res, stack };
+  }
+  return undefined;
 }
 
 function configMode(cmd: string, rest: string[], raw: string, stack: CliStack, ctx: CommandContext, delegate: Delegate): SonicCliResult {
@@ -229,7 +282,13 @@ function configMode(cmd: string, rest: string[], raw: string, stack: CliStack, c
   const args = isNo ? rest.slice(1) : rest;
 
   // Mode entry (core navigation) — enters a per-interface sub-view.
-  if (head === "interface") {
+  // `interface breakout|media-fec port <p> ...` is a command of its own, not an interface name.
+  if (head === "interface" && !/^(breakout|media-fec|transceiver|cpu|allow-high-wattage-optics)$/i.test(args[0] ?? "")) {
+    if (args[0]?.toLowerCase() === "range" && !isNo) return enterRange(args.slice(1), raw, stack, ctx, delegate);
+    const range = isNo ? ifRange(args.join("")) : null;
+    if (range && range.ids.length > 1) {
+      return stay(existingInRange(ctx.device, range).flatMap((n) => dispatch(`no interface ${range.type} ${n}`, stack, ctx, delegate).output));
+    }
     // VXLAN VTEP: `interface vxlan <name>` enters the VTEP sub-mode (vxlan.xml configure-vxlan-view).
     if (args[0]?.toLowerCase() === "vxlan" && args[1] && !isNo) {
       return { output: [], stack: [...stack, subViewFrame("configure-vxlan-view", args[1])] };
@@ -318,10 +377,10 @@ function configMode(cmd: string, rest: string[], raw: string, stack: CliStack, c
   if (head === "system" && args[0]?.toLowerCase() === "vlan") return stay();
   // Data-driven sub-mode entry (router bgp, route-map, ip access-list, bfd, line vty ...).
   if (!isNo) {
-    const e = resolveModeEntry("configure-view", raw.trim().split(/\s+/));
+    const e = checkLine("configure-view", raw).ok && resolveModeEntry("configure-view", raw.trim().split(/\s+/));
     if (e) return { output: [], stack: [...stack, `gv:${e.targetView}|${e.promptBody}|${e.ctx}`] };
   }
-  return stay(configFallback(ctx, "configure-view", "config", raw, isNo));
+  return configFallback("configure-view", "config", raw, isNo, stack, ctx, delegate);
 }
 
 /** Generic dispatcher for a data-driven sub-view frame ("gv:<view>|<prompt>|<ctx>"). */
@@ -337,10 +396,71 @@ function genericView(top: string, cmd: string, rest: string[], raw: string, stac
   if (r) return r.enter ? { output: r.output, stack: [...stack, r.enter] } : stay(r.output);
   // nested sub-mode entry (e.g. router-bgp -> address-family / neighbor)
   if (!isNo) {
-    const e = resolveModeEntry(view, raw.trim().split(/\s+/));
+    const e = checkLine(view, raw).ok && resolveModeEntry(view, raw.trim().split(/\s+/));
     if (e) return { output: [], stack: [...stack, `gv:${e.targetView}|${e.promptBody}|${e.ctx}`] };
   }
-  return stay(configFallback(ctx, view, view.replace(/^configure-/, "").replace(/-view$/, ""), raw, isNo));
+  return configFallback(view, view.replace(/^configure-/, "").replace(/-view$/, ""), raw, isNo, stack, ctx, delegate);
+}
+
+// --- interface range (interface.xml `interface range`, actioner/sonic_cli_if_range.py) ---
+
+interface IfRange { type: string; ids: number[] }
+const RANGE_VIEWS: Record<string, [view: string, short: string]> = {
+  Ethernet: ["configure-if-range-view", "eth"],
+  Vlan: ["configure-vlan-range-view", "vl"],
+  PortChannel: ["configure-po-range-view", "po"],
+};
+
+/** "Ethernet0-1,4" → its interface type and the numbers in it. */
+function ifRange(text: string): IfRange | null {
+  const m = text.match(/^([a-z]+)(\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)$/i);
+  const type = m ? IF_TYPES[m[1].toLowerCase()] : undefined;
+  if (!m || !type || !RANGE_VIEWS[type]) return null;
+  const ids = new Set<number>();
+  for (const part of m[2].split(",")) {
+    const [a, b = a] = part.split("-").map(Number);
+    if (b < a || b > 4094) return null;
+    for (let n = a; n <= b; n++) ids.add(n);
+  }
+  return { type, ids: [...ids].sort((x, y) => x - y) };
+}
+
+function existingInRange(device: Device, r: IfRange): number[] {
+  const vlans = r.type === "Vlan" ? (device.config.vlans ?? []).map((v) => `Vlan${v.id}`) : [];
+  const names = new Set([...device.interfaces.map((i) => i.name), ...vlans]);
+  return r.ids.filter((n) => names.has(r.type + n));
+}
+
+/** `interface range [create] Ethernet 0-1,3 | Vlan 10-20 | PortChannel 1-2`: only `create` makes the missing ones. */
+function enterRange(args: string[], raw: string, stack: CliStack, ctx: CommandContext, delegate: Delegate): SonicCliResult {
+  const create = args[0]?.toLowerCase() === "create";
+  const words = create ? args.slice(1) : args;
+  const optAt = words.findIndex((w) => /^(mode|min-links|fallback|fast_rate)$/i.test(w));
+  const r = ifRange(words.slice(0, optAt < 0 ? undefined : optAt).join(""));
+  const check = checkLine("configure-view", raw);
+  if (!r || (isGrammarLoaded() && !check.ok)) return { output: lineError(raw, check, stack, ctx.device), stack };
+  const ids = create ? r.ids : existingInRange(ctx.device, r);
+  if (!ids.length) return { output: [err("%Error: No interface exist in given range")], stack };
+  const options = optAt < 0 ? "" : ` ${words.slice(optAt).join(" ")}`;
+  const errors = ids.flatMap((n) => dispatch(`interface ${r.type} ${n}${options}`, stack, ctx, delegate).output.filter((o) => o.kind === "error"));
+  const [view, short] = RANGE_VIEWS[r.type];
+  const frame = `range:${view}|config-if-range-${short}**|${ids.map((n) => r.type + n).join(",")}`;
+  return { output: [...errors, ...(create ? [] : [muted("%Info: Configuring only existing interfaces in range")])], stack: [...stack, frame] };
+}
+
+/** A command in range mode runs on every member; the ones that refuse it are named. */
+function rangeMode(top: string, raw: string, stack: CliStack, ctx: CommandContext, delegate: Delegate): SonicCliResult {
+  const [view, , members] = top.slice("range:".length).split("|");
+  const check = checkLine(view, raw);
+  if (!check.ok) return parentMode(raw, stack, ctx, delegate) ?? { output: lineError(raw, check, stack, ctx.device), stack };
+  if (check.stub) return { output: [], stack };
+  const output: OutputLine[] = [];
+  for (const name of members.split(",")) {
+    const res = dispatch(raw, [...stack.slice(0, -1), `if-${name}`], ctx, delegate).output;
+    for (const o of res) if (!(o.kind === "muted" && output.some((p) => p.text === o.text))) output.push(o); // a note once
+    if (res.some((o) => o.kind === "error")) output.push(err(`%Error: Interface: ${name}`));
+  }
+  return { output, stack };
 }
 
 function ifMode(name: string, cmd: string, rest: string[], raw: string, stack: CliStack, ctx: CommandContext, delegate: Delegate): SonicCliResult {
@@ -351,5 +471,5 @@ function ifMode(name: string, cmd: string, rest: string[], raw: string, stack: C
   const view = viewForStackTop(`if-${name}`);
   const r = runModalHandlers({ ctx, view, ifname: name, head, isNo, args, raw, delegate });
   if (r) return r.enter ? { output: r.output, stack: [...stack, r.enter] } : stay(r.output);
-  return stay(configFallback(ctx, view, name, raw, isNo));
+  return configFallback(view, name, raw, isNo, stack, ctx, delegate);
 }

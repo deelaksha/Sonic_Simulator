@@ -5,6 +5,7 @@
 import { Device, findInterface } from "../models/device";
 import { routeDistance } from "../models/route";
 import { vlanMembers } from "../models/vlan-ops";
+import { aclEntries } from "./asic-features";
 
 type Rows = Map<string, Record<string, string>>;
 
@@ -32,5 +33,8 @@ export function chipTables(d: Device): Rows {
     });
   }
   for (const a of d.arpTable) if (a.state !== "incomplete") out.set(`L3 HOST|${a.ip}`, { port: portName(d, a.interfaceId), "new destination MAC": a.mac });
+  for (const e of aclEntries(d)) {
+    out.set(`ACL|${e.table}|${e.rule}`, { stage: e.stage, "bound to": e.ports.join(", ") || "nothing: not looked up", priority: String(e.priority), match: Object.entries(e.fields).map(([f, v]) => `${f}=${v}`).join(" "), action: e.action, packets: String(e.packets) });
+  }
   return out;
 }

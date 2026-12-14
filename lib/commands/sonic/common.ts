@@ -15,6 +15,7 @@ import { isValidMac, normalizeMac } from "../../models/mac";
 import { ipintutil } from "./ipv6";
 import { natCompare } from "./counters";
 import { lagConfigs } from "../../protocols/lacp-daemon";
+import { portHardware } from "../../models/port-breakout";
 
 /**
  * `show interfaces status` — scripts/intfutil IntfStatus: header_stat (:460), one row per
@@ -32,10 +33,10 @@ function ifaceStatus(ctx: CommandContext, only?: string): OutputLine[] {
   const mode = (n: string) => lags.find((l) => l.members.includes(n))?.name ?? (vlanPorts.has(n) ? "trunk" : "routed");
   const speed = (mbps: number) => (mbps >= 1000 ? `${mbps / 1000}G` : `${mbps}M`);
   const rows: string[][] = [];
+  const hw = portHardware(d);
   for (const p of d.interfaces.filter((i) => !i.management && !i.logical)) {
-    const n = Number(/\d+$/.exec(p.name)?.[0] ?? 0);
     const oper = p.adminState === "up" ? p.operState : "down";
-    rows.push([p.name, String(n + 1), speed(p.speed), String(mtuOf(d, p)), "N/A", `etp${n + 1}`, mode(p.name), oper, p.adminState, "N/A", "N/A"]);
+    rows.push([p.name, hw[p.name]?.lanes ?? "N/A", speed(p.speed), String(mtuOf(d, p)), "N/A", hw[p.name]?.alias ?? "N/A", mode(p.name), oper, p.adminState, "N/A", "N/A"]);
   }
   for (const l of lags) {
     const pc = d.interfaces.find((i) => i.name === l.name);

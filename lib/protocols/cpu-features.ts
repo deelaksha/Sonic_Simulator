@@ -28,7 +28,7 @@ const F = (name: string, state: FeatureDefault["state"], image: string, processe
 });
 
 export const DEFAULT_FEATURES: FeatureDefault[] = [
-  F("bgp", "enabled", "docker-fpm-frr", ["supervisord", "mgmtd", "zebra", "staticd", "bfdd", "bgpd", "ospfd", "fpmsyncd", "bgpcfgd", "bgpmon"]),
+  F("bgp", "enabled", "docker-fpm-frr", ["supervisord", "mgmtd", "zebra", "staticd", "bfdd", "bgpd", "ospfd", "isisd", "fpmsyncd", "bgpcfgd", "bgpmon"]),
   F("database", "always_enabled", "docker-database", ["supervisord", "redis-server"], "always_enabled"),
   F("dhcp_relay", "enabled", "docker-dhcp-relay", ["supervisord", "dhcrelay", "dhcp6relay", "dhcpmon"]),
   F("eventd", "enabled", "docker-eventd", ["supervisord", "eventd"]),

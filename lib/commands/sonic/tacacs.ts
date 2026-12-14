@@ -1,7 +1,7 @@
 /**
- * TACACS+ SONiC feature module. Config-plane only (simulated CONFIG_DB): commands
- * mutate per-device feature state and `show tacacs` renders it. Nothing reaches a
- * real TACACS+ server.
+ * TACACS+ SONiC feature module (simulated CONFIG_DB): commands mutate per-device
+ * feature state and `show tacacs` renders it. A login over ssh uses these servers
+ * (lib/protocols/aaa/login.ts).
  *
  * Commands are the SONiC click `config tacacs` family (path ["tacacs", ...]); the
  * fields, enum values and validation ranges are taken from tacacs.txt, which
@@ -13,6 +13,7 @@
  *   config tacacs authtype <type>      <- tacacs-server auth-type <type>   (global)
  *   config tacacs passkey <key>        <- tacacs-server passkey <key>      (global)
  *   config tacacs timeout <n>          <- tacacs-server timeout <n>        (global)
+ *   config tacacs default <authtype|passkey|timeout>   back to the default (config/aaa.py tacacs default)
  *   show tacacs                        <- show tacacs-server
  *
  * Ranges/enums from tacacs.txt: auth-type pap|chap|mschap|login (TC-14/TC-27),
@@ -26,7 +27,7 @@ import { featureState, peekFeatureState } from "../../models/feature-state";
 import { isValidIpv4, isValidHostname } from "../../models/ip";
 import { isValidIpv6 } from "../../models/ipv6";
 
-interface TacacsServer {
+export interface TacacsServer {
   ip: string;
   key?: string;
   priority?: number;
@@ -36,11 +37,13 @@ interface TacacsServer {
   vrf?: string;
 }
 
-interface TacacsState {
+export interface TacacsState {
   servers: TacacsServer[];
   globalKey: string | undefined;
   authType: string | undefined;
   timeout: number | undefined;
+  /** TACPLUS|global src_intf: source address of the packets. */
+  sourceInterface?: string;
 }
 
 const AUTH_TYPES = ["pap", "chap", "mschap", "login"];
@@ -185,6 +188,16 @@ const config: SonicCmd[] = [
       if (t.error) return { output: [err(`config tacacs timeout: ${t.error}`)] };
       state(ctx).timeout = t.value;
       return { output: [muted(`TACACS+ global timeout set to ${t.value}`)] };
+    },
+  },
+  {
+    path: ["tacacs", "default"],
+    summary: "Set a global TACACS+ value back to its default (authtype|passkey|timeout)",
+    run(args, ctx): CommandResult {
+      const field = ({ authtype: "authType", passkey: "globalKey", timeout: "timeout" } as const)[positional(args)[0] ?? ""];
+      if (!field) return { output: [err("Usage: config tacacs default <authtype|passkey|timeout>")] };
+      state(ctx)[field] = undefined;
+      return { output: [] };
     },
   },
 ];

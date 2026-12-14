@@ -528,4 +528,15 @@ describe("services and routing protocols", () => {
     expect(arrived.ipv4!.dscp).toBe(46);
     expect(frameToBytes(arrived)[15]).toBe(46 << 2);
   });
+
+  it("36. a configuration command that nothing in the simulator acts on says so", () => {
+    const sw = S().addDevice("switch");
+    const typed = (c: string) => run(sw, c);
+    typed("configure terminal");
+    for (const c of ["router isis 1", "spanning-tree mode mst"]) expect(typed(c), c).toMatch(/\(simulator\) saved, but not simulated/);
+    typed("interface Ethernet 0");
+    for (const c of ["dot1x port-control auto", "fec rs", "ip unnumbered Loopback 0"]) expect(typed(c), c).toMatch(/not simulated/);
+    expect(typed("ip ospf mtu-ignore")).toBe(""); // the OSPF daemon reads this one
+    expect(typed("no fec")).toBe("");
+  });
 });

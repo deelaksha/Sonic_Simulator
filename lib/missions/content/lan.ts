@@ -3,6 +3,8 @@ import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 import { normalizeMac } from "../../models/mac";
 import { peekCollector } from "../../sflow/collector";
+import { decodeDatagram } from "../../sflow/datagram";
+import { sflowSessions } from "../../sflow/agent";
 
 const macOf = (c: CheckCtx, host: string) => c.dev(host).interfaces[0].mac;
 /** Port and VLAN in which a switch has learned a host's MAC address. */
@@ -10,6 +12,9 @@ const learnedOn = (c: CheckCtx, sw: string, host: string) => {
   const e = c.dev(sw).macTable.find((m) => normalizeMac(m.mac) === normalizeMac(macOf(c, host)));
   return e && c.dev(sw).interfaces.find((i) => i.id === e.interfaceId)?.name;
 };
+/** Flow samples from SW1 Ethernet0 that SRV's collector received, taken at 1 in `rate`. */
+const samplesAt = (c: CheckCtx, rate: number) =>
+  (peekCollector(c.dev("SRV"))?.recent ?? []).flatMap((d) => decodeDatagram(d.bytes).samples).filter((s) => s.kind === "flow" && s.dsIndex === 1 && s.samplingRate === rate).length;
 const bigPing = (c: CheckCtx) => / 0% packet loss/.test(c.shell("H1", "ping -c 1 -M do -s 1472 10.0.50.10"));
 
 registerMission({
@@ -225,4 +230,152 @@ registerMission({
   solution: [{ device: "SW1", klish: ["configure terminal", "interface Ethernet 3", "no mtu", "end"] }],
   explanation:
     "Ethernet3 on SW1 had an MTU of 1400 bytes, so 1500-byte packets did not fit. A packet with the DF bit is dropped, and the router answers with ICMP 'fragmentation needed' and the MTU that fits. A host that receives this message sends smaller packets to that destination (path MTU discovery). Where a firewall blocks the message, large transfers hang while ping works.",
+});
+
+registerMission({
+  id: "lan-trouble-mask",
+  labId: "lan",
+  kind: "troubleshoot",
+  level: "beginner",
+  title: "H1 is lonely outside VLAN 10",
+  summary: "H1 (10.0.10.11) got a new network card, and its address was typed in by hand. It reaches H3 and its gateway 10.0.10.1, but not H2 (10.0.20.12) and not the server (10.0.50.10). Other hosts are fine.",
+  inject(api) {
+    const h1 = api.deviceId("H1");
+    for (const cmd of ["ip addr del 10.0.10.11/24 dev eth0", "ip addr add 10.0.10.11/16 dev eth0"]) api.exec(h1, cmd);
+  },
+  objectives: [
+    {
+      id: "reach",
+      title: "H1 reaches H2 (10.0.20.12) and SRV (10.0.50.10)",
+      hints: [
+        "A host first asks: is this address in my own subnet? If yes, it sends an ARP request for the address itself. If no, it uses its gateway.",
+        "Ping 10.0.20.12 from H1, then run `ip neigh`. For which address did H1 ask? Then look at the prefix length in `ip addr`.",
+        "On H1: ip addr del 10.0.10.11/16 dev eth0, then: ip addr add 10.0.10.11/24 dev eth0",
+      ],
+      check: (c) => c.ping("H1", "10.0.20.12") && c.ping("H1", "10.0.50.10"),
+    },
+    { id: "local", title: "H1 still reaches H3 (10.0.10.13)", check: (c) => c.ping("H1", "10.0.10.13") },
+  ],
+  solution: [{ device: "H1", shell: ["ip addr del 10.0.10.11/16 dev eth0", "ip addr add 10.0.10.11/24 dev eth0"] }],
+  explanation: "",
+});
+
+registerMission({
+  id: "lan-trouble-route",
+  labId: "lan",
+  kind: "troubleshoot",
+  level: "beginner",
+  title: "Nobody reaches the server",
+  summary: "No host in the office reaches SRV (10.0.50.10) any more. Traffic inside the office works, also between VLAN 10 and VLAN 20. The link from SW1 to CORE is up.",
+  inject(api) {
+    api.runCliScript(api.deviceId("SW1"), ["configure terminal", "no ip route 10.0.50.0/24 10.0.0.2", "end"]);
+  },
+  objectives: [
+    {
+      id: "reach",
+      title: "H1 and H2 reach SRV",
+      hints: [
+        "Run ping 10.0.50.10 on H1. Who sends the error message, and what does it say?",
+        "Look for a route to 10.0.50.10 on that device: show ip route",
+        "SW1 has no route to 10.0.50.0/24: ip route 10.0.50.0/24 10.0.0.2",
+      ],
+      check: (c) => c.ping("H1", "10.0.50.10") && c.ping("H2", "10.0.50.10"),
+    },
+  ],
+  solution: [{ device: "SW1", klish: ["configure terminal", "ip route 10.0.50.0/24 10.0.0.2", "end"] }],
+  explanation: "",
+});
+
+registerMission({
+  id: "lan-trouble-ntp",
+  labId: "lan",
+  kind: "troubleshoot",
+  level: "beginner",
+  title: "The clock of SW1 runs free",
+  summary: "The log lines of SW1 have the wrong time. SW1 should take its time from the NTP server TIME (10.0.60.10), but it is not synchronised. TIME itself works.",
+  inject(api) {
+    api.runCliScript(api.deviceId("SW1"), ["configure terminal", "no ntp server 10.0.60.10", "ntp server 10.0.60.11", "end"]);
+  },
+  objectives: [
+    {
+      id: "synced",
+      title: "SW1 is synchronised with an NTP server",
+      hints: [
+        "On SW1: show ntp associations. A star marks the server in use. Reach 0 means that no answer has arrived.",
+        "Which address does SW1 ask? Ping it from SW1.",
+        "The address is wrong: no ntp server 10.0.60.11, then: ntp server 10.0.60.10",
+      ],
+      check: (c) => /^\*/m.test(c.shell("SW1", "show ntp associations")),
+    },
+  ],
+  solution: [{ device: "SW1", klish: ["configure terminal", "no ntp server 10.0.60.11", "ntp server 10.0.60.10", "end"] }],
+  explanation: "",
+});
+
+registerMission({
+  id: "lan-trouble-sflow-collector",
+  labId: "lan",
+  kind: "troubleshoot",
+  level: "intermediate",
+  title: "The sFlow collector stays empty",
+  summary: "SW1 samples the traffic of H1 and H2 and should send the samples to the collector on SRV (10.0.50.10, UDP port 6343). The collector shows nothing, also while H1 sends a lot of data. An iperf3 server runs on SRV for tests.",
+  inject(api) {
+    api.runCliScript(api.deviceId("SW1"), [
+      "configure terminal", "sflow enable", "sflow collector 10.0.50.110 6343",
+      "interface Ethernet 0", "sflow sampling-rate 256", "exit", "interface Ethernet 1", "sflow sampling-rate 256", "end",
+    ]);
+    api.exec(api.deviceId("SRV"), "iperf3 -s");
+  },
+  objectives: [
+    {
+      id: "samples",
+      title: "The collector on SRV receives flow samples",
+      hints: [
+        "Make traffic first. On H1: iperf3 -c 10.0.50.10 -u -b 10M -t 5",
+        "Does SW1 send the samples, and where to? On SW1: show sflow. In its Linux shell: sudo tcpdump -i Ethernet3 -nn port 6343",
+        "The collector address is wrong: no sflow collector 10.0.50.110, then: sflow collector 10.0.50.10 6343. Then send traffic again.",
+      ],
+      check: (c) => (peekCollector(c.dev("SRV"))?.flowSamples ?? 0) > 0,
+    },
+  ],
+  solution: [
+    { device: "SW1", klish: ["configure terminal", "no sflow collector 10.0.50.110", "sflow collector 10.0.50.10 6343", "end"] },
+    { device: "H1", shell: ["iperf3 -c 10.0.50.10 -u -b 10M -t 5"], waitMs: 15000 },
+  ],
+  explanation: "",
+});
+
+registerMission({
+  id: "lan-trouble-sflow-rate",
+  labId: "lan",
+  kind: "troubleshoot",
+  level: "intermediate",
+  title: "H1 is missing in the traffic report",
+  summary: "The traffic report is made from sFlow samples. It shows H2, but H1 is missing, although H1 sends as much as H2. The plan says: sample 1 packet in 256 on the ports of both hosts. An iperf3 server runs on SRV (10.0.50.10) for tests.",
+  inject(api) {
+    api.runCliScript(api.deviceId("SW1"), [
+      "configure terminal", "sflow enable", "sflow collector 10.0.50.10 6343",
+      "interface Ethernet 0", "sflow sampling-rate 2560000", "exit", "interface Ethernet 1", "sflow sampling-rate 256", "end",
+    ]);
+    api.exec(api.deviceId("SRV"), "iperf3 -s");
+  },
+  objectives: [
+    {
+      id: "rate",
+      title: "SW1 samples 1 packet in 256 on Ethernet0 and Ethernet1",
+      hints: ["H1 is connected to Ethernet0 and H2 to Ethernet1. Compare the two ports: show sflow interface"],
+      check: (c) => ["Ethernet0", "Ethernet1"].every((p) => sflowSessions(c.dev("SW1")).some((s) => s.port === p && s.adminState === "up" && s.sampleRate === 256)),
+    },
+    {
+      id: "samples",
+      title: "The collector has samples of H1's traffic, taken at 1 in 256",
+      hints: ["Set the rate: interface Ethernet 0, then: sflow sampling-rate 256", "Then make traffic. On H1: iperf3 -c 10.0.50.10 -u -b 10M -t 5"],
+      check: (c) => samplesAt(c, 256) > 0,
+    },
+  ],
+  solution: [
+    { device: "SW1", klish: ["configure terminal", "interface Ethernet 0", "sflow sampling-rate 256", "end"] },
+    { device: "H1", shell: ["iperf3 -c 10.0.50.10 -u -b 10M -t 5"], waitMs: 15000 },
+  ],
+  explanation: "",
 });

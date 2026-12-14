@@ -82,7 +82,7 @@ export function hmac(hash: HashFn, key: number[], data: number[]): number[] {
 
 // ---------------------------------------------------------------- AES-128
 
-const SBOX: number[] = (() => {
+export const SBOX: number[] = (() => {
   const s = new Array<number>(256);
   let p = 1;
   let q = 1;
@@ -100,7 +100,7 @@ const SBOX: number[] = (() => {
   return s;
 })();
 
-const xtime = (b: number) => ((b << 1) ^ (b & 0x80 ? 0x1b : 0)) & 0xff;
+export const xtime = (b: number) => ((b << 1) ^ (b & 0x80 ? 0x1b : 0)) & 0xff;
 
 function expandKey(key: number[]): number[][] {
   const w: number[][] = [];

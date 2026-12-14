@@ -201,7 +201,7 @@ const show: SonicCmd[] = [
       if (arg === "summary" || (arg === "not-installed" && p[1] === "summary")) {
         return { output: routeSummary(ctx, vrfs, arg === "not-installed") };
       }
-      const PROTO: Record<string, string> = { static: "static", connected: "connected", bgp: "bgp", ospf: "ospf", "attached-host": "attached-host" };
+      const PROTO: Record<string, string> = { static: "static", connected: "connected", bgp: "bgp", ospf: "ospf", isis: "isis", "attached-host": "attached-host" };
       if (arg && (PROTO[arg] || arg === "not-installed")) {
         // Every route the simulator selects is programmed, so not-installed lists none.
         const types = arg === "not-installed" ? [] : [PROTO[arg]];

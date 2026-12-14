@@ -126,7 +126,7 @@ function commandFinding(c: CommandRecord): Finding | undefined {
   if (CRASH.test(text)) return f("simulator", "error", `\`${c.command}\` crashed inside the simulator`, "The command handler threw a JavaScript error instead of answering. A wrong command would give a normal error message.", "Nothing to change in your lab. Send the prompt at the end of this report so the simulator can be fixed.");
   if (/not simulated|not supported in th(e|is) simulator/.test(text)) return f("simulator", "warning", `\`${c.command}\` is not simulated`, "It is a real SONiC command, but the simulator does not implement it (fully).", "Your command is fine. Use another command for the same information, or ask for this one to be added.");
   if (!c.failed) return undefined;
-  if (/Unrecognized command/.test(text)) {
+  if (/Unrecognized command|Invalid input detected at "\^"/.test(text)) {
     const other = isGrammarLoaded() ? VIEWS.find(([v]) => isKnownCommand(v, c.command)) : undefined;
     return other
       ? f("configuration", "info", `\`${c.command}\` was typed in the wrong mode`, `The command exists, but not at the prompt ${c.prompt}`, `Use it in ${other[1]}.`)

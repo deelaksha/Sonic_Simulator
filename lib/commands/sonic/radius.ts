@@ -19,16 +19,20 @@
  *   config radius source-interface .. -> REJECTED: global form not supported (TC-23)
  *   show radius                       -> show radius-server           (TC-5,24,38..)
  *
- * State is simulated only (no real RADIUS server is contacted); show renders the
- * stored config, mirroring the `show radius-server` layout in radius.txt.
+ *   config radius default <nasip|passkey|authtype|timeout|retransmit>  back to the default (config/aaa.py)
+ *
+ * show renders the stored config, mirroring the `show radius-server` layout in
+ * radius.txt, and the statistics of the servers that logins have asked
+ * (lib/protocols/aaa/client.ts).
  */
 import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../types";
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { featureState, peekFeatureState } from "../../models/feature-state";
 import { isValidIpv4, isValidHostname } from "../../models/ip";
 import { isValidIpv6 } from "../../models/ipv6";
+import { peekAaaRuntime } from "../../protocols/aaa/client";
 
-interface RadiusServer {
+export interface RadiusServer {
   ip: string;
   key?: string;
   authType?: string;
@@ -40,7 +44,7 @@ interface RadiusServer {
   vrf?: string;
 }
 
-interface RadiusState {
+export interface RadiusState {
   servers: RadiusServer[];
   global: Record<string, string>;
 }
@@ -208,6 +212,16 @@ const config: SonicCmd[] = [
     },
   },
   {
+    path: ["radius", "default"],
+    summary: "Set a global RADIUS value back to its default (nasip|passkey|authtype|timeout|retransmit)",
+    run(args, ctx): CommandResult {
+      const field = { nasip: "nas-ip", passkey: "key", authtype: "auth-type", timeout: "timeout", retransmit: "retransmit" }[positional(args)[0] ?? ""];
+      if (!field) return { output: [err("Usage: config radius default <nasip|passkey|authtype|timeout|retransmit>")] };
+      delete radiusState(ctx).global[field];
+      return { output: [] };
+    },
+  },
+  {
     path: ["radius", "source-interface"],
     summary: "Global RADIUS source-interface (unsupported — per-host only)",
     run(_args, _ctx): CommandResult {
@@ -251,6 +265,13 @@ function renderRadius(ctx: CommandContext): OutputLine[] {
           ].join(" "),
         ),
       );
+    }
+    // show/main.py radius(): one block per RADIUS_SERVER_STATS row of COUNTERS_DB, fields that are not 0
+    const stats = peekAaaRuntime(ctx.device)?.radius ?? {};
+    for (const s of st.servers) {
+      if (g["statistics"] !== "enable" || !stats[s.ip]) continue;
+      out.push(line(""), line(`Statistics for RADIUS_SERVER address ${s.ip}`));
+      for (const [k, v] of Object.entries(stats[s.ip])) out.push(line(`${k} ${v}`));
     }
   }
   return out;

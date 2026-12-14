@@ -130,3 +130,58 @@ registerMission({
   explanation:
     "P2's peer-link Ethernet1 had been removed from VLAN 10. ICCP runs over the separate keepalive link, so the session stayed up and S3 kept both uplinks, but no VLAN 10 frame could cross between the peers: H1↔H2 broke, and any H3 flow hashed to the peer that does not own the destination was dropped. The peer-link must carry every MCLAG VLAN so the peers can forward to orphan ports and to each other; adding it back restores those paths.",
 });
+
+registerMission({
+  id: "mclag-trouble-keepalive",
+  labId: "mclag",
+  kind: "troubleshoot",
+  level: "intermediate",
+  title: "P1 and P2 no longer know each other",
+  summary: "After work on the cables between P1 and P2, half of S3's uplink capacity is gone. The hosts still reach each other. The MCLAG settings on P1 and P2 were compared with the plan, and they are correct.",
+  inject(api) {
+    api.runCliScript(api.deviceId("P1"), ["configure terminal", "interface Ethernet 2", "shutdown", "end"]);
+  },
+  objectives: [
+    {
+      id: "session",
+      title: "The MCLAG session is up on P1 and P2",
+      hints: [
+        "On P1: show mclag brief. Session Status is down. P1 and P2 talk over TCP between 10.0.0.1 and 10.0.0.2.",
+        "Which port has the address 10.0.0.1, and is it up? On P1: show interface status",
+        "The keepalive port of P1 is shut down: interface Ethernet 2, then: no shutdown",
+      ],
+      check: session,
+    },
+    { id: "dual-homed", title: "S3 bundles both uplinks in PortChannel1", check: dualHomed },
+  ],
+  solution: [{ device: "P1", klish: ["configure terminal", "interface Ethernet 2", "no shutdown", "end"], waitMs: 6000 }],
+  explanation: "",
+});
+
+registerMission({
+  id: "mclag-trouble-peer-link-down",
+  labId: "mclag",
+  kind: "troubleshoot",
+  level: "intermediate",
+  title: "Two switches, two islands",
+  summary: "H1 (on P1) and H2 (on P2) cannot reach each other. S3 still uses both of its uplinks, and the MCLAG session between P1 and P2 is up.",
+  inject(api) {
+    api.runCliScript(api.deviceId("P1"), ["configure terminal", "interface Ethernet 1", "shutdown", "end"]);
+  },
+  objectives: [
+    {
+      id: "orphans",
+      title: "H1 and H2 reach each other",
+      hints: [
+        "H1 is connected only to P1, and H2 only to P2. Which cable must their frames cross?",
+        "On P1: show mclag brief. Look at the line Peer Link Status.",
+        "The peer-link port of P1 is shut down: interface Ethernet 1, then: no shutdown",
+      ],
+      check: (c) => c.ping("H1", "192.168.10.12") && c.ping("H2", "192.168.10.11"),
+    },
+    { id: "h3", title: "H3 reaches H1 and H2", check: (c) => c.ping("H3", "192.168.10.11") && c.ping("H3", "192.168.10.12") },
+    { id: "healthy", title: "The MCLAG session is up and S3 uses both uplinks", check: (c) => session(c) && dualHomed(c) },
+  ],
+  solution: [{ device: "P1", klish: ["configure terminal", "interface Ethernet 1", "no shutdown", "end"], waitMs: 3000 }],
+  explanation: "",
+});

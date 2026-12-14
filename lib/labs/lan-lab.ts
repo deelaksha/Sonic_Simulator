@@ -7,8 +7,9 @@
  *                                         │ Ethernet3 10.0.0.1/30
  *                                         │ Ethernet0 10.0.0.2/30
  *                                        CORE ── Ethernet1 10.0.50.1/24 ── SRV 10.0.50.10 (DHCP server, sFlow collector)
+ *                                             ── Ethernet2 10.0.60.1/24 ── TIME 10.0.60.10 (NTP server)
  *
- * SW1 is the gateway of both VLANs and relays H4's DHCP requests to SRV.
+ * SW1 is the gateway of both VLANs, relays H4's DHCP requests to SRV and takes its time from TIME.
  */
 import { registerLab } from "./registry";
 
@@ -18,13 +19,14 @@ registerLab("lan", (api) => {
   const sw2 = api.addDevice("switch", { x: 660, y: 220 }, 4);
   const core = api.addDevice("switch", { x: 320, y: 20 }, 4);
   const srv = api.addDevice("dhcp-server", { x: 660, y: 20 });
+  const time = api.addDevice("server", { x: 20, y: 20 });
   const h1 = api.addDevice("pc", { x: 40, y: 320 });
   const h2 = api.addDevice("pc", { x: 260, y: 440 });
   const h3 = api.addDevice("pc", { x: 620, y: 440 });
   const h4 = api.addDevice("pc", { x: 860, y: 440 });
-  ([["SW1", sw1], ["SW2", sw2], ["CORE", core], ["SRV", srv], ["H1", h1], ["H2", h2], ["H3", h3], ["H4", h4]] as const).forEach(([n, id]) => api.rename(id, n));
+  ([["SW1", sw1], ["SW2", sw2], ["CORE", core], ["SRV", srv], ["TIME", time], ["H1", h1], ["H2", h2], ["H3", h3], ["H4", h4]] as const).forEach(([n, id]) => api.rename(id, n));
 
-  ([[h1, "10.0.10.11", "10.0.10.1"], [h2, "10.0.20.12", "10.0.20.1"], [h3, "10.0.10.13", "10.0.10.1"], [srv, "10.0.50.10", "10.0.50.1"]] as const).forEach(([h, ip, gw]) => {
+  ([[h1, "10.0.10.11", "10.0.10.1"], [h2, "10.0.20.12", "10.0.20.1"], [h3, "10.0.10.13", "10.0.10.1"], [srv, "10.0.50.10", "10.0.50.1"], [time, "10.0.60.10", "10.0.60.1"]] as const).forEach(([h, ip, gw]) => {
     api.setInterfaceIp(h, `${h}-if0`, ip, 24);
     api.setDefaultGateway(h, gw);
   });
@@ -35,6 +37,7 @@ registerLab("lan", (api) => {
   api.connect(sw1, `${sw1}-if2`, sw2, `${sw2}-if2`);
   api.connect(sw1, `${sw1}-if3`, core, `${core}-if0`);
   api.connect(core, `${core}-if1`, srv, `${srv}-if0`);
+  api.connect(core, `${core}-if2`, time, `${time}-if0`);
 
   const access = (n: number, vlan: number) => [`interface Ethernet ${n}`, `switchport access Vlan ${vlan}`, "exit"];
   const trunk = ["interface Ethernet 2", "switchport trunk allowed Vlan 10,20", "exit"];
@@ -54,6 +57,8 @@ registerLab("lan", (api) => {
     "ip address 10.0.0.1/30",
     "exit",
     "ip route 10.0.50.0/24 10.0.0.2",
+    "ip route 10.0.60.0/24 10.0.0.2",
+    "ntp server 10.0.60.10",
     "end",
   ]);
   api.runCliScript(sw2, ["configure terminal", "vlan 10", "vlan 20", ...access(0, 10), ...access(1, 20), ...trunk, "end"]);
@@ -64,6 +69,9 @@ registerLab("lan", (api) => {
     "exit",
     "interface Ethernet 1",
     "ip address 10.0.50.1/24",
+    "exit",
+    "interface Ethernet 2",
+    "ip address 10.0.60.1/24",
     "exit",
     "ip route 10.0.10.0/24 10.0.0.1",
     "ip route 10.0.20.0/24 10.0.0.1",
@@ -80,6 +88,7 @@ registerLab("lan", (api) => {
     "4 Routing:    H1: ping 10.0.50.10   show ip route on SW1 and CORE",
     "5 DHCP relay: H4: dhclient   - SW1 relays the request to SRV",
     "6 sFlow:      configure terminal, sflow enable, sflow collector 10.0.50.10 6343",
+    "7 NTP:        show ntp associations   - SW1 takes its time from TIME (10.0.60.10)",
   ]);
   api.finish("Switching and routing: two VLANs, a trunk, a router", sw1);
 });

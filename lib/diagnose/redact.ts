@@ -8,7 +8,8 @@ const SNMP_FLAG = /(\s-[cAX]\s*)(\S+)/g;
 
 export function redactText(s: string): string {
   let t = s.replace(SECRET, "$1<hidden>");
-  if (/\b(tacacs|radius|ldap)/i.test(t)) t = t.replace(SERVER_KEY, "$1<hidden>");
+  t = t.replace(/(\bsshpass\s+-p\s*)(\S+)/g, "$1<hidden>");
+  if (/\b(tacacs|radius|ldap|tac_plus|freeradius)/i.test(t)) t = t.replace(SERVER_KEY, "$1<hidden>");
   return /\bsnmp/.test(t) ? t.replace(SNMP_FLAG, "$1<hidden>") : t;
 }
 

@@ -65,6 +65,8 @@ export interface ControlIpv4 {
   proto?: number;
   payload: number[];
   summary: string;
+  /** VRF whose routing table is used (default VRF when unset). */
+  vrf?: string;
 }
 
 function assemble(o: ControlIpv4): { rawL3: number[]; protocol: IpProtocol; protocolNumber?: number } {
@@ -93,6 +95,7 @@ export function sendIpv4(ctx: SimContext, device: Device, o: ControlIpv4): IpOut
     udp: o.udp ? { srcPort: o.udp.sport, dstPort: o.udp.dport, length: 8 + o.payload.length } : undefined,
     tcp: o.tcp,
     rawL3: a.rawL3,
+    vrf: o.vrf,
     upperBytes: 0,
     summary: o.summary,
   });

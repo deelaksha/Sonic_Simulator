@@ -15,7 +15,8 @@ The same list is shown at the end of the feature labs. It comes from `ROADMAP` i
 | Port breakout | The breakout mode is stored. The ports of the switch stay the same. |
 | Port descriptions | The CLI accepts the command and says that it is not modelled. |
 | Counter polling intervals | The interval is stored. Counters are always read every second. |
-| IS-IS, MACsec and SRv6 | There are no commands and no protocol for them. |
+| IS-IS, 802.1X and MSTP | The CLI saves the commands and says that nothing acts on them. |
+| MACsec and SRv6 | There are no commands and no protocol for them. |
 
 ## Before production
 

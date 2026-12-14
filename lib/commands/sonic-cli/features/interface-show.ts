@@ -22,16 +22,19 @@
  *   show interface [<if>] vlan-mappings [dot1q-tunnel]   stored `switchport vlan-mapping`
  *   show interface [<if>] l2proto-tunnel [<proto>]       stored `switchport l2proto-tunnel`
  *
- * MTU / description / FEC / autoneg are not modelled on the interface, so they
- * render their SONiC defaults (9100, none, FEC none, autoneg off).
+ * FEC / autoneg are not modelled on the interface, so they render their SONiC
+ * defaults (FEC none, autoneg off).
  */
 import { mtuOf } from "../../../models/mtu";
 import { OutputLine, line, err } from "../../types";
 import { registerModal, runModalHandlers, ModalArgs } from "../registry";
 import { cpRunningLines } from "../config-plane";
 import { Device } from "../../../models/device";
-import { NetInterface } from "../../../models/interface";
+import { NetInterface, emptyStats } from "../../../models/interface";
+import { Cage, cages, plainModes, portHardware } from "../../../models/port-breakout";
+import { breakoutDeps } from "../../../sonicdb/breakout";
 import { peekCounters } from "../../../protocols/counters-daemon";
+import { countersDb, rifStats } from "../../../protocols/flex-counters";
 import { portDiscards } from "../../../control/drops";
 import { lagConfigs } from "../../../protocols/lacp-daemon";
 import { parseIf, resolveIf, ifacesOfType, displayName, IfArg } from "./l2-ifargs";
@@ -39,7 +42,10 @@ import { parseIf, resolveIf, ifacesOfType, displayName, IfArg } from "./l2-ifarg
 /** "SPEED_25GB" → "25G" as the templates print it. */
 const speedStr = (mbps: number) => (mbps >= 1000 ? `${mbps / 1000}G` : `${mbps}M`);
 
-function counters(d: Device, i: NetInterface) {
+function counters(chip: Device, port: NetInterface) {
+  // eth0 is a kernel interface: its counters are not polled.
+  const d = port.management ? chip : countersDb(chip);
+  const i = d.interfaces.find((x) => x.id === port.id) ?? port;
   const s = i.statistics;
   const disc = portDiscards(d, i.name);
   const inM = s.rxMulticast ?? 0;
@@ -64,6 +70,8 @@ function ipLines(i: NetInterface, mode4Set: string, mode6Set: string): string[] 
   return out;
 }
 
+const descr = (i: NetInterface) => (i.description ? [`Description: ${i.description}`] : []);
+
 /** show_interface_id.j2:280-350 for one physical port. */
 function renderEthId(d: Device, i: NetInterface): string[] {
   const reason = i.adminState === "down" ? "admin-down" : i.operState === "up" ? "oper-up" : "phy-link-down";
@@ -74,6 +82,7 @@ function renderEthId(d: Device, i: NetInterface): string[] {
     " ",
     `${i.name} is ${i.adminState}, line protocol is ${i.operState}, reason ${reason}`,
     `Hardware is Eth, address is ${i.mac.toLowerCase()}`,
+    ...descr(i),
     ...ipLines(i, "STATIC", "STATIC"),
     `IP MTU ${mtuOf(d, i)} bytes`,
     `LineSpeed ${speedStr(i.speed)}, Auto-negotiation off`,
@@ -106,7 +115,7 @@ function renderBrief(d: Device): string[] {
     const members = lag ? (lagConfigs(d).find((l) => l.name === i.name)?.members ?? []) : [];
     const c = lag ? undefined : counters(d, i);
     const speed = lag ? members.reduce((s, m) => s + (d.interfaces.find((x) => x.name === m)?.speed ?? 0), 0) : i.speed;
-    out.push(`${i.name} is ${i.adminState}, line protocol is ${i.operState}`, lag ? "Hardware is PortChannel" : "Hardware is Eth");
+    out.push(`${i.name} is ${i.adminState}, line protocol is ${i.operState}`, lag ? "Hardware is PortChannel" : "Hardware is Eth", ...descr(i));
     out.push(`Interface index is ${d.interfaces.indexOf(i) + 1}`);
     if (i.ipv4.length) out.push(`IPV4 address is ${i.ipv4.map((a) => `${a.address}/${a.prefix}`).join(",")}`);
     out.push(`Mode of IPV4 address assignment: ${i.ipv4.length ? "MANUAL" : "not-set"}`);
@@ -148,6 +157,7 @@ function renderLoopback(i: NetInterface): string[] {
   return [
     `${i.name} is ${i.adminState}, line protocol is ${i.operState}`,
     `Hardware is Loopback, address is ${i.mac.toLowerCase()}`,
+    ...descr(i),
     "",
     ...ipLines(i, "STATIC", "STATIC"),
   ];
@@ -183,7 +193,7 @@ function renderDescription(d: Device, a: IfArg | null): string[] {
   const ifs = a ? resolveIf(d, a) : types.flatMap((t) => ifacesOfType(d, t));
   const dash = "-".repeat(105);
   const out = [dash, "Name".padEnd(20) + "Admin".padEnd(15) + "Oper".padEnd(15) + "Description".padEnd(20), dash];
-  for (const i of ifs) out.push(displayName(i).padEnd(20) + i.adminState.padEnd(15) + i.operState.padEnd(15) + "-".padEnd(30));
+  for (const i of ifs) out.push(displayName(i).padEnd(20) + i.adminState.padEnd(15) + i.operState.padEnd(15) + (i.description ?? "-").padEnd(30));
   return out;
 }
 
@@ -196,9 +206,9 @@ function renderStatus(d: Device): string[] {
   const dash = "-".repeat(134);
   const hdr = "Name".padEnd(20) + "Description".padEnd(30) + "Oper".padEnd(12) + "Reason".padEnd(15) + "AutoNeg".padEnd(10) + "Speed".padEnd(15) + "MTU".padEnd(15) + "Alternate Name".padEnd(20);
   const out = [dash, hdr, dash];
+  const hw = portHardware(d);
   for (const i of ifacesOfType(d, "Ethernet")) {
-    const n = Number(/\d+$/.exec(i.name)?.[0] ?? 0);
-    out.push(displayName(i).padEnd(20) + "-".padEnd(30) + i.operState.padEnd(12) + ifState(i).padEnd(17) + "off".padEnd(10) + String(i.speed).padEnd(15) + String(mtuOf(d, i)).padEnd(15) + `etp${n + 1}`.padEnd(20));
+    out.push(displayName(i).padEnd(20) + (i.description ?? "-").padEnd(30) + i.operState.padEnd(12) + ifState(i).padEnd(17) + "off".padEnd(10) + String(i.speed).padEnd(15) + String(mtuOf(d, i)).padEnd(15) + (hw[i.name]?.alias ?? "-").padEnd(20));
   }
   return out;
 }
@@ -272,10 +282,11 @@ function renderRif(d: Device, only: NetInterface[] | null): string[] {
   const out = [`${"Polling Rate".padEnd(21)}: 10 seconds`, "-".repeat(157), row(["Interface", "RX_OK", "RX_BPS", "RX_PPS", "RX_ERR", "TX_OK", "TX_BPS", "TX_PPS", "TX_ERR"]), "-".repeat(157)];
   const rifs = (only ?? d.interfaces.filter((i) => !i.management && i.ipv4.length)).filter((i) => i.ipv4.length);
   const rates = peekCounters(d)?.ports ?? {};
+  const stats = rifStats(d);
   for (const i of rifs) {
     const phys = !i.logical;
     const r = rates[i.name];
-    const s = i.statistics;
+    const s = stats[i.name] ?? emptyStats();
     out.push(row([i.name, phys ? s.rxFrames : 0, phys ? Math.round(r?.rxBps ?? 0) : 0, phys ? Math.round(r?.rxPps ?? 0) : 0, 0, phys ? s.txFrames : 0, phys ? Math.round(r?.txBps ?? 0) : 0, phys ? Math.round(r?.txPps ?? 0) : 0, 0]));
   }
   return out;
@@ -324,46 +335,26 @@ function renderL2pt(d: Device, ifs: NetInterface[] | null, proto?: string): stri
   return out;
 }
 
-/** Front-panel "1/N" ↔ the N-th Ethernet port (natural order). */
-const frontPorts = (d: Device) => ifacesOfType(d, "Ethernet").filter((i) => !i.logical);
-function frontPort(d: Device, slotport: string): NetInterface | undefined {
-  const m = /^1\/(\d+)$/.exec(slotport);
-  return m ? frontPorts(d)[Number(m[1]) - 1] : undefined;
-}
-
-/** Breakout modes a single-lane/quad-lane port supports at its native speed. */
-function breakoutModes(mbps: number): string[] {
-  const g = mbps / 1000;
-  if (g >= 400) return ["1x400G", "2x200G", "4x100G", "8x50G"];
-  if (g >= 100) return ["1x100G", "1x40G", "4x25G", "4x10G"];
-  if (g >= 40) return ["1x40G", "4x10G"];
-  if (g >= 25) return ["1x25G", "1x10G"];
-  if (g >= 10) return ["1x10G", "1x1G"];
-  return ["1x1G"];
-}
+/** Front-panel "1/N" = the N-th cage. */
+const frontPort = (d: Device, slotport: string) => cages(d).find((c) => slotport === `1/${c.index}`);
 
 /** show interface breakout modes (dynamic_port_breakout.xml EXAMPLE layout). */
 function renderBreakoutModes(d: Device, only: string | undefined): string[] {
   const dash = "-".repeat(73);
   const out = [dash, "Port".padEnd(6) + "Interface".padEnd(12) + "Supported Modes".padEnd(42) + "Default Mode", dash];
-  frontPorts(d).forEach((i, k) => {
-    const sp = `1/${k + 1}`;
-    if (only && only !== sp) return;
-    const modes = breakoutModes(i.speed);
-    out.push(sp.padEnd(6) + i.name.padEnd(12) + modes.join(", ").padEnd(42) + modes[0]);
-  });
+  for (const c of cages(d)) {
+    const sp = `1/${c.index}`;
+    if (only && only !== sp) continue;
+    const modes = plainModes(c.modes);
+    out.push(sp.padEnd(6) + c.parent.padEnd(12) + modes.join(", ").padEnd(42) + modes[0]);
+  }
   return out;
 }
 
 /** show interface breakout dependencies port <p>: CONFIG_DB rows that reference the port. */
-function renderBreakoutDeps(d: Device, p: NetInterface): string[] {
+function renderBreakoutDeps(d: Device, c: Cage): string[] {
   const dash = "-".repeat(34);
-  const rows: string[] = [];
-  const vids = p.vlan.mode === "access" ? [p.vlan.accessVlan] : p.vlan.allowedVlans;
-  for (const v of vids.filter((v) => (d.config.vlans ?? []).some((x) => x.id === v))) rows.push(`VLAN|Vlan${v}`, `VLAN_MEMBER|Vlan${v}|${p.name}`);
-  for (const l of lagConfigs(d)) if (l.members.includes(p.name)) rows.push(`PORTCHANNEL_MEMBER|${l.name}|${p.name}`);
-  for (const a of p.ipv4) rows.push(`INTERFACE|${p.name}|${a.address}/${a.prefix}`);
-  return [dash, "Dependent Configurations", dash, ...rows];
+  return [dash, "Dependent Configurations", dash, ...breakoutDeps(d, c.ports.map((p) => p.name))];
 }
 
 let inPoDetail = false; // guards the per-LAG re-dispatch against recursion

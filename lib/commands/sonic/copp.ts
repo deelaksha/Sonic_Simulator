@@ -46,6 +46,7 @@ import {
   CoppActionGroup, CoppState, DEFAULT_GROUPS, DEFAULT_TRAPS, TRAP_PROTOCOLS, resolveTrap,
 } from "../../protocols/cpu-traps";
 import { peekCoppRuntime } from "../../protocols/cpu-daemon";
+import { countersDb } from "../../protocols/flex-counters";
 
 /** COPP_TRAP_ACTION enum (copp.txt lines 320-327). */
 const TRAP_ACTIONS = ["trap", "drop", "forward", "copy", "copy_cancel", "log", "deny", "transit"] as const;
@@ -338,7 +339,7 @@ const R = (v: string, w: number) => v.padStart(w);
 
 /** show copp counters — show_copp_counters.j2 over the per-trap flow counters (xfmr_copp.go:157-238, sorted by trap name). */
 function renderCounters(ctx: CommandContext): OutputLine[] {
-  const traps = peekCoppRuntime(ctx.device)?.traps ?? {};
+  const traps = peekCoppRuntime(countersDb(ctx.device))?.traps ?? {};
   const names = Object.keys(traps).sort();
   if (names.length === 0) return [line("No trap flow counters available")];
   const fmt = (a: string, b: string, c: string, d: string) => `${L(a, 20)} ${R(b, 15)} ${R(c, 15)} ${R(d, 10)}`;

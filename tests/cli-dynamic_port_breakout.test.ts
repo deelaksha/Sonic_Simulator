@@ -23,10 +23,7 @@ function ctxFor(state: NetworkState, device: Device): CommandContext {
   return { device, network: state, captures, runSim<T>(fn: (s: Simulation) => T) { const s = new Simulation(state); return { value: fn(s), events: s.events as SimEvent[] }; } };
 }
 
-// The modal core (sonic-cli.ts) special-cases the bare "interface" keyword for
-// sub-view entry BEFORE consulting feature handlers, so `interface breakout ...`
-// config is dispatched through runModalHandlers directly — exactly as configMode
-// hands configure-view commands to feature handlers (cf. cli-port_media_fec.test).
+// Dispatched through runModalHandlers directly, as configMode does.
 function cfg(state: NetworkState, device: Device, raw: string): string {
   const tokens = raw.split(/\s+/);
   const isNo = tokens[0].toLowerCase() === "no";
@@ -40,8 +37,8 @@ function show(state: NetworkState, device: Device, cmd: string): string {
   return runSonicCli(cmd, ["exec"], ctxFor(state, device)).output.map((o) => o.text).join("\n");
 }
 
-describe("sonic-cli dynamic_port_breakout (config-plane)", () => {
-  it("stores a per-port breakout config and shows it", () => {
+describe("sonic-cli dynamic_port_breakout ", () => {
+  it("breaks a port out and shows it", () => {
     const { state, device } = sw();
     expect(cfg(state, device, "interface breakout port 1/1 mode 4x25G total-lane-count 4 owner testowner")).toContain("in-progress");
     const shown = show(state, device, "show interface breakout");
@@ -50,7 +47,7 @@ describe("sonic-cli dynamic_port_breakout (config-plane)", () => {
     expect(show(state, device, "show interface breakout detail")).toContain("testowner");
   });
 
-  it("no interface breakout clears the stored config", () => {
+  it("no interface breakout goes back to the default mode", () => {
     const { state, device } = sw();
     cfg(state, device, "interface breakout port 1/1 mode 4x25G");
     cfg(state, device, "no interface breakout port 1/1");
@@ -67,7 +64,7 @@ describe("sonic-cli dynamic_port_breakout (config-plane)", () => {
 
   it("rejects an invalid breakout mode", () => {
     const { state, device } = sw();
-    expect(cfg(state, device, "interface breakout port 1/1 mode bogus")).toContain("breakout mode must be one of");
+    expect(cfg(state, device, "interface breakout port 1/1 mode bogus")).toContain("Invalid breakout mode");
     expect(show(state, device, "show interface breakout")).toContain("No port breakout configured");
   });
 });

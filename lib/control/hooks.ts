@@ -26,6 +26,9 @@
  *   toCpu          a packet is trapped from the ASIC to the switch CPU (hostif
  *                  trap); return false to drop it (CoPP policer), or a string
  *                  naming another drop cause
+ *   lineEgress /   the port's MAC, next to the cable (MACsec): the frame as it goes
+ *   lineIngress    on the cable / as the rest of the switch sees it, a string naming
+ *                  a drop cause, or undefined to leave the frame alone
  *
  * Every hook is optional; with nothing registered the engine behaves as before.
  */
@@ -49,6 +52,8 @@ export interface DataPlaneHook {
   isLocalMac?(device: Device, iface: NetInterface, mac: string): boolean;
   isLocalIp6?(device: Device, ip: string): boolean;
   toCpu?(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame, trapId?: string): boolean | string;
+  lineEgress?(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame): Frame | string | undefined;
+  lineIngress?(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame): Frame | string | undefined;
   l3Ingress?(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame, vrf: string): Frame | null | undefined;
   hostIngress?(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame): boolean;
 }
@@ -135,6 +140,23 @@ export function runL3Ingress(ctx: SimContext, device: Device, ingress: NetInterf
     if (r) f = r;
   }
   return f;
+}
+
+/** The frame on the cable side of a port's MAC, or why it does not get there. */
+export function lineEgress(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame): Frame | string {
+  for (const h of HOOKS) {
+    const r = h.lineEgress?.(ctx, device, iface, frame);
+    if (r !== undefined) return r;
+  }
+  return frame;
+}
+
+export function lineIngress(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame): Frame | string {
+  for (const h of HOOKS) {
+    const r = h.lineIngress?.(ctx, device, iface, frame);
+    if (r !== undefined) return r;
+  }
+  return frame;
 }
 
 export function hostIngressConsumed(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame): boolean {

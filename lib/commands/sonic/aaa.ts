@@ -8,23 +8,27 @@
  *   config aaa authentication login default                 (reset to local)
  *   config aaa authentication failthrough <enable|disable|default>
  *   config aaa authentication fallback   <enable|disable|default>
+ *   config aaa authorization <tacacs+|local|"tacacs+ local">   commands of TACACS+ users (config/aaa.py)
+ *   config aaa accounting    <disable|tacacs+|local|"tacacs+ local">
  *   show aaa                                                 AAA Authentication Information
  *
  * A `tacacs+` login method is rejected while no TACACS+ global passkey is set
  * (`config tacacs passkey` / `tacacs-server key`), matching aaa.txt TC-4/TC-5;
- * bad enums map to the "Invalid input" error (TC-16/TC-17). Authorization/accounting
- * are display-only on the DUT with no config CLI (TC-19/TC-20), so they are
- * intentionally not modelled here.
+ * bad enums map to the "Invalid input" error (TC-16/TC-17). Who may log in with this:
+ * lib/protocols/aaa/login.ts.
  */
 import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../types";
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { featureState, peekFeatureState } from "../../models/feature-state";
 
-interface AaaState {
+export interface AaaState {
   /** Ordered login method-list; empty = default (local). */
   loginMethods: string[];
   failthrough: boolean;
   fallback: boolean;
+  /** AAA|authorization and AAA|accounting `login`: method lists, unset = default (local / disable). */
+  authorization?: string[];
+  accounting?: string[];
 }
 
 const VALID_METHODS = ["local", "tacacs+", "radius"];
@@ -92,7 +96,28 @@ const config: SonicCmd[] = [
       return { output: [muted(`fallback : ${v ? "enabled" : "disabled (default)"}`)] };
     },
   },
+  {
+    path: ["aaa", "authorization"],
+    summary: "Who authorizes the commands of TACACS+ users [tacacs+|local|tacacs+ local]",
+    run: (args, ctx) => setMethods(ctx, "authorization", args, ["tacacs+", "local", "tacacs+ local"]),
+  },
+  {
+    path: ["aaa", "accounting"],
+    summary: "Where commands are recorded [disable|tacacs+|local|tacacs+ local]",
+    run: (args, ctx) => setMethods(ctx, "accounting", args, ["disable", "tacacs+", "local", "tacacs+ local"]),
+  },
 ];
+
+/** AAA|authorization / AAA|accounting `login` (config/aaa.py authorization(), accounting()). */
+function setMethods(ctx: CommandContext, key: "authorization" | "accounting", args: string[], allowed: string[]): CommandResult {
+  const v = positional(args).join(" ");
+  if (!v) return { output: [line('Argument "protocol" is required')] };
+  if (!allowed.includes(v)) return { output: [line("Not a valid command")] };
+  const st = aaaState(ctx);
+  if (v === "disable") delete st[key];
+  else st[key] = v.split(" ");
+  return { output: [] };
+}
 
 function renderAaa(ctx: CommandContext): OutputLine[] {
   const st = aaaState(ctx);
@@ -101,6 +126,8 @@ function renderAaa(ctx: CommandContext): OutputLine[] {
     line(`failthrough : ${st.failthrough ? "enabled" : "disabled (default)"}`),
     line(`fallback : ${st.fallback ? "enabled" : "disabled (default)"}`),
     line(`login-method : ${st.loginMethods.length ? st.loginMethods.join(", ") : "local (default)"}`),
+    // sonic-utilities show/main.py aaa(): "AAA <table> login <methods>"
+    ...(["authorization", "accounting"] as const).flatMap((k) => (st[k] ? [line(`AAA ${k} login ${st[k]!.join(",")}`)] : [])),
   ];
 }
 

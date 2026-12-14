@@ -159,6 +159,12 @@ function getDeviceSockets(dev: Device): SocketEntry[] {
     });
   }
 
+  // AAA servers of lib/protocols/aaa/servers.ts
+  if ((feats.tac_plus as { running?: boolean } | undefined)?.running)
+    sockets.push({ netid: "tcp", state: "LISTEN", recvQ: 0, sendQ: 128, localAddr: "0.0.0.0", localPort: 49, peerAddr: "0.0.0.0", peerPort: "*", process: "tac_plus", pid: 1210 });
+  if ((feats.freeradius as { running?: boolean } | undefined)?.running)
+    sockets.push({ netid: "udp", state: "UNCONN", recvQ: 0, sendQ: 0, localAddr: "0.0.0.0", localPort: 1812, peerAddr: "0.0.0.0", peerPort: "*", process: "freeradius", pid: 1215 });
+
   // nc listeners and live TCP connections from the host TCP stack
   const split = (a: string) => [a.slice(0, a.lastIndexOf(":")), a.slice(a.lastIndexOf(":") + 1)];
   for (const r of tcpSockets(dev)) {

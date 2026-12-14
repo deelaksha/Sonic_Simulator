@@ -94,6 +94,8 @@ function coreIfLines(dev: Device, i: NetInterface): string[] {
   if (owner) out.push(` channel-group ${owner.name.replace(/^PortChannel/, "")}`);
   // Physical ports always carry admin_status (" no shutdown"/" shutdown"); logical ones print shutdown only.
   const physical = name.startsWith("Ethernet") && !name.includes(".");
+  // format_description (sonic_cli_show_config.py:88): quoted when it has spaces.
+  if (i.description) out.push(` description ${i.description.includes(" ") ? `"${i.description}"` : i.description}`);
   if (i.mtu) out.push(` mtu ${i.mtu}`);
   if (i.adminState === "down") out.push(" shutdown");
   else if (physical || i.management) out.push(" no shutdown");

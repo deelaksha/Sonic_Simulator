@@ -28,6 +28,7 @@ import { CommandContext, OutputLine } from "../../types";
 import { registerModal } from "../registry";
 import { peekFeatureState } from "../../../models/feature-state";
 import { cpRunningLines } from "../config-plane";
+import { peekAaaRuntime } from "../../../protocols/aaa/client";
 import { ifArg, incomplete, lines, natCmp } from "./klish-show-util";
 
 // ----------------------------------------------------------------- TACACS+
@@ -97,8 +98,9 @@ function radiusShow(ctx: CommandContext): string[] {
     out.push(`${f(s.ip, 65)} ${f(s.authType, 9)} ${f("Yes", 10)} ${f(s.authPort, 9)} ${f(s.priority, 8)} ${f(s.timeout, 7)} ${f(s.retransmit, 5)} ${f(s.vrf, 16)} ${f(s.sourceInterface, 15)} ${f("UDP", 9)} ${f("-", 19)} ${f("False", 10)}`);
   }
   if (g.statistics === "enable") {
-    // No RADIUS exchange happens in a lab: servers have no state/counters, so only the banner prints.
     out.push("-".repeat(57), "RADIUS Statistics", "-".repeat(57));
+    const stats = peekAaaRuntime(ctx.device)?.radius ?? {};
+    for (const s of servers) if (stats[s.ip]) out.push(`Server: ${s.ip}`, ...Object.entries(stats[s.ip]).map(([k, v]) => `${k.padEnd(28)}: ${v}`));
   }
   return out;
 }

@@ -52,7 +52,7 @@ describe("generic config-plane fallback (recognized commands are accepted + stor
   it("genuinely unknown input is still rejected", () => {
     const { state, device } = sw();
     const r = session(state, device, ["configure terminal", "frobnicate wibble"]);
-    expect(r.output.some((o) => o.kind === "error" && o.text.includes("Unrecognized"))).toBe(true);
+    expect(r.output.some((o) => o.kind === "error" && o.text.includes("Invalid input detected"))).toBe(true);
   });
 
   it("no <cmd> removes a previously accepted config-plane line", () => {
@@ -71,7 +71,7 @@ describe("exec-mode show fallback (recognized show commands degrade gracefully)"
     const { state, device } = sw();
     // `show object-groups` now has a handler; `show dot1x statistics <mac>` is in the grammar
     // (authmgr.xml) but has no handler.
-    const r = session(state, device, ["show dot1x statistics 00:11:22:33:44:55"]);
+    const r = session(state, device, ["show dot1x detail"]);
     const txt = r.output.map((o) => o.text).join("\n");
     expect(txt).not.toMatch(/unknown command/i);
     expect(txt).toMatch(/recognized SONiC command; not simulated/i);
@@ -80,7 +80,7 @@ describe("exec-mode show fallback (recognized show commands degrade gracefully)"
   it("a genuinely bogus (non-show) exec command is still rejected as unrecognized", () => {
     const { state, device } = sw();
     const r = session(state, device, ["frobnicate wibble"]);
-    expect(r.output.some((o) => o.kind === "error" && /Unrecognized/i.test(o.text))).toBe(true);
+    expect(r.output.some((o) => o.kind === "error" && /Invalid input detected/.test(o.text))).toBe(true);
   });
 
   it("an implemented 'show' command still renders real output (no regression)", () => {

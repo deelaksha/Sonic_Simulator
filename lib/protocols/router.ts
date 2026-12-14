@@ -14,9 +14,10 @@ import { emitReassembled, handleIcmpLocal, sendIcmpError } from "./icmp";
 import { reassemble } from "./fragment";
 import { routerReceiveV6 } from "./ipv6";
 import { handleOspfFrame } from "./ospf";
-import { dispatchL3 } from "../control/daemon";
+import { dispatchL2, dispatchL3 } from "../control/daemon";
 import { trapToCpu, runL3Ingress } from "../control/hooks";
 import { vrfOf, ownsIpInVrf } from "../models/vrf";
+import { isisPdu } from "./isis-wire";
 import { receiveTrafficTcp } from "./traffic";
 import { handleBgpFrame } from "./bgp";
 import { handleDhcpRelay } from "./dhcp-relay";
@@ -60,6 +61,12 @@ export function routerReceive(
 
   if (frame.ipv6) {
     routerReceiveV6(ctx, device, ingress, frame);
+    return;
+  }
+
+  // IS-IS is not IP: isisd reads the LLC frames from a packet socket (copp trap "isis").
+  if (isisPdu(frame)) {
+    if (trapToCpu(ctx, device, ingress, frame)) dispatchL2(ctx, device, ingress, frame);
     return;
   }
 
@@ -118,6 +125,11 @@ export function routerReceive(
     }
     if (frame.icmp) {
       handleIcmpLocal(ctx, device, ingress, frame);
+      return;
+    }
+    // The answer to an NTP or DNS client on this switch.
+    if (frame.ntp?.mode === "server" || frame.dns?.kind === "response") {
+      ctx.recordUdp(device.id, frame);
       return;
     }
     // No daemon claimed it: a closed TCP port answers RST, as the Linux stack does.

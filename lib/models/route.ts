@@ -4,7 +4,7 @@
 import { cidrContains } from "./ip";
 import { contains6 } from "./ipv6";
 
-export type RouteType = "connected" | "static" | "default" | "ospf" | "bgp";
+export type RouteType = "connected" | "static" | "default" | "ospf" | "bgp" | "isis";
 
 export interface Route {
   destination: string; // network address, e.g. "192.168.1.0"
@@ -22,7 +22,7 @@ export interface Route {
   vrf?: string;
 }
 
-const DEFAULT_DISTANCE: Record<RouteType, number> = { connected: 0, static: 1, default: 1, ospf: 110, bgp: 20 };
+const DEFAULT_DISTANCE: Record<RouteType, number> = { connected: 0, static: 1, default: 1, ospf: 110, bgp: 20, isis: 115 };
 
 export function routeDistance(r: Route): number {
   return r.distance ?? DEFAULT_DISTANCE[r.type];

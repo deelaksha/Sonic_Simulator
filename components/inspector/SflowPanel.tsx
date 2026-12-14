@@ -99,15 +99,15 @@ function ConfigForm({ sw }: { sw: Device }) {
         </label>
         <span className="text-faint">Collector</span>
         <div className="flex gap-1">
-          <input className={`${input} min-w-0 flex-1`} value={colIp} onChange={(e) => setColIp(e.target.value)} placeholder="IP" />
-          <input className={`${input} w-14`} value={colPort} onChange={(e) => setColPort(e.target.value)} />
-          <select className={`${input} w-[72px]`} value={vrf} onChange={(e) => setVrf(e.target.value)}>
+          <input className={`${input} min-w-0 flex-1`} aria-label="Collector IP address" value={colIp} onChange={(e) => setColIp(e.target.value)} placeholder="IP" />
+          <input className={`${input} w-14`} aria-label="Collector UDP port" value={colPort} onChange={(e) => setColPort(e.target.value)} />
+          <select className={`${input} w-[72px]`} aria-label="Collector VRF" value={vrf} onChange={(e) => setVrf(e.target.value)}>
             <option value="default">default</option>
             <option value="mgmt">mgmt</option>
           </select>
         </div>
         <span className="text-faint">Agent-id</span>
-        <select className={input} value={agent} onChange={(e) => setAgent(e.target.value)}>
+        <select className={input} aria-label="Agent interface" value={agent} onChange={(e) => setAgent(e.target.value)}>
           <option value="">default (hsflowd picks)</option>
           {agentChoices.map((n) => (
             <option key={n} value={n}>
@@ -116,9 +116,9 @@ function ConfigForm({ sw }: { sw: Device }) {
           ))}
         </select>
         <span className="text-faint">Polling (s)</span>
-        <input className={input} value={polling} onChange={(e) => setPolling(e.target.value)} placeholder="0 or 5-300" />
+        <input className={input} aria-label="Polling interval in seconds" value={polling} onChange={(e) => setPolling(e.target.value)} placeholder="0 or 5-300" />
         <span className="text-faint">Port rate 1/N</span>
-        <input className={input} value={rate} onChange={(e) => setRate(e.target.value)} placeholder="empty = port speed" />
+        <input className={input} aria-label="Sampling rate" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="empty = port speed" />
         <span className="text-faint">Interfaces</span>
         <div className="flex flex-wrap gap-x-2">
           {ports.map((p) => (
@@ -238,7 +238,7 @@ export function SflowPanel() {
 
       <div className="flex items-center gap-2 text-[11px]">
         <span className="text-faint">Switch</span>
-        <select className={input} value={swId} onChange={(e) => setSwId(e.target.value)}>
+        <select className={input} aria-label="Switch" value={swId} onChange={(e) => setSwId(e.target.value)}>
           {switches.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}

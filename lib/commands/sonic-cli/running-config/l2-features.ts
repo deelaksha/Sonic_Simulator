@@ -26,6 +26,7 @@ import { CoppState } from "../../../protocols/cpu-traps";
 import { cpGet, cpList } from "../config-plane";
 import { showRunning as snmpRunning } from "../features/snmp";
 import { renderRunning as stpRunning, renderIntf as stpIntf } from "../features/stp";
+import { cages } from "../../../models/port-breakout";
 import { registerRcSection, natCompare, isSet } from "./registry";
 
 // --- ACL ---------------------------------------------------------------------
@@ -338,4 +339,14 @@ registerRcSection({
     return out;
   },
   ifOrder: 192,
+});
+
+// --- port breakout (dynamic_port_breakout.xml) ------------------------------
+registerRcSection({
+  id: "breakout",
+  order: 5, // before everything that names a child port
+  global(dev) {
+    const l = cages(dev).filter((c) => c.mode !== c.modes[0]).map((c) => `interface breakout port 1/${c.index} mode ${c.mode.replace(/\[.*/, "")}`);
+    return l.length ? [l] : [];
+  },
 });

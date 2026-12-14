@@ -35,6 +35,7 @@ import { SonicCmd, SonicFeatureModule, clickGroup, positional } from "./types";
 import { Device } from "../../models/device";
 import { peekFeatureState } from "../../models/feature-state";
 import { QueueCounters } from "../../protocols/qos-model";
+import { countersDb, pollConfig } from "../../protocols/flex-counters";
 import { frontPorts } from "../../sonicdb/config-db";
 import { projectQosConfig } from "../../sonicdb/qos-copp-db";
 import { Tables } from "../../sonicdb/schema";
@@ -109,8 +110,7 @@ function queueWatermark(ctx: CommandContext, kind: string): OutputLine[] {
 
 /** pg-drop -c show. Drops happen at egress queues in the model, so ingress PG drops are 0. */
 function pgDrop(dev: Device): OutputLine[] {
-  const poll = peekFeatureState<{ types: Record<string, { enabled: boolean }> }>(dev, "counterpoll")?.types["pg-drop"];
-  if (poll && !poll.enabled) return [line("Warning: PG counters are disabled. Use 'counterpoll pg-drop enable' to enable polling")];
+  if (!pollConfig(dev, "pg-drop").enabled) return [line("Warning: PG counters are disabled. Use 'counterpoll pg-drop enable' to enable polling")];
   return lines(["Ingress PG dropped packets:", ...tabulate(PG_HDR, ports(dev).map((p) => [p, ...Array(8).fill(0)]))]);
 }
 
@@ -122,7 +122,7 @@ const WRED_HDR = ["Port", "TxQ", "WredDrp/pkts", "WredDrp/bytes", "EcnMarked/pkt
  * tracked and read 0.
  */
 function wredBlock(dev: Device, port: string): string[] {
-  const qc = peekFeatureState<QueueCounters>(dev, "qos-queues") ?? {};
+  const qc = peekFeatureState<QueueCounters>(countersDb(dev), "qos-queues") ?? {};
   const rows: (string | number)[][] = port === "CPU"
     ? Array.from({ length: 8 }, (_, q) => [port, `MC${q}`, 0, 0, 0, 0])
     : Array.from({ length: 16 }, (_, q) => [port, q < 8 ? `UC${q}` : `MC${q}`, q < 8 ? qc[port]?.[q]?.wredDropPkts ?? 0 : 0, 0, 0, 0]);

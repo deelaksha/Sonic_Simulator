@@ -18,7 +18,7 @@ export const FRR_ROUTE_CODES = [
   "       t - trapped, o - offload failure",
 ];
 
-const CODE: Record<RouteType | "local", string> = { connected: "C", local: "L", static: "S", default: "S", ospf: "O", bgp: "B" };
+const CODE: Record<RouteType | "local", string> = { connected: "C", local: "L", static: "S", default: "S", ospf: "O", bgp: "B", isis: "I" };
 
 /** FRR uptime2str: HH:MM:SS under a day, then XdXXhXXm, then XXwXdXXh. */
 export function frrUptime(ms: number): string {

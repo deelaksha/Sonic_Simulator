@@ -3,9 +3,14 @@ import type { SimEvent } from "../engine/events";
 import { Device } from "../models/device";
 import { keyspace } from "./project";
 import { DbName } from "./schema";
+import { chipTables, kernelTables } from "./tables";
+
+/** Redis databases, and the two places outside Redis that hold forwarding state. */
+export type Place = DbName | "Linux kernel" | "Switching chip";
+export const placeRows = (d: Device, p: Place) => (p === "Linux kernel" ? kernelTables(d) : p === "Switching chip" ? chipTables(d) : keyspace(d, p));
 
 export interface DbChange {
-  db: DbName;
+  db: Place;
   key: string;
   op: "added" | "modified" | "removed";
   fields: { field: string; before?: string; after?: string }[];

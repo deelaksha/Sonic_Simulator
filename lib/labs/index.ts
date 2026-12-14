@@ -21,5 +21,7 @@ import "./l3-services-lab";
 import "./ipv6-lab";
 import "./multicast-lab";
 import "./lan-lab";
+import "./macsec-lab";
+import "./stp-lab";
 
 export * from "./registry";

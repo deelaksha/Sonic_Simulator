@@ -164,7 +164,7 @@ function VisitCard({ v, n, selected, onPick, last }: { v: Visit; n: number; sele
   const device = useLabStore((s) => s.network.devices[v.deviceId]);
   const sw = device && isSwitch(device.type);
   const vlan = sw ? classifiedVlan(v) : undefined;
-  const lookups = v.steps.filter((e) => e.detail);
+  const lookups = v.steps.filter((e) => e.detail && e !== v.end);
   const failed = v.end && /DROPPED|UNREACHABLE|EXCEEDED/.test(v.end.type);
   const others = v.steps.filter((e) => !e.detail && e !== v.end && !/^(ROUTE_MATCH|IP_PACKET_CREATED|FRAME_FORWARDED|FRAME_FLOODED|TTL_DECREMENT)$/.test(e.type));
   const changes = dedupe(v.egress.flatMap((e) => e.changes));
@@ -224,7 +224,7 @@ function VisitCard({ v, n, selected, onPick, last }: { v: Visit; n: number; sele
   );
 }
 
-const LOOKUP = { "mac-learn": "Learn", "mac-lookup": "MAC table", "route-lookup": "Route", "arp-lookup": "Neighbour" } as const;
+const LOOKUP = { "mac-learn": "Learn", "mac-lookup": "MAC table", "route-lookup": "Route", "arp-lookup": "Neighbour", "acl-lookup": "ACL", "cpu-trap": "To CPU" } as const;
 const strip = (e: SimEvent) => (e.message.startsWith(`${e.deviceName}: `) ? e.message.slice(e.deviceName.length + 2) : e.message);
 
 function lookupText(e: SimEvent): string {
@@ -232,6 +232,8 @@ function lookupText(e: SimEvent): string {
   if (d.kind === "mac-learn") return `${d.sourceMac} is behind ${d.ingressInterface}${d.moved ? " (moved)" : ""}`;
   if (d.kind === "mac-lookup") return d.action === "forward" ? `${d.destinationMac} → ${d.outputInterfaces.join(", ")}` : `${d.result.replace("-", " ")}: flood to ${d.outputInterfaces.join(", ") || "no other port"}`;
   if (d.kind === "arp-lookup") return d.result === "resolved" ? `${d.targetIp} is at ${d.resolvedMac}` : `${d.targetIp} unknown, ask with ARP`;
+  if (d.kind === "acl-lookup") return `${d.stage} ACL ${d.table}, ${d.rule}: ${d.action}`;
+  if (d.kind === "cpu-trap") return `trap ${d.trapId}, group ${d.group}, CPU queue ${d.queue}`;
   const m = d.routingTable.find((r) => r.matched);
   return m ? `${d.destinationIp} matches ${m.destination}/${m.prefix} ${m.nextHop ? `via ${m.nextHop}` : "(connected)"} on ${m.iface}` : `no route to ${d.destinationIp}`;
 }

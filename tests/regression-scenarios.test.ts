@@ -258,7 +258,7 @@ describe("mandatory regression scenarios", () => {
     expect(hasVlan()).toBe(true);
     cfg(s, "no interface Vlan 30");
     expect(hasVlan()).toBe(false);
-    expect(run(s, "show frobnicate")).toMatch(/Unrecognized command/);
+    expect(run(s, "show frobnicate")).toMatch(/Invalid input detected at "\^" marker/);
     expect(S().importLab("{}")).toBe(false);
     expect(S().importLab('{"devices":[{"id":1}]}')).toBe(false);
     expect(Object.keys(S().network.devices)).toHaveLength(3); // the lab is untouched

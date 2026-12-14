@@ -8,6 +8,9 @@
  *   later     rate = alpha*new + (1-alpha)*old    (port_rates.lua:170-192)
  * alpha = 0.18 (smoothing interval 10 s, dockers/docker-orchagent/enable_counters.py:10-11).
  * Until a rate exists portstat prints N/A (utilities_common/portstat.py get_rates).
+ * The rates have their own group (PORT_RATES, 1 s): they come from what COUNTERS_DB holds,
+ * so a longer `counterpoll port interval` makes them jump and a disabled poll lets them
+ * fall to zero. ./flex-counters.ts has the polling of the counters themselves.
  *
  * The daemon also keeps a short per-poll history of the packet/drop totals so
  * `show interfaces counters -p <s>` can diff against the sample <s> seconds ago
@@ -22,6 +25,7 @@ import { NetInterface } from "../models/interface";
 import { featureState, peekFeatureState } from "../models/feature-state";
 import { registerDaemon } from "../control/daemon";
 import { portDiscards } from "../control/drops";
+import { FlexDb, countersDb, neverPolled, nextPoll, pollFlex } from "./flex-counters";
 
 export const POLL_MS = 1000;
 export const RATE_ALPHA = 0.18;
@@ -47,6 +51,8 @@ export interface CountersState {
   lastPollMs: number;
   ports: Record<string, PortRate>;
   history: CounterSample[];
+  /** COUNTERS_DB: the last poll of every group. */
+  db?: FlexDb;
 }
 
 /** Front-panel ports that have SAI port counters (COUNTERS_PORT_NAME_MAP). */
@@ -73,7 +79,9 @@ function sample(device: Device, now: number): CounterSample {
   return { t: now, p };
 }
 
-function quiescent(device: Device, st: CountersState): boolean {
+function quiescent(chip: Device, st: CountersState, at: number): boolean {
+  if (neverPolled(chip, "port")) return true;
+  const device = countersDb(chip, at);
   for (const i of counterPorts(device)) {
     const r = st.ports[i.name];
     if (!r || r.init !== "DONE") return false;
@@ -89,8 +97,11 @@ function quiescent(device: Device, st: CountersState): boolean {
 /** Snap a smoothed rate to 0 once it would print as 0.00 (keeps idle ports quiet). */
 const snap = (v: number) => (v < 0.005 ? 0 : v);
 
-export function pollCounters(device: Device, now: number): void {
-  const st = featureState<CountersState>(device, "counters", () => ({ lastPollMs: 0, ports: {}, history: [] }));
+export function pollCounters(chip: Device, now: number): void {
+  const st = featureState<CountersState>(chip, "counters", () => ({ lastPollMs: 0, ports: {}, history: [] }));
+  pollFlex(chip, (st.db ??= {}), now);
+  if (neverPolled(chip, "port") || (st.history.length && now - st.lastPollMs < POLL_MS)) return;
+  const device = countersDb(chip, now);
   // port_rates.lua divides by the poll interval; after an idle gap the counters
   // moved within the last control tick, so the nominal 1 s interval applies.
   const delta = st.lastPollMs ? Math.min(now - st.lastPollMs, POLL_MS) || POLL_MS : POLL_MS;
@@ -134,8 +145,9 @@ registerDaemon({
     const st = peekCounters(device);
     if (!st) return now;
     const due = st.lastPollMs + POLL_MS;
-    if (due > now) return due;
-    return quiescent(device, st) ? undefined : due;
+    const poll = nextPoll(device, now);
+    if (due <= now && quiescent(device, st, now)) return poll;
+    return Math.min(due, poll ?? due);
   },
   tick(_ctx, device, now) {
     pollCounters(device, now);

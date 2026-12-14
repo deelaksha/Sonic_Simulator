@@ -81,7 +81,7 @@ describe("redis-cli / sonic-db-cli formatting", () => {
     for (const t of ["DEVICE_METADATA", "PORT", "VLAN", "VLAN_MEMBER", "MGMT_INTERFACE"]) expect(j).toHaveProperty(t);
     expect(j.VLAN.Vlan10).toEqual({ members: ["Ethernet0", "Ethernet1"], vlanid: "10" });
     expect(j.VLAN_MEMBER["Vlan20|Ethernet2"]).toEqual({ tagging_mode: "untagged" });
-    expect(txt.split("\n")[1]).toBe('    "DEVICE_METADATA": {'); // indent 4
+    expect(txt.split("\n")[1]).toBe('    "BREAKOUT_CFG": {'); // indent 4
     // snmp sub-command still owned by snmp.ts
     expect(run(s, "show runningconfiguration snmp")).not.toContain("DEVICE_METADATA");
   });

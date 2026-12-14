@@ -58,7 +58,7 @@ function bump(st: AclState, key: string, frame: Frame): void {
 }
 
 /** One table lookup: true = forward, false = drop, null = table did not apply. */
-function lookup(st: AclState, t: AclTable, frame: Frame, vid: number | null): { permit: boolean; rule: string } | null {
+function lookup(st: AclState, t: AclTable, frame: Frame, vid: number | null): { permit: boolean; rule: string; key: string } | null {
   const type = (t.type ?? "ip") as AclType;
   if (!tableSees(type, frame)) return null;
   const rules = [...(st.rules[t.name] ?? [])].sort((a, b) => a.seq - b.seq);
@@ -71,11 +71,11 @@ function lookup(st: AclState, t: AclTable, frame: Frame, vid: number | null): { 
     }
     if (!hit) continue;
     bump(st, counterKey(t.name, ruleName(r.seq)), frame);
-    return { permit: r.action !== "deny", rule: `seq ${r.seq} ${r.action}` };
+    return { permit: r.action !== "deny", rule: `seq ${r.seq} ${r.action}`, key: ruleName(r.seq) };
   }
   if (!implicitDenyApplies(type, frame)) return null;
   bump(st, counterKey(t.name, DEFAULT_DENY), frame);
-  return { permit: false, rule: "implicit deny" };
+  return { permit: false, rule: "implicit deny", key: DEFAULT_DENY };
 }
 
 function evaluate(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame, stage: Stage): boolean {
@@ -98,17 +98,18 @@ function evaluate(ctx: SimContext, device: Device, iface: NetInterface, frame: F
     if ((t.stage ?? "ingress").toLowerCase() !== stage) continue;
     if (!t.ports.some((p) => points.has(p))) continue;
     const r = lookup(st, t, frame, vid);
-    if (!r || r.permit) continue;
-    permit = false;
+    if (!r) continue;
+    if (!r.permit) permit = false;
     ctx.emit({
-      type: "FRAME_DROPPED",
+      type: r.permit ? "ACL_MATCH" : "FRAME_DROPPED",
       deviceId: device.id,
       deviceName: device.name,
       interfaceId: iface.id,
       interfaceName: iface.name,
-      message: `${device.name} ${port.name}: ${stage} ACL ${t.name} ${r.rule} — ${frame.meta.summary} denied`,
+      message: `${device.name} ${port.name}: ${stage} ACL ${t.name} ${r.rule} — ${frame.meta.summary} ${r.permit ? "permitted" : "denied"}`,
       osiLayers: t.type === "mac" ? [2] : [3, 4],
       frame,
+      detail: { kind: "acl-lookup", stage, table: t.name, rule: r.key, action: r.permit ? "permit" : "deny" },
     });
   }
   return permit;

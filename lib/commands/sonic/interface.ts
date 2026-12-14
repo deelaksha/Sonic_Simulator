@@ -27,6 +27,8 @@ import { MTU_MAX, MTU_MIN, mtuOf } from "../../models/mtu";
 import { isValidMac, isUnicast, normalizeMac, generateMac } from "../../models/mac";
 import { rebuildConnectedRoutes } from "../../models/factory";
 import { refreshLink } from "../../models/topology";
+import { cages, childPorts, portHardware } from "../../models/port-breakout";
+import { breakOut } from "../../sonicdb/breakout";
 import { listVlans, vlanMembers } from "../../models/vlan-ops";
 import { lagConfigs } from "../../protocols/lacp-daemon";
 import { cpGet, cpList } from "../sonic-cli/config-plane";
@@ -112,6 +114,7 @@ const config: SonicCmd[] = [
       return { output: [muted(`${cidr.address}/${cidr.prefix} removed from ${iface.name}`)] };
     },
   })),
+  { path: ["interface", "breakout"], summary: "Set interface breakout mode", run: configBreakout },
   {
     path: ["interface", "startup"],
     summary: "Bring a port administratively up",
@@ -196,7 +199,7 @@ function renderInterfaces(ctx: CommandContext): OutputLine[] {
 // live device model. What SONiC keeps in tables the simulator does not model is
 // shown the way the box shows an absent field (N/A / Never / empty):
 //  - alias: port_config.ini alias of the N-th front-panel port, "etpN";
-//  - description / DEVICE_NEIGHBOR: the cabled peer (minigraph style "S2:Ethernet0");
+//  - DEVICE_NEIGHBOR: the cabled peer;
 //  - FEC "none", MTU 9100, TPID 0x8100, autoneg / link-training not configured;
 //  - optics: a cabled port holds the passive DAC of the KLISH transceiver handler,
 //    an empty port has no module.
@@ -229,8 +232,7 @@ export function frontPanel(d: Device): NetInterface[] {
 
 /** PORT|<port> alias: "etpN" for the N-th front-panel port (as in CONFIG_DB). */
 export function portAlias(d: Device, name: string): string | undefined {
-  const k = frontPanel(d).findIndex((i) => i.name === name);
-  return k < 0 ? undefined : `etp${k + 1}`;
+  return portHardware(d)[name]?.alias;
 }
 
 /** intfutil port_speed_parse. */
@@ -251,11 +253,6 @@ function peerOf(ctx: CommandContext, i: NetInterface): { dev: Device; port: NetI
   return dev && port ? { dev, port } : undefined;
 }
 
-function description(ctx: CommandContext, i: NetInterface): string {
-  const p = peerOf(ctx, i);
-  return p ? `${p.dev.name}:${p.port.name}` : "N/A";
-}
-
 /** Front-panel ports selected by an optional <interfacename> (intfutil -i). */
 function selectPorts(d: Device, name: string | undefined): NetInterface[] {
   const all = frontPanel(d);
@@ -273,7 +270,7 @@ function showAlias(args: string[], ctx: CommandContext): OutputLine[] {
 
 function showDescription(args: string[], ctx: CommandContext): OutputLine[] {
   const d = ctx.device;
-  const rows = selectPorts(d, ifArg(args)).map((i) => [i.name, i.operState, i.adminState, portAlias(d, i.name)!, description(ctx, i)]);
+  const rows = selectPorts(d, ifArg(args)).map((i) => [i.name, i.operState, i.adminState, portAlias(d, i.name)!, i.description ?? "N/A"]);
   return lines(tab(["Interface", "Oper", "Admin", "Alias", "Description"], rows, "right"));
 }
 
@@ -314,35 +311,56 @@ function showNamingMode(ctx: CommandContext): OutputLine[] {
   return [line(mode === "standard" || mode === "standard-ext" ? "alias" : "default")];
 }
 
-/** BREAKOUT_CFG brkout_mode: every port runs its native single-lane-group mode. */
-const brkoutMode = (i: NetInterface) => `1x${speedStr(i.speed)}`;
-
 function showBreakout(ctx: CommandContext): OutputLine[] {
-  const d = ctx.device;
   const obj: Record<string, unknown> = {};
-  frontPanel(d).forEach((i, k) => {
-    obj[i.name] = {
-      index: String(k + 1),
-      lanes: String(k * 4),
-      breakout_modes: { [brkoutMode(i)]: [`etp${k + 1}`] },
-      default_brkout_mode: brkoutMode(i),
-      "Current Breakout Mode": brkoutMode(i),
-      "child ports": i.name,
-      "child port speeds": speedStr(i.speed),
+  for (const c of cages(ctx.device)) {
+    const alias = (n: number) => Array.from({ length: n }, (_, k) => `etp${c.index}${n > 1 ? "abcdefgh"[k] : ""}`);
+    obj[c.parent] = {
+      index: Array(c.lanes).fill(c.index).join(","),
+      lanes: Array.from({ length: c.lanes }, (_, l) => c.base + l + 1).join(","),
+      breakout_modes: Object.fromEntries(c.modes.map((m) => [m, alias(Number(m.split("x")[0]))])),
+      default_brkout_mode: c.modes[0],
+      "Current Breakout Mode": c.mode,
+      "child ports": c.ports.map((p) => p.name).join(","),
+      "child port speeds": c.ports.map((p) => speedStr(p.speed)).join(","),
     };
-  });
+  }
   return lines(JSON.stringify(obj, null, 4).split("\n"));
+}
+
+export const ONE_LANE = "(simulator) The ports of this switch have one lane each and cannot be split. Use a switch with 100G or 400G ports, named Ethernet0, Ethernet4 ... or Ethernet0, Ethernet8 ...";
+const BREAKOUT_USAGE = "Usage: config interface breakout [OPTIONS] <interface_name> MODE";
+
+/** `config interface breakout <if> <mode> [-f] [-l] [-y]` (config/main.py:5046-5172). */
+function configBreakout(args: string[], ctx: CommandContext): CommandResult {
+  const [name, mode] = positional(args);
+  if (!name || !mode) return { output: [line(BREAKOUT_USAGE), err(`Error: Missing argument "${name ? "MODE" : "<interface_name>"}".`)] };
+  const cage = cages(ctx.device).find((c) => c.parent === name);
+  const out: OutputLine[] = args.some((a) => a === "-y" || a === "--yes") ? [] : [line("Do you want to Breakout the port, continue? [y/N]: y")];
+  const abort = (text: string, ...more: OutputLine[]): CommandResult => ({ output: [...out, err(text), err("Aborted!"), ...more] });
+  if (!cage) return abort(`[ERROR] ${name} interface is NOT present in BREAKOUT_CFG table of CONFIG DB`);
+  if (!cage.modes.includes(mode)) return abort(`[ERROR] Target mode ${mode} is not available for the port ${name}`, ...(cage.lanes === 1 ? [muted(ONE_LANE)] : []));
+  out.push(line(""), line(`Running Breakout Mode : ${cage.mode} `), line(`Target Breakout Mode : ${mode}`));
+  if (cage.mode === mode) return { output: [...out, muted("[WARNING] No action will be taken as current and desired Breakout Mode are same.")] };
+  const speeds = (ps: { name: string; speed: number }[]) => JSON.stringify(Object.fromEntries(ps.map((p) => [p.name, String(p.speed)])), null, 4).split("\n").map((t, k) => line(k ? t : ` ${t}`));
+  out.push(line(""), line("Ports to be deleted : "), ...speeds(cage.ports), line("Ports to be added : "), ...speeds(childPorts(cage, mode)));
+  const r = breakOut(ctx.device, ctx.network, cage, mode, args.some((a) => ["-f", "--force-remove-dependencies", "--force-clean"].includes(a)));
+  if ("deps" in r) {
+    const tail = "To remove all configuration of the port and break it out anyway, re-run with --force-clean (sonic-cli: 'interface breakout ... force')";
+    return { output: [...out, err("Dependencies Exist. No further action will be taken"), line("*** Printing dependencies ***"), ...lines(r.deps), line(tail)] };
+  }
+  if (args.some((a) => a === "-l" || a === "--load-predefined-config")) out.push(muted("(simulator) There is no predefined port configuration to load: the new ports have the default settings."));
+  out.push(line("Breakout process got successfully completed."), line("Please note loaded setting will be lost after system reboot. To preserve setting, run `config save`."));
+  for (const c of r.uncabled) out.push(muted(`(simulator) Cable ${c} was taken out: its lanes have no port of their own now.`));
+  return { output: out };
 }
 
 function showBreakoutCurrent(args: string[], ctx: CommandContext): OutputLine[] {
   const d = ctx.device;
   const name = ifArg(args);
   const hdr = ["Interface", "Current Breakout Mode"];
-  if (name !== undefined) {
-    const i = frontPanel(d).find((x) => x.name === name);
-    return lines(gridTable(hdr, [[name, i ? brkoutMode(i) : "Not Available"]]));
-  }
-  return lines(gridTable(hdr, frontPanel(d).map((i) => [i.name, brkoutMode(i)])));
+  if (name !== undefined) return lines(gridTable(hdr, [[name, cages(d).find((c) => c.parent === name)?.mode ?? "Not Available"]]));
+  return lines(gridTable(hdr, cages(d).map((c) => [c.parent, c.mode])));
 }
 
 /** DEVICE_NEIGHBOR / DEVICE_NEIGHBOR_METADATA from the cabling. */

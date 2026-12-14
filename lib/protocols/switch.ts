@@ -29,6 +29,12 @@ function macTableSnapshot(sw: Device, highlightMac?: string): MacTableRow[] {
   }));
 }
 
+/**
+ * An Ethernet frame has no TTL: in a layer-2 loop it goes round for ever. The simulator follows
+ * one frame through this many switches, then says so and stops.
+ */
+export const MAX_BRIDGE_HOPS = 16;
+
 /** Determine the internal VLAN a frame belongs to when it enters a port. */
 function classifyIngress(iface: NetInterface, frame: Frame): { vid: number | null; drop?: string } {
   const cfg = iface.vlan;
@@ -65,7 +71,10 @@ function participates(sw: Device, iface: NetInterface, vid: number): boolean {
 /** Produce the frame as it should leave a given egress port (tag/untag). */
 function egressFrame(frame: Frame, egress: NetInterface, vid: number, bridged = true): Frame {
   const out = cloneFrame(frame);
-  if (bridged) out.meta.forwarded = true; // transit frame, not sent by the switch CPU
+  if (bridged) {
+    out.meta.forwarded = true; // transit frame, not sent by the switch CPU
+    out.meta.bridgeHops = (out.meta.bridgeHops ?? 0) + 1;
+  }
   const cfg = egress.vlan;
   const wasTagged = !!out.vlan;
 
@@ -89,8 +98,10 @@ export function switchForward(
   ingress: NetInterface,
   frame: Frame,
 ): void {
+  const { vid, drop } = classifyIngress(ingress, frame);
+
   // --- STP Port State Check ---
-  if (getStpPortState(sw, ingress.id, ctx.state) === "BLOCKING") {
+  if (getStpPortState(sw, ingress.id, ctx.state, vid ?? undefined) === "BLOCKING") {
     ctx.emit({
       type: "FRAME_DROPPED",
       deviceId: sw.id,
@@ -104,7 +115,6 @@ export function switchForward(
     return;
   }
 
-  const { vid, drop } = classifyIngress(ingress, frame);
   if (vid === null) {
     ctx.emit({
       type: "FRAME_DROPPED",
@@ -235,6 +245,19 @@ export function switchForward(
     }
   }
 
+  if ((frame.meta.bridgeHops ?? 0) >= MAX_BRIDGE_HOPS) {
+    ctx.emit({
+      type: "FRAME_DROPPED",
+      deviceId: sw.id,
+      deviceName: sw.name,
+      interfaceId: ingress.id,
+      interfaceName: ingress.name,
+      message: `${sw.name}: layer-2 loop in VLAN ${vid}: this frame has crossed ${MAX_BRIDGE_HOPS} switches and would go round for ever (broadcast storm). The simulator stops following it here`,
+      osiLayers: [2],
+      frame,
+    });
+    return;
+  }
   forwardInVlan(ctx, sw, ingress, vid, frame);
 }
 
@@ -306,7 +329,7 @@ function forwardInVlan(ctx: SimContext, sw: Device, ingress: NetInterface | null
     (i) =>
       i.id !== ingress?.id &&
       participates(sw, i, vid) &&
-      getStpPortState(sw, i.id, ctx.state) !== "BLOCKING" &&
+      getStpPortState(sw, i.id, ctx.state, vid) !== "BLOCKING" &&
       allowBridgeEgress(ctx, sw, ingressId, i, vid, frame),
   );
   const broadcast = isBroadcast(dst) || isMulticast(dst);
@@ -357,7 +380,7 @@ function forwardInVlan(ctx: SimContext, sw: Device, ingress: NetInterface | null
           ? `known on ${port.name}, and ${port.name} is down`
           : !participates(sw, port, vid)
             ? `known on ${port.name}, which is not in VLAN ${vid}`
-            : getStpPortState(sw, port.id, ctx.state) === "BLOCKING"
+            : getStpPortState(sw, port.id, ctx.state, vid) === "BLOCKING"
               ? `known on ${port.name} (STP port in BLOCKING state)`
               : !allowBridgeEgress(ctx, sw, ingressId, port, vid, frame)
                 ? `known on ${port.name}, isolated from the ingress port`

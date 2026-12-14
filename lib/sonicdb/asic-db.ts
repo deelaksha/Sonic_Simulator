@@ -25,8 +25,10 @@ import { listVlans, vlanMembers } from "../models/vlan-ops";
 import { lagConfigs, lacpRuntime, systemMac } from "../protocols/lacp-daemon";
 import { Tables, put, Row } from "./schema";
 import { frontPorts } from "./config-db";
+import { PollType, countersDb, neverPolled, pollConfig } from "../protocols/flex-counters";
 import { fibRoutes } from "./appl-state-db";
 import { projectQosCounters } from "./qos-copp-db";
+import { projectMacsecAsic, projectMacsecCounters } from "./macsec-db";
 import { portDiscards } from "../control/drops";
 
 const T = {
@@ -53,8 +55,8 @@ const num = (name: string) => Number(/(\d+)(?:\.\d+)?$/.exec(name)?.[1] ?? 0);
 export const SWITCH_OID = oid(T.SWITCH, 0);
 const CPU_PORT_OID = oid(T.PORT, 0);
 export const portOid = (name: string) => oid(T.PORT, num(name) + 1);
-const lagOid = (name: string) => oid(T.LAG, num(name) + 1);
-const vlanOid = (vid: number) => oid(T.VLAN, vid);
+export const lagOid = (name: string) => oid(T.LAG, num(name) + 1);
+export const vlanOid = (vid: number) => oid(T.VLAN, vid);
 const MAC = (m: string) => m.toUpperCase(); // sai_serialize_mac: %02X
 
 /** sairedis entry keys: JSON with sorted member names, no spaces. */
@@ -224,14 +226,17 @@ export function projectAsicDb(d: Device): Tables {
     for (const a of i.ipv4) route(vrfOf(d, i), `${a.address}/32`, { SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID: CPU_PORT_OID });
     for (const a of i.ipv6) route(vrfOf(d, i), `${a.address}/128`, { SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID: CPU_PORT_OID });
   }
+  projectMacsecAsic(d, t, portOid);
   return t;
 }
 
-export function projectCountersDb(d: Device): Tables {
+export function projectCountersDb(chip: Device): Tables {
+  const d = countersDb(chip); // the last poll, not the chip
   const t: Tables = {};
   const map: Row = {};
   for (const p of frontPorts(d)) {
     map[p.name] = portOid(p.name);
+    if (neverPolled(chip, "port")) continue;
     const s = p.statistics;
     const inB = s.rxBroadcast ?? 0;
     const inM = s.rxMulticast ?? 0;
@@ -256,14 +261,32 @@ export function projectCountersDb(d: Device): Tables {
     });
   }
   if (Object.keys(map).length) put(t, "COUNTERS_PORT_NAME_MAP", "", map);
+  projectMacsecCounters(d, t);
+  for (const [ip, s] of Object.entries(peekAaaRuntime(d)?.radius ?? {})) put(t, "RADIUS_SERVER_STATS", ip, Object.fromEntries(Object.entries(s).map(([k, v]) => [k, String(v)])));
   projectQosCounters(d, t); // queue + trap flow counters: ./qos-copp-db.ts
   return t;
 }
 
+/** Group names of sonic-swss orchagent (portsorch.h, intfsorch.h, bufferorch.cpp, flow_counter_handler.h). */
+const FLEX_GROUPS: [string, PollType, "READ" | "READ_AND_CLEAR"][] = [
+  ["PORT_STAT_COUNTER", "port", "READ"],
+  ["QUEUE_STAT_COUNTER", "queue", "READ"],
+  ["QUEUE_WATERMARK_STAT_COUNTER", "watermark", "READ_AND_CLEAR"],
+  ["PG_WATERMARK_STAT_COUNTER", "watermark", "READ_AND_CLEAR"],
+  ["BUFFER_POOL_WATERMARK_STAT_COUNTER", "watermark", "READ_AND_CLEAR"],
+  ["PG_DROP_STAT_COUNTER", "pg-drop", "READ"],
+  ["PORT_BUFFER_DROP_STAT", "port-buffer-drop", "READ"],
+  ["RIF_STAT_COUNTER", "rif", "READ"],
+  ["HOSTIF_TRAP_FLOW_COUNTER", "flowcnt-trap", "READ"],
+];
+
 /** FLEX_COUNTER_DB: the port-stat polling group and one entry per port (flex_counter_manager). */
 export function projectFlexCounterDb(d: Device): Tables {
   const t: Tables = {};
-  put(t, "FLEX_COUNTER_GROUP_TABLE", "PORT_STAT_COUNTER", { POLL_INTERVAL: "1000", STATS_MODE: "STATS_MODE_READ", FLEX_COUNTER_STATUS: "enable" });
+  for (const [group, type, mode] of FLEX_GROUPS) {
+    const c = pollConfig(d, type);
+    put(t, "FLEX_COUNTER_GROUP_TABLE", group, { POLL_INTERVAL: String(c.intervalMs), STATS_MODE: `STATS_MODE_${mode}`, FLEX_COUNTER_STATUS: c.enabled ? "enable" : "disable" });
+  }
   for (const p of frontPorts(d)) put(t, "FLEX_COUNTER_TABLE", `PORT_STAT_COUNTER:${portOid(p.name)}`, { PORT_COUNTER_ID_LIST: "SAI_PORT_STAT_IF_IN_OCTETS,SAI_PORT_STAT_IF_IN_UCAST_PKTS,SAI_PORT_STAT_IF_OUT_OCTETS,SAI_PORT_STAT_IF_OUT_UCAST_PKTS" });
   return t;
 }

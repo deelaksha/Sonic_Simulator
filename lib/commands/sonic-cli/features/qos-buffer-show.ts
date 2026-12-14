@@ -37,6 +37,7 @@ import { cpList, cpRunningLines } from "../config-plane";
 import { Device } from "../../../models/device";
 import { NetInterface } from "../../../models/interface";
 import { peekFeatureState } from "../../../models/feature-state";
+import { countersDb } from "../../../protocols/flex-counters";
 import { QueueCounters, QueueCounter, emptyQueue } from "../../../protocols/qos-model";
 import { CpuQueues, peekCoppRuntime } from "../../../protocols/cpu-daemon";
 import { DEFAULT_GROUPS } from "../../../protocols/cpu-traps";
@@ -87,8 +88,8 @@ function bufferInterface(dev: Device, ports: string[], kind: string): string[] {
 
 // ---------------------------------------------------------------- queue counters
 
-const queues = (dev: Device) => peekFeatureState<QueueCounters>(dev, "qos-queues") ?? {};
-const cpuQueues = (dev: Device) => peekFeatureState<CpuQueues>(dev, "cpu-queues") ?? {};
+const queues = (dev: Device) => peekFeatureState<QueueCounters>(countersDb(dev), "qos-queues") ?? {};
+const cpuQueues = (dev: Device) => peekFeatureState<CpuQueues>(countersDb(dev), "cpu-queues") ?? {};
 
 interface QRow { name: string; pkts: number; bytes: number; dropPkts: number; dropBytes: number; wredDrops: number; wm: number }
 

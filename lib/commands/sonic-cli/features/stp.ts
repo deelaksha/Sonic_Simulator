@@ -34,7 +34,7 @@ import { line, err, muted, OutputLine } from "../../types";
 import { Device } from "../../../models/device";
 import { registerModal } from "../registry";
 import { cpSet, cpUnset, cpGet, cpUpsert, cpList } from "../config-plane";
-import { getStpBridgeOper } from "../../../protocols/stp-daemon";
+import { getStpBridgeOper, stpDisabled } from "../../../protocols/stp-daemon";
 import { NetworkState } from "../../../models/topology";
 import { listVlans, vlanMembers } from "../../../models/vlan-ops";
 
@@ -94,7 +94,7 @@ registerModal({
     switch (sub) {
       case "mode": {
         if (isNo) {
-          cpUnset(dev, "stp", "mode");
+          cpSet(dev, "stp", "mode", "none"); // config/stp.py stp_disable: STP|GLOBAL mode none
           return { output: [] };
         }
         const m = MODE_MAP[(args[1] ?? "").toLowerCase()];
@@ -270,7 +270,8 @@ export function renderRunning(dev: Device): OutputLine[] {
   if (!st || Object.keys(st).length === 0) return [muted("% No spanning-tree configuration.")];
   const out: OutputLine[] = [];
   const mode = st.mode as string | undefined;
-  if (mode) out.push(line(`spanning-tree mode ${MODE_RUNCFG[mode] ?? mode}`));
+  if (mode === "none") out.push(muted("% Spanning tree is disabled on this switch."));
+  else if (mode) out.push(line(`spanning-tree mode ${MODE_RUNCFG[mode] ?? mode}`));
   if (st.bpdu_filter) out.push(line("spanning-tree edge-port bpdufilter default"));
   if (st.forward_delay !== undefined) out.push(line(`spanning-tree forward-time ${st.forward_delay}`));
   if (st.rootguard_timeout !== undefined) out.push(line(`spanning-tree guard root timeout ${st.rootguard_timeout}`));
@@ -313,6 +314,7 @@ export function renderRunning(dev: Device): OutputLine[] {
 
 function renderOper(dev: Device, state?: NetworkState, keep?: (ifname: string) => boolean): OutputLine[] {
   const st = cpGet(dev, "stp");
+  if (stpDisabled(dev)) return [muted("% Spanning tree is disabled on this switch.")];
   const mode = (st?.mode as string | undefined) ?? "rpvst";
   const oper = state ? getStpBridgeOper(state, dev) : undefined;
   const out: OutputLine[] = [line(`Spanning-tree Mode: ${MODE_HDR[mode] ?? "Rapid-PVST"}`)];

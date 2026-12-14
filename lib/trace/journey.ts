@@ -56,7 +56,7 @@ export function packetsOf(events: readonly SimEvent[]): { key: string; summary: 
   for (const e of events) {
     if (!e.frame) continue;
     const key = packetKey(e.frame);
-    if (e.type === "FRAME_SENT" && !out.has(key)) out.set(key, { key, summary: e.frame.meta.summary, eventId: e.id, dropped: false });
+    if (e.type === "FRAME_SENT" && !out.has(key)) out.set(key, { key, summary: (e.clear ?? e.frame).meta.summary, eventId: e.id, dropped: false });
     if (e.type === "FRAME_DROPPED" && out.has(key)) out.get(key)!.dropped = true;
   }
   return [...out.values()];
@@ -114,7 +114,7 @@ export function buildJourney(events: readonly SimEvent[], key: string): Journey 
       open.delete(e.deviceId);
     }
   });
-  return { key, summary: origin.frame!.meta.summary, visits };
+  return { key, summary: (origin.clear ?? origin.frame)!.meta.summary, visits };
 }
 
 export interface JourneySummary {
@@ -129,7 +129,8 @@ export interface JourneySummary {
 }
 
 export function journeySummary(j: Journey): JourneySummary {
-  const f = j.visits[0].egress[0].event.frame!;
+  const sent = j.visits[0].egress[0].event;
+  const f = (sent.clear ?? sent.frame)!;
   const ip = f.ipv4 ?? f.ipv6;
   const failed = (v: Visit) => !!v.end && /DROPPED|UNREACHABLE|EXCEEDED/.test(v.end.type);
   const port = f.tcp ?? f.udp;

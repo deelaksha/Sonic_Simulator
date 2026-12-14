@@ -33,7 +33,7 @@ export const devId = (name: string) => Object.values(S().network.devices).find((
 export const runcfg = (name: string, cmd = "show running-configuration") => out(S().execCommand(devId(name), cmd)).split("\n");
 export const switches = () => Object.values(S().network.devices).filter((d) => d.type === "switch").map((d) => d.name);
 
-const unknown = (t: string) => /Unrecognized command/.test(t);
+const unknown = (t: string) => /Unrecognized command|Invalid input detected at "\^"|^ *\^$/.test(t);
 
 /** Replay a rendered running-config the way KLISH does (parent-view fallback). Returns the errors. */
 export function klishReplay(name: string, rendered: string[]): string[] {

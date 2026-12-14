@@ -13,7 +13,7 @@ import { S, advance, byName, out } from "./control-helpers";
 
 const cli = (dev: string, cmd: string) => out(S().execCommand(byName(dev).id, cmd));
 const cfg = (dev: string, ...cmds: string[]) => ["configure terminal", ...cmds, "end"].forEach((c) => cli(dev, c));
-const NOT_SIM = /not simulated in this lab|Unrecognized command/;
+const NOT_SIM = /not simulated in this lab|Unrecognized command|Invalid input detected/;
 
 beforeAll(() => setGrammar(JSON.parse(readFileSync(join(process.cwd(), "data/sonic-cli-grammar.json"), "utf8"))));
 afterEach(() => vi.useRealTimers());

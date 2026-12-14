@@ -34,6 +34,7 @@ import { Device } from "../../models/device";
 import { NetInterface } from "../../models/interface";
 import { peekFeatureState } from "../../models/feature-state";
 import { counterPorts, peekCounters, sampleAgo } from "../../protocols/counters-daemon";
+import { countersDb, neverPolled } from "../../protocols/flex-counters";
 import { FDB_AGING_MAX, fdbAgingTime, flushDynamicFdb, setFdbAgingTime } from "../../protocols/macaging-daemon";
 import {
   CAPABILITIES,
@@ -143,7 +144,8 @@ function portstatCache(device: Device): PortstatCache | undefined {
 export function clearCounters(device: Device, only?: string): void {
   const prev = portstatCache(device);
   const ports: Record<string, Cnstat> = only && prev ? { ...prev.ports } : {};
-  for (const i of counterPorts(device)) if (!only || i.name === only) ports[i.name] = cnstat(device, i);
+  const db = countersDb(device);
+  for (const i of counterPorts(db)) if (!only || i.name === only) ports[i.name] = cnstat(db, i);
   (device.config.features ??= {})["portstat-cache"] = { time: isoLocal(Date.now()), ports } satisfies PortstatCache;
 }
 
@@ -169,7 +171,9 @@ export interface PortstatOpts {
   noBanner?: boolean;
 }
 
-export function renderPortstat(device: Device, o: PortstatOpts = {}): OutputLine[] {
+export function renderPortstat(chip: Device, o: PortstatOpts = {}): OutputLine[] {
+  const device = countersDb(chip);
+  const empty = neverPolled(chip, "port");
   const ports = counterPorts(device).slice().sort((a, b) => natCompare(a.name, b.name));
   if (!ports.length) return [];
   const filter = parseIntfFilter(o.intf);
@@ -198,7 +202,7 @@ export function renderPortstat(device: Device, o: PortstatOpts = {}): OutputLine
     if (filter && !filter.includes(i.name)) continue;
     const c = cnstat(device, i);
     const base = old?.[i.name];
-    const v = (f: Field) => String(base ? Math.max(0, c[f] - (base[f] ?? 0)) : c[f]);
+    const v = (f: Field) => (empty ? NA : String(base ? Math.max(0, c[f] - (base[f] ?? 0)) : c[f]));
     const r = rates[i.name];
     const st = portState(i);
     const rxU = formatUtil(r?.rxBps, i.speed);
@@ -227,13 +231,14 @@ const lbl = (s: string) => s.padEnd(DOTS, ".") + " ";
 const SIZES = ["64", "65-127", "128-255", "256-511", "512-1023", "1024-1518", "1519-2047", "2048-4095", "4096-9216", "9217-16383"];
 
 /** `portstat -l -i <if>` (cnstat_intf_diff_print). Frame-size buckets are not modelled → N/A. */
-export function renderDetailed(device: Device, ifName: string): OutputLine[] {
+export function renderDetailed(chip: Device, ifName: string): OutputLine[] {
+  const device = countersDb(chip);
   const i = counterPorts(device).find((p) => p.name === ifName);
   if (!i) return [];
   const cache = portstatCache(device);
   const c = cnstat(device, i);
   const base = cache?.ports[i.name];
-  const v = (f: Field) => String(base ? Math.max(0, c[f] - base[f]) : c[f]);
+  const v = (f: Field) => (neverPolled(chip, "port") ? NA : String(base ? Math.max(0, c[f] - base[f]) : c[f]));
   const L: string[] = [];
   for (const s of SIZES) L.push(lbl(`Packets Received ${s} Octets`) + NA);
   L.push("", lbl("Total Packets Received Without Errors") + v("rx_ok"), lbl("Unicast Packets Received") + v("rx_uca"),
@@ -317,8 +322,8 @@ const colHdr = (c: string | DebugCounter) => (typeof c === "string" ? STD_HDR[c]
 
 function portValue(device: Device, port: string, c: string | DebugCounter): number {
   if (typeof c !== "string") return debugCounterValue(device, c, port);
-  if (c === "SAI_PORT_STAT_IF_IN_DISCARDS") return portDiscards(device, port).rx;
-  if (c === "SAI_PORT_STAT_IF_OUT_DISCARDS") return portDiscards(device, port).tx;
+  if (c === "SAI_PORT_STAT_IF_IN_DISCARDS") return portDiscards(countersDb(device), port).rx;
+  if (c === "SAI_PORT_STAT_IF_OUT_DISCARDS") return portDiscards(countersDb(device), port).tx;
   return 0;
 }
 

@@ -16,13 +16,19 @@
  *        [vrf <mgmt|name>]                 -> config radius add <ip> [-o -a -k -p -r -t -s --vrf/-m]
  *   no radius-server host <ip>             -> config radius delete <ip>
  *
- * Skipped (no Click equivalent — see structured "skipped"):
- *   - global unconfigure: no radius-server nas-ip|key|auth-type|timeout|retransmit
- *   - per-attribute host unconfigure: no radius-server host <ip> <attribute>
- *   - host protocol <udp|tls> / security-profile <name> options
+ *   no radius-server nas-ip|key|auth-type|timeout|retransmit -> config radius default <field>
+ *   no radius-server host <ip> <attribute>  -> removes that field of the RADIUS_SERVER row
+ *
+ * Skipped (no Click equivalent): host protocol <udp|tls> / security-profile <name>
  */
-import { err, muted } from "../../types";
+import { err } from "../../types";
 import { registerModal } from "../registry";
+import { peekFeatureState } from "../../../models/feature-state";
+import type { RadiusServer, RadiusState } from "../../sonic/radius";
+
+const HOST_FIELD: Record<string, Exclude<keyof RadiusServer, "ip">> = {
+  "auth-port": "authPort", "auth-type": "authType", key: "key", priority: "priority", retransmit: "retransmit", timeout: "timeout", "source-interface": "sourceInterface", vrf: "vrf",
+};
 
 /** Build a `config radius add <ip> ...` string from the KLISH host subcommands. */
 function buildHostAdd(args: string[]): string {
@@ -81,7 +87,7 @@ registerModal({
   id: "radius",
   views: ["configure-view"],
   keywords: ["radius-server"],
-  run({ isNo, args, delegate }) {
+  run({ ctx, isNo, args, delegate }) {
     const sub = args[0]?.toLowerCase();
     if (!sub) return null; // bare "radius-server" is a no-op container in the grammar
 
@@ -90,13 +96,16 @@ registerModal({
         const ip = args[1];
         if (!ip) return { output: [err("% Error: RADIUS server host IP required")] };
         if (args[2]) {
-          // per-attribute unconfigure — the Click layer only deletes whole hosts
-          return { output: [muted(`(no radius-server host ${ip} ${args[2]}: per-attribute unconfigure not modelled)`)] };
+          const field = HOST_FIELD[args[2].toLowerCase()];
+          const srv = peekFeatureState<RadiusState>(ctx.device, "radius")?.servers.find((s) => s.ip === ip);
+          if (!field || !srv) return { output: [err(field ? `% Error: RADIUS server ${ip} is not configured` : `% Error: unknown attribute ${args[2]}`)] };
+          delete srv[field];
+          return { output: [] };
         }
         return { output: delegate(`config radius delete ${ip}`) };
       }
-      // global unconfigure has no Click equivalent (globals can be set, not cleared)
-      return { output: [muted(`(no radius-server ${sub}: global unconfigure not modelled)`)] };
+      const global = { "nas-ip": "nasip", key: "passkey", "auth-type": "authtype", timeout: "timeout", retransmit: "retransmit" }[sub];
+      return global ? { output: delegate(`config radius default ${global}`) } : null;
     }
 
     switch (sub) {

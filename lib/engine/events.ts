@@ -15,6 +15,12 @@ export type SimEventType =
   | "FRAME_DROPPED"
   // L2 switching
   | "MAC_LEARNED"
+  // ACL stage of the chip, and the chip handing a packet to the CPU
+  | "ACL_MATCH"
+  | "CPU_TRAP"
+  // MACsec, at the port's MAC
+  | "MACSEC_PROTECT"
+  | "MACSEC_VALIDATE"
   // ARP
   | "ARP_REQUEST"
   | "ARP_REPLY"
@@ -41,6 +47,9 @@ export type SimEventType =
   | "OSPF_HELLO"
   | "OSPF_NEIGHBOR"
   | "OSPF_ROUTE"
+  // IS-IS
+  | "ISIS_NEIGHBOR"
+  | "ISIS_ROUTE"
   // BGP (spec §25)
   | "BGP_OPEN"
   | "BGP_ESTABLISHED"
@@ -152,7 +161,27 @@ export interface ArpLookupDetail {
   arpTable: ArpTableRow[];
 }
 
+/** One ACL table looked up for a frame, and the entry that matched. */
+export interface AclLookupDetail {
+  kind: "acl-lookup";
+  stage: "ingress" | "egress";
+  table: string;
+  /** CONFIG_DB rule key, e.g. "RULE_10", or DEFAULT_DROP_ANY. */
+  rule: string;
+  action: "permit" | "deny";
+}
+
+/** The hostif trap that sent a frame to the CPU, after the CoPP policer let it through. */
+export interface CpuTrapDetail {
+  kind: "cpu-trap";
+  trapId: string;
+  group: string;
+  queue: number;
+}
+
 export type SimEventDetail =
+  | AclLookupDetail
+  | CpuTrapDetail
   | MacLearnDetail
   | MacLookupDetail
   | RouteLookupDetail
@@ -170,6 +199,7 @@ export interface SimEvent {
   message: string; // human-readable timeline line
   osiLayers: number[]; // OSI layers involved (spec §31)
   frame?: Frame; // immutable snapshot at this moment
+  clear?: Frame; // FRAME_SENT of a MACsec-protected frame: what it carries (for tracing; not visible on the cable)
   link?: LinkTraversal; // set on FRAME_SENT for animation
   detail?: SimEventDetail; // structured lookup/table snapshot for the inspector
 }

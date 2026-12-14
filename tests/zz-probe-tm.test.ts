@@ -1,0 +1,31 @@
+import "../lib/commands/sonic-cli/features";
+import "../lib/labs";
+import { readFileSync } from "fs";
+import { it, beforeEach, vi } from "vitest";
+import { setGrammar } from "../lib/sonic/grammar";
+import { resetAll } from "./helpers";
+import { getMission } from "../lib/missions";
+import { S, byName, out } from "./control-helpers";
+import { settle, solve, metIds } from "./mission-helpers";
+import { cliModeFor } from "../lib/commands/sonic-cli";
+setGrammar(JSON.parse(readFileSync("data/sonic-cli-grammar.json", "utf8")));
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(Date.UTC(2026, 10, 19, 9, 0, 0)); resetAll(); });
+const ask = (d: string, k: string | undefined, s: string) => {
+  const id = byName(d).id; const on = () => cliModeFor(byName(d), S().cliMode[id]).length > 0;
+  const was = on(); const run = (c: string) => out(S().execCommand(id, c));
+  if (was !== !!k) run(was ? "exit" : "sonic-cli");
+  const r = run(k ?? s);
+  if (on() !== was) run(on() ? "exit" : "sonic-cli");
+  return r;
+};
+const P = JSON.parse(readFileSync(process.env.PROBE!, "utf8")) as Record<string, [string, string][]>;
+for (const [id, cmds] of Object.entries(P)) it(id, () => {
+  S().startMission(id); settle(45_000);
+  const solved = S().mission?.solvedAtMs;
+  let o = `##### ${id} solvedAtStart=${solved} met=${metIds()}\n`;
+  const all = () => cmds.map(([d, c]) => { const k = c.startsWith("!"); const r = ask(d, k ? c.slice(1) : undefined, c); return `--- ${d} ${k ? "KLISH" : "$"} ${c.replace("!", "")}\n${r}\n`; });
+  const a = all(); solve(id); settle(1000); const b = all();
+  o += a.map((x, i) => { const A = x.split("\n"), B = b[i].split("\n"); const d1 = A.filter((l) => !B.includes(l) && l.trim()), d2 = B.filter((l) => !A.includes(l) && l.trim()); return A[0] + "\n" + (d1.length + d2.length ? "" : "  SAME " + A.slice(1, 9).join("\n") + "\n") + d1.slice(0, 11).map((l) => "  - " + l.slice(0, 170)).join("\n") + "\n" + d2.slice(0, 11).map((l) => "  + " + l.slice(0, 170)).join("\n") + "\n"; }).join("");
+  o += `solved=${!!S().mission?.solvedAtMs} open=${getMission(id)!.objectives.filter((x) => !metIds().includes(x.id)).map((x) => x.id)}\n`;
+  console.log(o);
+});

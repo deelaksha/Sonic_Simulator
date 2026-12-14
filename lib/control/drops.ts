@@ -39,6 +39,13 @@ export type DropReason =
   | "DHCP_SNOOPING"
   /** Egress queue tail / WRED drop under congestion (qos-model): an OUT discard on the egress port. */
   | "EGRESS_QUEUE"
+  /** MACsec: no key agreed (in / out), or the frame fails the SecY's checks. */
+  | "MACSEC_NOT_SECURED"
+  | "MACSEC_EGRESS_NOT_SECURED"
+  | "MACSEC_NO_TAG"
+  | "MACSEC_NO_SA"
+  | "MACSEC_REPLAY"
+  | "MACSEC_ICV"
   | "OTHER";
 
 /** Per-interface drop counters: { [ifaceName]: { [reason]: count } }. */
@@ -48,6 +55,13 @@ const RULES: [RegExp, DropReason | null][] = [
   // acl-daemon's per-rule explanation of a drop the engine then reports itself
   // as "dropped on ingress/egress by acl" — counted once, under that event.
   [/: (ingress|egress) ACL \S+ .* denied$/, null],
+  [/layer-2 loop/i, null], // the simulator's own limit, not a drop of the switch
+  [/MACsec port is not secured .*not sent/, "MACSEC_EGRESS_NOT_SECURED"],
+  [/MACsec port is not secured/, "MACSEC_NOT_SECURED"],
+  [/without a SecTAG|malformed SecTAG/, "MACSEC_NO_TAG"],
+  [/MACsec: no receive SA/, "MACSEC_NO_SA"],
+  [/MACsec: replayed/, "MACSEC_REPLAY"],
+  [/MACsec: ICV check failed/, "MACSEC_ICV"],
   [/STP port in BLOCKING/i, "INGRESS_STP_FILTER"],
   [/not allowed on trunk/i, "INGRESS_VLAN_FILTER"],
   [/tagged frame arrived on access port/i, "VLAN_TAG_NOT_ALLOWED"],
@@ -90,7 +104,7 @@ export function peekDrops(device: Device): DropCounters | undefined {
 // --- port discards (SAI_PORT_STAT_IF_IN/OUT_DISCARDS) -------------------------
 
 /** Drops the simulator attributes to the egress port (counted as TX discards). */
-export const EGRESS_REASONS: readonly DropReason[] = ["ACL_EGRESS_PORT", "L3_EGRESS_LINK_DOWN", "EGRESS_QUEUE", "EGRESS_MTU"];
+export const EGRESS_REASONS: readonly DropReason[] = ["ACL_EGRESS_PORT", "L3_EGRESS_LINK_DOWN", "EGRESS_QUEUE", "EGRESS_MTU", "MACSEC_EGRESS_NOT_SECURED"];
 /** CPU-path drops (CoPP policer, no socket) are not port discards on an ASIC. */
 const NOT_PORT_DISCARDS: readonly DropReason[] = ["COPP_POLICER", "DIP_LOCAL_NO_LISTENER"];
 

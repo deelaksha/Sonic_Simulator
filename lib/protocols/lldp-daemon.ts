@@ -307,7 +307,8 @@ export function buildLldpdu(d: Device, port: NetInterface, shutdown = false): nu
     out.push(...tlv(TLV.SYS_CAP, [...u16(cap.available), ...u16(cap.enabled)]));
     const m = mgmtAddress(d);
     if (m) out.push(...tlv(TLV.MGMT, [5, 1, ...m.ip.split(".").map(Number), 2, ...u32(m.ifIndex), 0]));
-    out.push(...tlv(TLV.PORT_DESCR, ascii(port.name)));
+    // lldpmgrd configures the PORT description when there is one; else lldpd sends the netdev name.
+    out.push(...tlv(TLV.PORT_DESCR, ascii((!port.management && port.description) || port.name)));
     out.push(...orgTlvs(d, port));
   }
   out.push(...tlv(TLV.END, []));

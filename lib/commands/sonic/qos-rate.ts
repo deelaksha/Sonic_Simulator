@@ -27,7 +27,9 @@ import { CommandContext, CommandResult, OutputLine, err, line, muted } from "../
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { Device, interfaceByName, isSwitch } from "../../models/device";
 import { NetInterface } from "../../models/interface";
+import { refreshLink } from "../../models/topology";
 import { peekFeatureState } from "../../models/feature-state";
+import { countersDb, neverPolled } from "../../protocols/flex-counters";
 import { PfcCounters, QueueCounter, QueueCounters, emptyQueue } from "../../protocols/qos-model";
 
 type Cell = string | number;
@@ -75,9 +77,11 @@ function showQueueCounters(args: string[], ctx: CommandContext): OutputLine[] {
   if (bad) return bad;
   const want = ifArg(args);
   const out: OutputLine[] = [];
-  const block = (rows: Cell[][]) => out.push(line("For namespace :"), ...tabulate(rows, QUEUE_HDR), line(""));
+  // queuestat prints N/A for a counter that COUNTERS_DB does not have.
+  const empty = neverPolled(ctx.device, "queue");
+  const block = (rows: Cell[][]) => out.push(line("For namespace :"), ...tabulate(empty ? rows.map((r) => [r[0], r[1], "N/A", "N/A", "N/A", "N/A"]) : rows, QUEUE_HDR), line(""));
   if (want === "CPU") {
-    const cpu = peekFeatureState<Record<string, { pkts: number; bytes: number; dropPkts: number; dropBytes: number }>>(ctx.device, "cpu-queues") ?? {};
+    const cpu = peekFeatureState<Record<string, { pkts: number; bytes: number; dropPkts: number; dropBytes: number }>>(countersDb(ctx.device), "cpu-queues") ?? {};
     const rows: Cell[][] = [];
     const top = Math.max(7, ...Object.keys(cpu).map(Number).filter(Number.isFinite));
     for (let q = 0; q <= top; q++) {
@@ -87,7 +91,7 @@ function showQueueCounters(args: string[], ctx: CommandContext): OutputLine[] {
     block(rows);
     return out;
   }
-  const qc = peekFeatureState<QueueCounters>(ctx.device, "qos-queues") ?? {};
+  const qc = peekFeatureState<QueueCounters>(countersDb(ctx.device), "qos-queues") ?? {};
   const ports = frontPanel(ctx.device).filter((i) => !want || i.name === want);
   if (want && !ports.length) return [line(`Port doesn't exist! ${want}`)];
   for (const p of ports) block(queueRows(p.name, qc[p.name]));
@@ -98,7 +102,7 @@ export function showWatermark(args: string[], ctx: CommandContext): OutputLine[]
   const bad = requireSwitch(ctx);
   if (bad) return bad;
   const kind = (positional(args)[0] ?? "unicast").toLowerCase();
-  const qc = peekFeatureState<QueueCounters>(ctx.device, "qos-queues") ?? {};
+  const qc = peekFeatureState<QueueCounters>(countersDb(ctx.device), "qos-queues") ?? {};
   if (kind === "multicast") {
     const hdr = ["Port", ...Array.from({ length: 8 }, (_, i) => `MC${i + 8}`)];
     return [line("Egress shared pool occupancy per multicast queue:"), ...tabulate(frontPanel(ctx.device).map((p) => [p.name, ...Array(8).fill(0)]), hdr)];
@@ -113,7 +117,7 @@ function showPfcCounters(args: string[], ctx: CommandContext): OutputLine[] {
   const bad = requireSwitch(ctx);
   if (bad) return bad;
   const want = ifArg(args);
-  const pc = peekFeatureState<PfcCounters>(ctx.device, "qos-pfc") ?? {};
+  const pc = peekFeatureState<PfcCounters>(countersDb(ctx.device), "qos-pfc") ?? {};
   const ports = frontPanel(ctx.device).filter((i) => !want || i.name === want);
   const pri = Array.from({ length: 8 }, (_, i) => `PFC${i}`);
   const z = [0, 0, 0, 0, 0, 0, 0, 0];
@@ -138,6 +142,7 @@ const config: SonicCmd[] = [
       const mbps = Number(tok);
       if (!SPEEDS.includes(mbps)) return { output: [err(`Error: Invalid speed specified: ${tok}. Valid speeds: ${SPEEDS.join(",")}`)] };
       iface.speed = mbps;
+      refreshLink(ctx.network, ctx.device.id, iface.id); // a broken-out port links only at the speed of its peer
       return { output: [muted(`${name}: speed ${mbps}`)] };
     },
   },

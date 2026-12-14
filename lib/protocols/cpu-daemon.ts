@@ -94,7 +94,7 @@ function police(rt: CoppRuntime, group: string, p: CoppGroup, size: number, now:
 }
 
 /** The toCpu decision; exported for tests. `trapId`: the forwarding exception that sent a transit packet here. */
-export function cpuReceive(ctx: SimContext, device: Device, frame: Frame, trapId?: string): boolean | string {
+export function cpuReceive(ctx: SimContext, device: Device, frame: Frame, trapId?: string, iface?: NetInterface): boolean | string {
   if (!isSonicSwitch(device)) return true;
   const c = trapId ? { candidates: [trapId], linkLocal: false, owner: undefined } : classifyTrap(device, frame);
   const trap = trapFor(device, c);
@@ -123,12 +123,23 @@ export function cpuReceive(ctx: SimContext, device: Device, frame: Frame, trapId
   gc.pkts += 1;
   gc.bytes += size;
   if (c.owner && !featureEnabled(device, c.owner)) return `trapped to CPU, no listener (feature ${c.owner} disabled)`;
+  ctx.emit({
+    type: "CPU_TRAP",
+    deviceId: device.id,
+    deviceName: device.name,
+    interfaceId: iface?.id,
+    interfaceName: iface?.name,
+    message: `${device.name}: trap ${trap.trapId} sends ${frame.meta.summary} to the CPU (group ${trap.group}, CPU queue ${trap.params.queue})`,
+    osiLayers: [2, 3],
+    frame,
+    detail: { kind: "cpu-trap", trapId: trap.trapId, group: trap.group, queue: trap.params.queue },
+  });
   return true;
 }
 
 registerDataPlaneHook({
   id: "copp",
-  toCpu: (ctx, device: Device, _iface: NetInterface, frame: Frame, trapId?: string) => cpuReceive(ctx, device, frame, trapId),
+  toCpu: (ctx, device: Device, iface: NetInterface, frame: Frame, trapId?: string) => cpuReceive(ctx, device, frame, trapId, iface),
 });
 
 /** Trap flow-counter rates (RATES:<oid> RX_PPS), sampled every second while traffic flows. */

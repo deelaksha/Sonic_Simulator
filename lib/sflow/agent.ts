@@ -35,6 +35,7 @@ import { isBroadcast, isMulticast } from "../models/mac";
 import { SimContext } from "../engine/context";
 import { resolveArp } from "../protocols/arp";
 import { buildFrame } from "../protocols/ethernet";
+import { countersDb } from "../protocols/flex-counters"; // hsflowd reads COUNTERS_DB
 import { frameToBytes } from "./wire";
 import {
   CounterSample,
@@ -386,7 +387,7 @@ export function sflowAgentTick(ctx: SimContext, sw: Device, nowMs: number): Sflo
   const counters: number[][] = [];
   if (polling > 0) {
     const interval = Math.max(MIN_POLLING_INTERVAL, polling);
-    for (const iface of frontPanelPorts(sw)) {
+    for (const iface of frontPanelPorts(countersDb(sw, nowMs))) {
       const ifIndex = sflowIfIndex(iface.name);
       if (ifIndex === undefined) continue;
       let p = rt.pollers[iface.name];

@@ -11,6 +11,7 @@ import { DbName, Keyspace, Tables, flatten, dbByName } from "./schema";
 import { projectConfigDb } from "./config-db";
 import { projectApplDb, projectStateDb } from "./appl-state-db";
 import { projectAsicDb, projectCountersDb, projectFlexCounterDb } from "./asic-db";
+import { projectAsicFeatures } from "./asic-features";
 
 export function projectTables(d: Device, db: DbName): Tables {
   switch (db) {
@@ -20,8 +21,11 @@ export function projectTables(d: Device, db: DbName): Tables {
       return projectApplDb(d);
     case "STATE_DB":
       return projectStateDb(d);
-    case "ASIC_DB":
-      return projectAsicDb(d);
+    case "ASIC_DB": {
+      const t = projectAsicDb(d);
+      projectAsicFeatures(d, t);
+      return t;
+    }
     case "COUNTERS_DB":
       return projectCountersDb(d);
     case "FLEX_COUNTER_DB":

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createDevice, resetMacCounter } from "../lib/models/factory";
+import { useLabStore } from "../lib/store/lab-store";
 import { NetworkState } from "../lib/models/topology";
 import { Simulation, SimEvent, CaptureRecord, resetIds } from "../lib/engine";
 import { execute, CommandContext, CommandResult } from "../lib/commands";
@@ -110,5 +111,14 @@ describe("SONiC NTP feature (config-plane)", () => {
     const state = build();
     const sw = state.devices.sw1;
     expect(textOf(execute("show ntp associations", ctxFor(state, sw)))).toContain("No NTP associations");
+  });
+});
+
+describe("NTP client behind a router", () => {
+  it("a switch takes the answer that arrives on a routed port", () => {
+    useLabStore.getState().loadFeatureLab("lan"); // SW1 -- CORE -- TIME 10.0.60.10
+    const { network } = useLabStore.getState();
+    const sw1 = Object.values(network.devices).find((d) => d.name === "SW1")!;
+    expect(new Simulation(structuredClone(network)).runNtpSync(sw1.id, "10.0.60.10").synced).toBe(true);
   });
 });
