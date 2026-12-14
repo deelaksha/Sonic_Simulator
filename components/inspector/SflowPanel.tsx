@@ -27,7 +27,7 @@ const input = "rounded border border-edge bg-panel px-1.5 py-1 text-[11px] outli
 function Section({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="rounded-md border border-edge bg-panel-2 p-2.5">
-      <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-[#8b98a5]">
+      <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-muted">
         <span>{title}</span>
         {right}
       </div>
@@ -37,10 +37,10 @@ function Section({ title, right, children }: { title: string; right?: React.Reac
 }
 
 function Row({ label, children, tone }: { label: string; children: React.ReactNode; tone?: "ok" | "bad" | "warn" }) {
-  const color = tone === "ok" ? "text-green-400" : tone === "bad" ? "text-red-400" : tone === "warn" ? "text-amber-400" : "text-[#c9d3de]";
+  const color = tone === "ok" ? "text-green-400" : tone === "bad" ? "text-red-400" : tone === "warn" ? "text-amber-400" : "text-fg2";
   return (
     <div className="flex items-center justify-between gap-2 py-0.5 text-[11px]">
-      <span className="text-[#6b7789]">{label}</span>
+      <span className="text-faint">{label}</span>
       <span className={`text-right tabular-nums ${color}`}>{children}</span>
     </div>
   );
@@ -93,11 +93,11 @@ function ConfigForm({ sw }: { sw: Device }) {
   return (
     <Section title="Configure (KLISH)">
       <div className="grid grid-cols-[86px_1fr] items-center gap-1 text-[11px]">
-        <span className="text-[#6b7789]">Global</span>
-        <label className="flex items-center gap-1 text-[#c9d3de]">
+        <span className="text-faint">Global</span>
+        <label className="flex items-center gap-1 text-fg2">
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> sflow enable
         </label>
-        <span className="text-[#6b7789]">Collector</span>
+        <span className="text-faint">Collector</span>
         <div className="flex gap-1">
           <input className={`${input} min-w-0 flex-1`} value={colIp} onChange={(e) => setColIp(e.target.value)} placeholder="IP" />
           <input className={`${input} w-14`} value={colPort} onChange={(e) => setColPort(e.target.value)} />
@@ -106,7 +106,7 @@ function ConfigForm({ sw }: { sw: Device }) {
             <option value="mgmt">mgmt</option>
           </select>
         </div>
-        <span className="text-[#6b7789]">Agent-id</span>
+        <span className="text-faint">Agent-id</span>
         <select className={input} value={agent} onChange={(e) => setAgent(e.target.value)}>
           <option value="">default (hsflowd picks)</option>
           {agentChoices.map((n) => (
@@ -115,14 +115,14 @@ function ConfigForm({ sw }: { sw: Device }) {
             </option>
           ))}
         </select>
-        <span className="text-[#6b7789]">Polling (s)</span>
+        <span className="text-faint">Polling (s)</span>
         <input className={input} value={polling} onChange={(e) => setPolling(e.target.value)} placeholder="0 or 5-300" />
-        <span className="text-[#6b7789]">Port rate 1/N</span>
+        <span className="text-faint">Port rate 1/N</span>
         <input className={input} value={rate} onChange={(e) => setRate(e.target.value)} placeholder="empty = port speed" />
-        <span className="text-[#6b7789]">Interfaces</span>
+        <span className="text-faint">Interfaces</span>
         <div className="flex flex-wrap gap-x-2">
           {ports.map((p) => (
-            <label key={p.id} className="flex items-center gap-1 text-[#c9d3de]">
+            <label key={p.id} className="flex items-center gap-1 text-fg2">
               <input type="checkbox" checked={!!selected[p.name]} onChange={(e) => setSelected({ ...selected, [p.name]: e.target.checked })} />
               {p.name}
             </label>
@@ -133,7 +133,7 @@ function ConfigForm({ sw }: { sw: Device }) {
         <button onClick={apply} className="rounded border border-accent/50 bg-accent/15 px-2 py-1 text-[11px] text-accent-2">
           Apply to switch
         </button>
-        {result && <span className="text-[10px] text-[#8b98a5]">{result}</span>}
+        {result && <span className="text-[10px] text-muted">{result}</span>}
       </div>
     </Section>
   );
@@ -201,7 +201,7 @@ export function SflowPanel() {
     return { flows: flows.reverse().slice(0, 30), counters: counters.reverse().slice(0, 30) };
   }, [network]);
 
-  if (!sw) return <div className="p-3 text-[11px] text-[#6b7789]">Add a switch (or load the sFlow feature lab) to monitor sFlow.</div>;
+  if (!sw) return <div className="p-3 text-[11px] text-faint">Add a switch (or load the sFlow feature lab) to monitor sFlow.</div>;
 
   const received = collectorHosts.reduce((n, d) => n + (peekCollector(d)?.datagrams ?? 0), 0);
   const flowRx = collectorHosts.reduce((n, d) => n + (peekCollector(d)?.flowSamples ?? 0), 0);
@@ -237,7 +237,7 @@ export function SflowPanel() {
       </div>
 
       <div className="flex items-center gap-2 text-[11px]">
-        <span className="text-[#6b7789]">Switch</span>
+        <span className="text-faint">Switch</span>
         <select className={input} value={swId} onChange={(e) => setSwId(e.target.value)}>
           {switches.map((s) => (
             <option key={s.id} value={s.id}>
@@ -270,10 +270,10 @@ export function SflowPanel() {
 
       <Section title="Sessions (APPL_DB)">
         {sessions.length === 0 ? (
-          <div className="text-[11px] text-[#6b7789]">No sessions (sFlow disabled or no port enabled).</div>
+          <div className="text-[11px] text-faint">No sessions (sFlow disabled or no port enabled).</div>
         ) : (
           <table className="w-full text-[11px]">
-            <thead className="text-[#6b7789]">
+            <thead className="text-faint">
               <tr>
                 <th className="text-left font-normal">Port</th>
                 <th className="text-left font-normal">ifIndex</th>
@@ -284,10 +284,10 @@ export function SflowPanel() {
             </thead>
             <tbody>
               {sessions.map((s) => (
-                <tr key={s.port} className="text-[#c9d3de]">
+                <tr key={s.port} className="text-fg2">
                   <td>{s.port}</td>
                   <td>{sflowIfIndex(s.port)}</td>
-                  <td className={s.adminState === "up" ? "text-green-400" : "text-[#6b7789]"}>{s.adminState}</td>
+                  <td className={s.adminState === "up" ? "text-green-400" : "text-faint"}>{s.adminState}</td>
                   <td>{s.direction}</td>
                   <td className="text-right tabular-nums" title={s.rateSource === "port-speed" ? "default = port speed (Mbps)" : "configured"}>
                     {s.sampleRate}
@@ -298,7 +298,7 @@ export function SflowPanel() {
             </tbody>
           </table>
         )}
-        {sessions.some((s) => s.rateSource === "port-speed") && <div className="mt-1 text-[10px] text-[#5f6b7a]">* default rate = port speed in Mbps (sflowmgrd)</div>}
+        {sessions.some((s) => s.rateSource === "port-speed") && <div className="mt-1 text-[10px] text-faint">* default rate = port speed in Mbps (sflowmgrd)</div>}
       </Section>
 
       <ConfigForm key={sw.id} sw={sw} />
@@ -308,7 +308,7 @@ export function SflowPanel() {
         <Row label="Frames on sampled ports">{rt?.stats.sampledPortPackets ?? 0}</Row>
         <Row label="FLOW samples taken" tone={rt?.stats.flowSamples ? "ok" : undefined}>
           {rt?.stats.flowSamples ?? 0}
-          {expectedFlows > 0 && <span className="text-[#6b7789]"> (expected ≈ {expectedFlows.toFixed(1)})</span>}
+          {expectedFlows > 0 && <span className="text-faint"> (expected ≈ {expectedFlows.toFixed(1)})</span>}
         </Row>
         <Row label="COUNTER samples polled">{rt?.stats.counterSamples ?? 0}</Row>
         <Row label="Datagrams sent by agent">{rt?.stats.datagramsSent ?? 0}</Row>
@@ -327,7 +327,7 @@ export function SflowPanel() {
           </ul>
         )}
         {st?.enabled && !problems.length && expectedFlows < 1 && (rt?.stats.sampledPortPackets ?? 0) > 0 && (
-          <div className="mt-1.5 text-[10px] text-[#8b98a5]">
+          <div className="mt-1.5 text-[10px] text-muted">
             Sampling is random 1-in-{Math.round(meanRate)}: {rt?.stats.sampledPortPackets} frames → fewer than one sample expected. Send more traffic or lower the
             port sampling-rate (minimum 256).
           </div>
@@ -343,12 +343,12 @@ export function SflowPanel() {
             right={
               <span className="flex gap-1 normal-case">
                 <button
-                  className="rounded border border-edge px-1.5 text-[10px] text-[#c9d3de]"
+                  className="rounded border border-edge px-1.5 text-[10px] text-fg2"
                   onClick={() => setCollector(d.id, !c?.listening, c?.port ?? st?.collectors[0]?.port ?? 6343)}
                 >
                   {c?.listening ? "stop" : "start"}
                 </button>
-                <button className="rounded border border-edge px-1.5 text-[10px] text-[#c9d3de]" onClick={() => clearCollector(d.id)}>
+                <button className="rounded border border-edge px-1.5 text-[10px] text-fg2" onClick={() => clearCollector(d.id)}>
                   reset
                 </button>
               </span>
@@ -367,11 +367,11 @@ export function SflowPanel() {
 
       <Section title={`FLOW samples received (${decoded.flows.length} latest)`}>
         {decoded.flows.length === 0 ? (
-          <div className="text-[11px] text-[#6b7789]">None received yet.</div>
+          <div className="text-[11px] text-faint">None received yet.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full whitespace-nowrap text-[10.5px]">
-              <thead className="text-[#6b7789]">
+              <thead className="text-faint">
                 <tr>
                   <th className="pr-2 text-left font-normal">Time</th>
                   <th className="pr-2 text-left font-normal">In → Out</th>
@@ -380,13 +380,13 @@ export function SflowPanel() {
                   <th className="text-right font-normal">Pool / seq</th>
                 </tr>
               </thead>
-              <tbody className="text-[#c9d3de]">
+              <tbody className="text-fg2">
                 {decoded.flows.map(({ atMs, s }, i) => {
                   const h = s.header ? decodeEthernetHeader(s.header.bytes) : undefined;
                   const ports = h?.srcPort !== undefined ? `:${h.srcPort} → ${h.dstIp}:${h.dstPort}` : ` → ${h?.dstIp ?? "?"}`;
                   return (
                     <tr key={i}>
-                      <td className="pr-2 text-[#8b98a5]">{tcpdumpTime(atMs).slice(0, 12)}</td>
+                      <td className="pr-2 text-muted">{tcpdumpTime(atMs).slice(0, 12)}</td>
                       <td className="pr-2" title={`ifIndex ${s.input} → ${s.output}`}>
                         {ifName.get(s.input) ?? s.input} → {s.output === 0 ? "0 (unknown)" : (ifName.get(s.output) ?? s.output)}
                       </td>
@@ -403,18 +403,18 @@ export function SflowPanel() {
                 })}
               </tbody>
             </table>
-            <div className="mt-1 text-[10px] text-[#5f6b7a]">0 = unknown: psample reports only the port the sample was taken on (ingress → input, egress → output).</div>
+            <div className="mt-1 text-[10px] text-faint">0 = unknown: psample reports only the port the sample was taken on (ingress → input, egress → output).</div>
           </div>
         )}
       </Section>
 
       <Section title={`COUNTER samples received (${decoded.counters.length} latest${polling ? ` · polled every ${Math.max(5, polling)} s` : ""})`}>
         {decoded.counters.length === 0 ? (
-          <div className="text-[11px] text-[#6b7789]">None received yet{polling ? ` (polling every ${Math.max(5, polling)} s)` : " (polling disabled)"}.</div>
+          <div className="text-[11px] text-faint">None received yet{polling ? ` (polling every ${Math.max(5, polling)} s)` : " (polling disabled)"}.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full whitespace-nowrap text-[10.5px]">
-              <thead className="text-[#6b7789]">
+              <thead className="text-faint">
                 <tr>
                   <th className="pr-2 text-left font-normal">Time</th>
                   <th className="pr-2 text-left font-normal">Port</th>
@@ -423,12 +423,12 @@ export function SflowPanel() {
                   <th className="text-right font-normal">Out pkts / octets</th>
                 </tr>
               </thead>
-              <tbody className="text-[#c9d3de]">
+              <tbody className="text-fg2">
                 {decoded.counters.map(({ atMs, s }, i) => {
                   const g = s.generic;
                   return (
                     <tr key={i}>
-                      <td className="pr-2 text-[#8b98a5]">{tcpdumpTime(atMs).slice(0, 12)}</td>
+                      <td className="pr-2 text-muted">{tcpdumpTime(atMs).slice(0, 12)}</td>
                       <td className="pr-2" title={`ifIndex ${s.dsIndex}, seq ${s.seq}`}>
                         {s.portName ?? s.dsIndex}
                       </td>

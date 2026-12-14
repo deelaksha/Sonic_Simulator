@@ -5,7 +5,7 @@
  * counted exactly like `ping`, so port counters, tcpdump and sFlow see it.
  * Every number on this panel is read from the simulated network state.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device, isHost, isSwitch, findInterface } from "@/lib/models/device";
 import { NetInterface } from "@/lib/models/interface";
@@ -17,12 +17,39 @@ import { packetEngine } from "@/lib/packetgen/browser";
 import { bytesToFrame } from "@/lib/packetgen/frame";
 import { PacketBuilder, TEMPLATES, withAddressing } from "./PacketBuilder";
 
-const input = "rounded border border-edge bg-panel px-1.5 py-1 text-[11px] outline-none focus:border-accent-2";
+const input = "min-w-0 rounded border border-edge bg-panel px-1.5 py-1 text-[11px] outline-none focus:border-accent-2";
+
+/** Packets per second and megabits per second now, measured between store updates. */
+function useRate(sent: number, bytes: number, running: boolean) {
+  const [rate, setRate] = useState({ pps: 0, mbps: 0 });
+  const now = useRef({ sent, bytes });
+  now.current = { sent, bytes };
+  useEffect(() => {
+    if (!running) return setRate({ pps: 0, mbps: 0 });
+    let last = { ...now.current, t: performance.now() };
+    const timer = setInterval(() => {
+      const t = performance.now();
+      const s = (t - last.t) / 1000;
+      setRate({ pps: (now.current.sent - last.sent) / s, mbps: ((now.current.bytes - last.bytes) * 8) / s / 1e6 });
+      last = { ...now.current, t };
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  return rate;
+}
+
+/** Load patterns people ask for most. */
+const PRESETS: { label: string; mode: Mode; pps: string; count?: string; seconds?: string }[] = [
+  { label: "Probe", mode: "count", pps: "5", count: "5" },
+  { label: "Steady 30 s", mode: "duration", pps: "100", seconds: "30" },
+  { label: "Burst of 500", mode: "count", pps: "1000", count: "500" },
+];
+type Mode = "count" | "duration" | "continuous";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="rounded-md border border-edge bg-panel-2 p-2.5">
-      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#8b98a5]">{title}</div>
+      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{title}</div>
       {children}
     </div>
   );
@@ -31,8 +58,8 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-2 py-0.5 text-[11px]">
-      <span className="text-[#6b7789]">{label}</span>
-      <span className="text-right text-[#c9d3de]">{children}</span>
+      <span className="text-faint">{label}</span>
+      <span className="text-right text-fg2">{children}</span>
     </div>
   );
 }
@@ -82,14 +109,14 @@ function HostConfig({ host }: { host: Device }) {
     <Section title={`Host · ${host.name}`}>
       <Row label="MAC">{nic.mac}</Row>
       <Row label="Switch port">{att ? `${att.sw.name} ${att.port.name} (${att.port.operState})` : "not cabled to a switch"}</Row>
-      <div className="mt-1 grid grid-cols-[70px_1fr] items-center gap-1 text-[11px]">
-        <span className="text-[#6b7789]">IP/len</span>
+      <div className="mt-1 grid grid-cols-[78px_minmax(0,1fr)] items-center gap-1 text-[11px]">
+        <span className="text-faint">IP/len</span>
         <input className={input} value={ip} onChange={(e) => setIp(e.target.value)} placeholder="192.168.100.11/24" />
-        <span className="text-[#6b7789]">Gateway</span>
+        <span className="text-faint">Gateway</span>
         <input className={input} value={gw} onChange={(e) => setGw(e.target.value)} placeholder="(none)" />
         {att && (
           <>
-            <span className="text-[#6b7789]">Port VLAN</span>
+            <span className="text-faint">Port VLAN</span>
             <input className={input} value={vlan} onChange={(e) => setVlan(e.target.value)} placeholder="access VLAN" />
           </>
         )}
@@ -119,8 +146,9 @@ export function TrafficPanel() {
   const [dstPort, setDstPort] = useState("5001");
   const [size, setSize] = useState("100");
   const [count, setCount] = useState("20");
-  const [interval, setIntervalMs] = useState("100");
-  const [continuous, setContinuous] = useState(false);
+  const [pps, setPps] = useState("10");
+  const [seconds, setSeconds] = useState("10");
+  const [mode, setMode] = useState<Mode>("count");
   const [error, setError] = useState<string | null>(null);
   const [stack, setStack] = useState<LayerSpec[]>(TEMPLATES["DNS query"]);
   const [building, setBuilding] = useState(false);
@@ -150,10 +178,14 @@ export function TrafficPanel() {
     dstPort: Number(dstPort),
     size: Number(size),
     count: Number(count),
-    intervalMs: Number(interval),
-    continuous,
+    intervalMs: 1000 / Number(pps),
+    continuous: mode !== "count",
+    durationMs: mode === "duration" ? Number(seconds) * 1000 : undefined,
   };
   const start = async () => {
+    const rate = Number(pps);
+    if (!(rate > 0 && rate <= 1000)) return setError("The rate must be 1 to 1000 packets per second");
+    if (mode === "duration" && !(Number(seconds) > 0)) return setError("The duration must be more than 0 seconds");
     if (protocol !== "engine") return setError(startTraffic({ ...common, protocol }));
     const nic = src?.interfaces[0];
     if (!nic) return setError("select a source host");
@@ -181,18 +213,30 @@ export function TrafficPanel() {
   const sink = dst ? peekTrafficSink(dst) : undefined;
   const specProto = traffic?.spec.protocol ?? protocol;
   const proto: keyof TrafficSink | null = specProto === "engine" ? engineSink : specProto;
+  const rate = useRate(traffic?.sent ?? 0, srcNic?.statistics.txBytes ?? 0, running);
 
   return (
     <div className="flex flex-col gap-2 p-3">
-      <div className="rounded border border-amber-500/30 bg-amber-500/5 px-2 py-1 text-[10px] text-amber-300">
-        Simulated data plane — packets are generated and forwarded by the simulator engine (not a physical network).
-      </div>
-
-      {src && <HostConfig host={src} />}
-
-      <Section title="Traffic">
-        <div className="grid grid-cols-[70px_1fr] items-center gap-1 text-[11px]">
-          <span className="text-[#6b7789]">Source</span>
+      <Section title="Generator">
+        <div className="mb-2 flex flex-wrap gap-1">
+          {PRESETS.map((p) => (
+            <button
+              key={p.label}
+              disabled={running}
+              onClick={() => {
+                setMode(p.mode);
+                setPps(p.pps);
+                if (p.count) setCount(p.count);
+                if (p.seconds) setSeconds(p.seconds);
+              }}
+              className="btn !px-2 !py-1 text-[11px]"
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-[78px_minmax(0,1fr)] items-center gap-1 text-[11px]">
+          <span className="text-faint">Source</span>
           <select className={input} value={srcId} onChange={(e) => setSrcId(e.target.value)} disabled={running}>
             {hosts.map((h) => (
               <option key={h.id} value={h.id}>
@@ -200,7 +244,7 @@ export function TrafficPanel() {
               </option>
             ))}
           </select>
-          <span className="text-[#6b7789]">Destination</span>
+          <span className="text-faint">Destination</span>
           <div className="flex gap-1">
             <input className={`${input} min-w-0 flex-1`} value={dstIp} onChange={(e) => setDstIp(e.target.value)} disabled={running} />
             <select className={`${input} w-20`} value="" onChange={(e) => e.target.value && setDstIp(e.target.value)} disabled={running}>
@@ -214,10 +258,10 @@ export function TrafficPanel() {
                 ))}
             </select>
           </div>
-          <span className="text-[#6b7789]">Protocol</span>
+          <span className="text-faint">Protocol</span>
           <div className="flex gap-2">
             {(["icmp", "udp", "tcp", "engine"] as TrafficProtocol[]).map((p) => (
-              <label key={p} className="flex items-center gap-1 text-[#c9d3de]" title={p === "engine" ? "Any protocol, built by the packet engine (Scapy)" : undefined}>
+              <label key={p} className="flex items-center gap-1 text-fg2" title={p === "engine" ? "Any protocol, built by the packet engine (Scapy)" : undefined}>
                 <input type="radio" checked={protocol === p} onChange={() => setProtocol(p)} disabled={running} />
                 {p === "engine" ? "Any (Scapy)" : p.toUpperCase()}
               </label>
@@ -235,29 +279,31 @@ export function TrafficPanel() {
           )}
           {(protocol === "udp" || protocol === "tcp") && (
             <>
-              <span className="text-[#6b7789]">Src / dst port</span>
+              <span className="text-faint">Src / dst port</span>
               <div className="flex gap-1">
-                <input className={`${input} w-1/2`} value={srcPort} onChange={(e) => setSrcPort(e.target.value)} disabled={running} />
-                <input className={`${input} w-1/2`} value={dstPort} onChange={(e) => setDstPort(e.target.value)} disabled={running} />
+                <input className={`${input} flex-1`} value={srcPort} onChange={(e) => setSrcPort(e.target.value)} disabled={running} />
+                <input className={`${input} flex-1`} value={dstPort} onChange={(e) => setDstPort(e.target.value)} disabled={running} />
               </div>
             </>
           )}
           {protocol !== "engine" && (
             <>
-              <span className="text-[#6b7789]">Payload bytes</span>
+              <span className="text-faint">Payload (B)</span>
               <input className={input} value={size} onChange={(e) => setSize(e.target.value)} disabled={running} />
             </>
           )}
-          <span className="text-[#6b7789]">Count</span>
-          <div className="flex items-center gap-2">
-            <input className={`${input} w-20`} value={count} onChange={(e) => setCount(e.target.value)} disabled={running || continuous} />
-            <label className="flex items-center gap-1 text-[#c9d3de]">
-              <input type="checkbox" checked={continuous} onChange={(e) => setContinuous(e.target.checked)} disabled={running} />
-              continuous
-            </label>
+          <span className="text-faint">Packets/s</span>
+          <input className={input} value={pps} onChange={(e) => setPps(e.target.value)} disabled={running} inputMode="numeric" aria-label="Packets per second" />
+          <span className="text-faint">Send</span>
+          <div className="flex items-center gap-1">
+            <select className={`${input} min-w-0 flex-1`} value={mode} onChange={(e) => setMode(e.target.value as Mode)} disabled={running} aria-label="When to stop">
+              <option value="count">a number of packets</option>
+              <option value="duration">for some seconds</option>
+              <option value="continuous">until stopped</option>
+            </select>
+            {mode === "count" && <input className={`${input} w-20`} value={count} onChange={(e) => setCount(e.target.value)} disabled={running} inputMode="numeric" aria-label="Number of packets" />}
+            {mode === "duration" && <input className={`${input} w-20`} value={seconds} onChange={(e) => setSeconds(e.target.value)} disabled={running} inputMode="numeric" aria-label="Seconds" />}
           </div>
-          <span className="text-[#6b7789]">Interval ms</span>
-          <input className={input} value={interval} onChange={(e) => setIntervalMs(e.target.value)} disabled={running} />
         </div>
         <div className="mt-2 flex items-center gap-2">
           {running ? (
@@ -271,9 +317,9 @@ export function TrafficPanel() {
           )}
           {error && <span className="text-[10px] text-red-400">{error}</span>}
         </div>
-        <p className="mt-1.5 text-[10px] leading-relaxed text-[#5f6b7a]">
+        <p className="mt-1.5 text-[10px] leading-relaxed text-faint">
           TCP sends SYNs; a host with no listener answers RST,ACK. &quot;Any (Scapy)&quot; packets are built once and sent as built — the
-          engine crafts packets, it does not run protocol state machines. Intervals under 50 ms are simulated in batches.
+          engine crafts packets, it does not run protocol state machines. Above 20 packets per second they are simulated in batches.
         </p>
       </Section>
 
@@ -284,13 +330,20 @@ export function TrafficPanel() {
             {traffic.spec.protocol !== "icmp" ? `:${traffic.spec.dstPort}` : ""} · {traffic.spec.size} B
           </Row>
           <Row label="Sent by source">{traffic.sent}</Row>
+          {running && (
+            <Row label="Rate now (measured)">
+              <span className="tabular-nums">
+                {Math.round(rate.pps)} packets/s · {rate.mbps < 1 ? `${Math.round(rate.mbps * 1000)} kbit/s` : `${rate.mbps.toFixed(2)} Mbit/s`}
+              </span>
+            </Row>
+          )}
           <Row label="Not sent">
             {traffic.failed}
             {traffic.lastFailure ? ` (${traffic.lastFailure})` : ""}
           </Row>
           {Object.keys(traffic.drops).length > 0 && (
             <div className="mt-1.5">
-              <div className="text-[10px] text-[#6b7789]">Dropped on the path (engine events)</div>
+              <div className="text-[10px] text-faint">Dropped on the path (engine events)</div>
               <ul className="mt-0.5 space-y-0.5 text-[10px] text-amber-300">
                 {Object.entries(traffic.drops)
                   .sort((a, b) => b[1] - a[1])
@@ -316,8 +369,15 @@ export function TrafficPanel() {
         <Row label={`${dst?.name ?? "destination"} ${dstNic?.name ?? ""} rx`}>{dstNic?.statistics.rxFrames ?? "—"}</Row>
         {proto && <Row label={`${dst?.name ?? "destination"} ${proto.toUpperCase()} delivered`}>{sink ? sink[proto].packets : 0}</Row>}
         {dstIp && !dst && <div className="mt-1 text-[10px] text-amber-400">No host in the lab owns {dstIp}.</div>}
-        <p className="mt-1 text-[10px] text-[#5f6b7a]">Counters are cumulative (they include ARP and other traffic).</p>
+        <p className="mt-1 text-[10px] text-faint">Counters are cumulative (they include ARP and other traffic).</p>
       </Section>
+
+      {src && (
+        <details>
+          <summary className="cursor-pointer py-1 text-[11px] text-muted hover:text-fg">Address and port VLAN of {src.name}</summary>
+          <HostConfig host={src} />
+        </details>
+      )}
     </div>
   );
 }

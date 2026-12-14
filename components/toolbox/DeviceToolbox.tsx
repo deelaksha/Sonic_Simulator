@@ -1,17 +1,21 @@
 "use client";
-import { useRef, useState } from "react";
+import { useState } from "react";
+import { Plus } from "lucide-react";
 import { DeviceType } from "@/lib/models/device";
 import { deviceVisual } from "../topology/deviceIcons";
+import { PORT_STATE } from "../topology/DeviceNode";
 import { useLabStore } from "@/lib/store/lab-store";
-import { SonicFeaturePanel } from "./SonicFeaturePanel";
-import { SessionManagerModal } from "../cloud/SessionManagerModal";
 
-const PALETTE: DeviceType[] = ["pc", "switch", "router", "server", "dhcp-server", "ntp-server", "dns-server", "internet"];
+const GROUPS: { label: string; types: DeviceType[] }[] = [
+  { label: "Network", types: ["switch", "router"] },
+  { label: "Hosts", types: ["pc", "server"] },
+  { label: "Services", types: ["dhcp-server", "dns-server", "ntp-server", "internet"] },
+];
 const SWITCH_SIZES = [2, 4, 8, 16, 24, 48];
 
 function PaletteItem({ type, ports }: { type: DeviceType; ports?: number }) {
-  const v = deviceVisual(type);
-  const addDevice = useLabStore((s) => s.addDevice);
+  const { Icon, label, accent, about } = deviceVisual(type);
+  const add = () => useLabStore.getState().addDevice(type, undefined, ports);
   return (
     <div
       draggable
@@ -20,125 +24,61 @@ function PaletteItem({ type, ports }: { type: DeviceType; ports?: number }) {
         if (ports) e.dataTransfer.setData("application/device-ports", String(ports));
         e.dataTransfer.effectAllowed = "move";
       }}
-      onDoubleClick={() => addDevice(type, undefined, ports)}
-      title={`Drag onto the canvas, or double-click to add. ${v.label}`}
-      className="flex cursor-grab items-center gap-2 rounded-md border border-edge bg-panel-2 px-2.5 py-2 text-sm hover:border-accent-2 active:cursor-grabbing"
+      onDoubleClick={add}
+      className="group flex cursor-grab items-center gap-2.5 rounded-md border border-edge bg-panel-2 py-1.5 pl-2.5 pr-1 hover:border-accent-2 active:cursor-grabbing"
+      data-device={type}
     >
-      <span className="text-lg leading-none">{v.icon}</span>
-      <span className="text-[#e6edf3]">{v.label}</span>
+      <Icon size={18} style={{ color: accent }} className="shrink-0" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <div className="text-xs font-medium text-fg">{label}</div>
+        <div className="truncate text-[10.5px] text-muted" title={about}>
+          {about}
+        </div>
+      </div>
+      <button onClick={add} title={`Add a ${label}`} aria-label={`Add a ${label}`} className="rounded p-1.5 text-muted hover:bg-panel-3 hover:text-accent-2">
+        <Plus size={15} />
+      </button>
     </div>
   );
 }
 
 export function DeviceToolbox() {
   const [switchPorts, setSwitchPorts] = useState(4);
-  const [cloudModalOpen, setCloudModalOpen] = useState(false);
-  const newLab = useLabStore((s) => s.newLab);
-  const loadSample = useLabStore((s) => s.loadSample);
-  const exportLab = useLabStore((s) => s.exportLab);
-  const importLab = useLabStore((s) => s.importLab);
-  const labName = useLabStore((s) => s.labName);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  const onExport = () => {
-    const blob = new Blob([exportLab()], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${labName.replace(/[^\w.-]+/g, "_") || "lab"}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const onImportFile = (file: File) => {
-    const reader = new FileReader();
-    reader.onload = () => importLab(String(reader.result));
-    reader.readAsText(file);
-  };
-
   return (
-    <div className="flex h-full flex-col gap-4 overflow-y-auto p-3">
-      <div>
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#8b98a5]">Devices</h2>
-        <div className="flex flex-col gap-1.5">
-          {PALETTE.map((t) =>
-            t === "switch" ? (
-              <div key={t} className="flex flex-col gap-1">
-                <PaletteItem type="switch" ports={switchPorts} />
-                <div className="flex items-center gap-1 pl-1 text-[10px] text-[#8b98a5]">
-                  ports:
-                  {SWITCH_SIZES.map((s) => (
-                    <button
-                      key={s}
-                      onClick={() => setSwitchPorts(s)}
-                      className={`rounded px-1 ${switchPorts === s ? "bg-accent-2/20 text-accent-2" : "hover:text-[#e6edf3]"}`}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </div>
+    <div className="space-y-4 p-3">
+      <p className="text-[11px] leading-relaxed text-muted">Drag a device onto the canvas or press +. Then drag from one port dot to another to connect a cable.</p>
+      {GROUPS.map((g) => (
+        <section key={g.label}>
+          <h3 className="mb-1.5 text-[11px] font-medium text-muted">{g.label}</h3>
+          <div className="space-y-1.5">
+            {g.types.map((t) => (
+              <div key={t}>
+                <PaletteItem type={t} ports={t === "switch" ? switchPorts : undefined} />
+                {t === "switch" && (
+                  <div className="mt-1 flex items-center gap-0.5 pl-1 text-[10.5px] text-muted" role="group" aria-label="Number of switch ports">
+                    <span className="mr-1">Ports</span>
+                    {SWITCH_SIZES.map((s) => (
+                      <button key={s} onClick={() => setSwitchPorts(s)} aria-pressed={switchPorts === s} className={`rounded px-1.5 py-0.5 ${switchPorts === s ? "bg-accent-2/20 text-accent-2" : "hover:bg-panel-3 hover:text-fg"}`}>
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            ) : (
-              <PaletteItem key={t} type={t} />
-            ),
-          )}
-        </div>
-        <p className="mt-2 text-[10px] leading-relaxed text-[#5f6b7a]">
-          Drag onto the canvas (or double-click). Drag between the colored port dots to connect cables.
-        </p>
-      </div>
-
-      <div>
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-[#8b98a5]">Lab &amp; Cloud DB</h2>
-        <div className="flex flex-col gap-1.5">
-          <button
-            onClick={() => setCloudModalOpen(true)}
-            className="btn flex items-center justify-center gap-1.5 border-accent-2/50 bg-accent-2/10 text-accent-2 hover:bg-accent-2/20"
-          >
-            <span>☁️</span> Cloud Sessions &amp; DB
-          </button>
-          <button onClick={loadSample} className="btn-primary">
-            Load sample lab
-          </button>
-          <button onClick={newLab} className="btn">
-            New / clear
-          </button>
-          <button onClick={onExport} className="btn">
-            Export JSON
-          </button>
-          <button onClick={() => fileRef.current?.click()} className="btn">
-            Import JSON
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json"
-            className="hidden"
-            onChange={(e) => e.target.files?.[0] && onImportFile(e.target.files[0])}
-          />
-        </div>
-      </div>
-
-      <SessionManagerModal
-        open={cloudModalOpen}
-        onClose={() => setCloudModalOpen(false)}
-      />
-
-      <div className="border-t border-edge pt-3">
-        <SonicFeaturePanel />
-      </div>
-
-      <div className="rounded-md border border-edge bg-panel-2 p-2.5 text-[11px] leading-relaxed text-[#8b98a5]">
-        <div className="mb-1 font-semibold text-[#e6edf3]">Quick start</div>
-        <ol className="list-decimal space-y-0.5 pl-4">
-          <li>Load the sample lab</li>
-          <li>Click PC1, open its terminal</li>
-          <li>
-            Run <code className="text-accent-2">ping 192.168.100.101</code>
-          </li>
-          <li>Watch the packet timeline &amp; inspect frames</li>
-        </ol>
-      </div>
+            ))}
+          </div>
+        </section>
+      ))}
+      <section>
+        <h3 className="mb-1.5 text-[11px] font-medium text-muted">Port colours</h3>
+        <ul className="space-y-1 text-[11px] text-fg2">
+          {Object.values(PORT_STATE).map((p) => (
+            <li key={p.label} className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full" style={{ background: p.color }} /> {p.label}
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 }

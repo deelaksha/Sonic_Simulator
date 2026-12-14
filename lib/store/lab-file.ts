@@ -44,5 +44,12 @@ export function parseLabFile(json: string): LabFile | null {
     ends.forEach((e) => used.add(e));
     return true;
   });
+  // The cable list is the truth; a port must not claim a peer that is not in it.
+  const portOf = new Map(devices.flatMap((d) => d.interfaces.map((i) => [`${d.id}|${i.id}`, i] as const)));
+  portOf.forEach((i) => (i.connectedTo = undefined));
+  for (const { a, b } of connections) {
+    portOf.get(`${a.deviceId}|${a.interfaceId}`)!.connectedTo = { deviceId: b.deviceId, interfaceId: b.interfaceId };
+    portOf.get(`${b.deviceId}|${b.interfaceId}`)!.connectedTo = { deviceId: a.deviceId, interfaceId: a.interfaceId };
+  }
   return { name: typeof data.name === "string" && data.name.trim() ? data.name.slice(0, 120) : "Imported Lab", devices, connections };
 }

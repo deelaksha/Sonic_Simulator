@@ -6,18 +6,7 @@
  * Includes an automatic local storage fallback so sessions are never lost
  * even before Firebase credentials are configured.
  */
-import {
-  collection,
-  doc,
-  getDocs,
-  getDoc,
-  setDoc,
-  deleteDoc,
-  query,
-  orderBy,
-  serverTimestamp,
-} from "firebase/firestore";
-import { getFirestoreDb, isFirebaseConfigured } from "./config";
+import { usesOwnProject, getFirestoreDb, isFirebaseConfigured } from "./config";
 import { getAppStorage } from "./storage-fallback";
 import {
   CloudSessionData,
@@ -39,7 +28,11 @@ const MAX_DOC_BYTES = 950_000;
 const CLOUD_TIMEOUT_MS = 8000;
 
 /** The ID is the only key to a lab, so it must not be guessable. */
-export const newSessionId = () => `session_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+export function newSessionId(): string {
+  // randomUUID needs HTTPS and Node 18 has no global crypto; getRandomValues works on plain http too.
+  const bytes = globalThis.crypto?.getRandomValues(new Uint8Array(10)) ?? Uint8Array.from({ length: 10 }, () => Math.random() * 256);
+  return `session_${Date.now()}_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
 
 const LOCAL_SESSIONS_KEY = "sonic_simulator_local_sessions";
 const LOCAL_SWITCHES_KEY = "sonic_simulator_local_switch_snapshots";
@@ -166,14 +159,17 @@ function getLocalSessions(): Record<string, CloudSessionData> {
   }
 }
 
-function saveLocalSession(session: CloudSessionData): void {
+/** False when the browser refused it (storage full or blocked). */
+function saveLocalSession(session: CloudSessionData): boolean {
   const storage = getAppStorage();
   try {
     const all = getLocalSessions();
     all[session.id] = session;
     storage.setItem(LOCAL_SESSIONS_KEY, JSON.stringify(all));
+    return true;
   } catch (e) {
-    console.error("Failed to save local session", e);
+    console.warn("This browser could not store the session", e);
+    return false;
   }
 }
 
@@ -201,6 +197,8 @@ export async function saveSession(params: {
   terminalHistory: Record<string, string[]>;
   cliMode: Record<string, CliStack>;
   selectedDeviceId?: string;
+  /** Keep it in this browser, do not upload. */
+  browserOnly?: boolean;
 }): Promise<CloudSessionData> {
   const sessionId = params.id || newSessionId();
   const now = Date.now();
@@ -234,11 +232,12 @@ export async function saveSession(params: {
 
   // Always mirror to local storage
   sessionData.storage = "browser";
-  saveLocalSession(sessionData);
+  const local = saveLocalSession(sessionData);
 
-  const db = getFirestoreDb();
-  if (db && isFirebaseConfigured()) {
+  if (!params.browserOnly && isFirebaseConfigured()) {
     try {
+      const { doc, setDoc, serverTimestamp } = await import("firebase/firestore");
+      const db = await getFirestoreDb();
       const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
       const { storage: _local, ...doc1 } = sessionData;
       const packed = cleanForFirestore(packForFirestore(doc1, [...SESSION_JSON_KEYS]));
@@ -251,6 +250,7 @@ export async function saveSession(params: {
       sessionData.storageNote = `Saved in this browser only: ${(err as Error).message}`;
     }
   }
+  if (!local && sessionData.storage !== "cloud") throw new Error(`The lab was NOT saved: the browser storage is full${sessionData.storageNote ? " and the cloud refused it" : ""}. Export it to a file.`);
 
   return sessionData;
 }
@@ -263,20 +263,17 @@ export async function saveSession(params: {
 export async function listSessions(): Promise<CloudSessionListItem[]> {
   const list: CloudSessionListItem[] = [];
   const local = getLocalSessions();
-  for (const id of Object.keys(local)) {
-    {
-      const data = local[id];
-      list.push({
-        id: data.id,
-        name: data.name,
-        description: data.description,
-        createdAt: data.createdAt,
-        updatedAt: data.updatedAt,
-        deviceCount: data.deviceCount || Object.keys(data.network?.devices || {}).length,
-        switchCount: data.switchCount || data.switchesSummary?.length || 0,
-        switchesSummary: data.switchesSummary || [],
-      });
-    }
+  for (const data of Object.values(local)) {
+    list.push({
+      id: data.id,
+      name: data.name,
+      description: data.description,
+      createdAt: data.createdAt,
+      updatedAt: data.updatedAt,
+      deviceCount: data.deviceCount || Object.keys(data.network?.devices || {}).length,
+      switchCount: data.switchCount || data.switchesSummary?.length || 0,
+      switchesSummary: data.switchesSummary || [],
+    });
   }
 
   // Sort descending by updatedAt
@@ -284,11 +281,12 @@ export async function listSessions(): Promise<CloudSessionListItem[]> {
 }
 
 export async function loadSession(sessionId: string): Promise<CloudSessionData | null> {
-  const db = getFirestoreDb();
   const local = getLocalSessions()[sessionId];
 
-  if (db && isFirebaseConfigured()) {
+  if (isFirebaseConfigured()) {
     try {
+      const { doc, getDoc } = await import("firebase/firestore");
+      const db = await getFirestoreDb();
       const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
       const snapshot = await withTimeout(getDoc(docRef), local ? 1200 : CLOUD_TIMEOUT_MS);
       if (snapshot.exists()) {
@@ -309,13 +307,14 @@ export async function loadSession(sessionId: string): Promise<CloudSessionData |
 export async function deleteSession(sessionId: string): Promise<boolean> {
   deleteLocalSession(sessionId);
 
-  const db = getFirestoreDb();
-  if (db && isFirebaseConfigured()) {
+  if (isFirebaseConfigured()) {
     try {
+      const { doc, deleteDoc } = await import("firebase/firestore");
+      const db = await getFirestoreDb();
       const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
-      await withTimeout(deleteDoc(docRef), 1200);
+      await withTimeout(deleteDoc(docRef), CLOUD_TIMEOUT_MS);
     } catch (err) {
-      console.warn("Failed to delete session from Firestore, deleted from local cache", err);
+      throw new Error(`Deleted from this browser, but the cloud copy could not be deleted: ${(err as Error).message}`);
     }
   }
   return true;
@@ -324,6 +323,12 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // Standalone Switch Snapshots / Templates
 // ---------------------------------------------------------------------------
+
+/**
+ * Saved switch configurations have no ID to share, so they are found by listing the collection. In the
+ * project every visitor shares that shows everybody's configurations, so there they stay in this browser.
+ */
+const snapshotsInCloud = () => usesOwnProject() && isFirebaseConfigured();
 
 export async function saveSwitchSnapshot(
   device: Device,
@@ -358,9 +363,10 @@ export async function saveSwitchSnapshot(
     console.error(e);
   }
 
-  const db = getFirestoreDb();
-  if (db && isFirebaseConfigured()) {
+  if (snapshotsInCloud()) {
     try {
+      const { doc, setDoc } = await import("firebase/firestore");
+      const db = await getFirestoreDb();
       const docRef = doc(db, SWITCH_SNAPSHOTS_COLLECTION, id);
       await withTimeout(setDoc(docRef, cleanForFirestore(packForFirestore(snapshot, [...SNAPSHOT_JSON_KEYS]))), 1200);
     } catch (err) {
@@ -375,9 +381,10 @@ export async function listSwitchSnapshots(): Promise<SwitchSnapshot[]> {
   const list: SwitchSnapshot[] = [];
   const seenIds = new Set<string>();
 
-  const db = getFirestoreDb();
-  if (db && isFirebaseConfigured()) {
+  if (snapshotsInCloud()) {
     try {
+      const { collection, getDocs } = await import("firebase/firestore");
+      const db = await getFirestoreDb();
       const colRef = collection(db, SWITCH_SNAPSHOTS_COLLECTION);
       const snapshot = await withTimeout(getDocs(colRef), 1200);
       snapshot.forEach((d) => {
@@ -413,9 +420,10 @@ export async function deleteSwitchSnapshot(id: string): Promise<boolean> {
     console.error(e);
   }
 
-  const db = getFirestoreDb();
-  if (db && isFirebaseConfigured()) {
+  if (snapshotsInCloud()) {
     try {
+      const { doc, deleteDoc } = await import("firebase/firestore");
+      const db = await getFirestoreDb();
       const docRef = doc(db, SWITCH_SNAPSHOTS_COLLECTION, id);
       await withTimeout(deleteDoc(docRef), 1200);
     } catch (err) {

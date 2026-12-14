@@ -1,5 +1,6 @@
 "use client";
 /** Choose a cable's colour (saved on the connection, shown in every view). */
+import { X } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 
 /** Common patch-cable colours (Cat6 jackets, OM3/OM4 aqua fibre). */
@@ -35,7 +36,7 @@ export function CableSwatches({ connectionId }: { connectionId: string }) {
       <button
         onClick={() => setCableColor(connectionId, undefined)}
         title="Automatic colour by what the cable connects"
-        className={`rounded border border-edge px-1.5 py-0.5 text-[10px] ${color ? "text-[#8b98a5] hover:text-accent-2" : "bg-accent-2/20 text-accent-2"}`}
+        className={`rounded border border-edge px-1.5 py-0.5 text-[10px] ${color ? "text-muted hover:text-accent-2" : "bg-accent-2/20 text-accent-2"}`}
       >
         Auto
       </button>
@@ -53,9 +54,9 @@ export function CableColorPicker({ connectionId, x, y, title, onClose }: { conne
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="mb-1.5 flex items-center justify-between gap-2">
-        <span className="truncate text-[11px] font-semibold text-[#e6edf3]">Cable colour · {title}</span>
-        <button onClick={onClose} className="text-[11px] text-[#8b98a5] hover:text-accent-2" title="Close">
-          ✕
+        <span className="truncate text-[11px] font-semibold text-fg">Cable colour · {title}</span>
+        <button onClick={onClose} className="text-[11px] text-muted hover:text-accent-2" title="Close">
+          <X size={13} />
         </button>
       </div>
       <CableSwatches connectionId={connectionId} />

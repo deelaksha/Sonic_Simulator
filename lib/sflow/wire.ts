@@ -100,5 +100,20 @@ export function frameToBytes(frame: Frame): Uint8Array {
     }
   }
   while (out.length < total) out.push(0);
-  return Uint8Array.from(out.slice(0, Math.max(total, out.length)));
+  if (frame.ipv4 && (frame.icmp || frame.udp || frame.tcp)) l4Checksum(out, l2);
+  return Uint8Array.from(out);
+}
+
+/** Fill in the ICMP / UDP / TCP checksum of the IPv4 packet starting at `l3` (RFC 792, 768, 9293). */
+function l4Checksum(out: number[], l3: number): void {
+  const l4 = l3 + 20;
+  const end = Math.min(out.length, l3 + ((out[l3 + 2] << 8) | out[l3 + 3]));
+  const proto = out[l3 + 9];
+  const at = l4 + (proto === 1 ? 2 : proto === 17 ? 6 : 16);
+  const body = out.slice(l4, end);
+  const pseudo = proto === 1 ? [] : [...out.slice(l3 + 12, l3 + 20), 0, proto, ...u16(body.length)];
+  const ck = inetChecksum([...pseudo, ...body]);
+  const value = proto === 17 && ck === 0 ? 0xffff : ck; // 0 means "no checksum" in UDP
+  out[at] = value >> 8;
+  out[at + 1] = value & 0xff;
 }

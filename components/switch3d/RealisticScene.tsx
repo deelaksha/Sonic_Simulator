@@ -12,7 +12,6 @@ import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
 import { ChassisKind, chassisKind, peerOf, portViews, PortView, routeSummary } from "@/lib/switch3d/model";
 import { PacketOnPath, PacketToolbar, usePacketPlayer } from "./packetPlayer";
-import { ConfigChangesPanel } from "./ConfigChangesPanel";
 import { CableColorPicker } from "./CableColorPicker";
 import { CSS } from "./styles";
 import { FaceProps, InternetFace, RouterFace, ServerRear, SwitchFace } from "./faces";
@@ -81,9 +80,7 @@ export function RealisticScene() {
   // Click a cable to recolour it.
   const [picker, setPicker] = useState<{ id: string; x: number; y: number; title: string } | null>(null);
   const { active, sent } = useActivity();
-  const [showChanges, setShowChanges] = useState(false);
-  const [showRoute, setShowRoute] = useState(true);
-  const changeCount = useLabStore((s) => s.configChanges.length);
+  const [showRoute, setShowRoute] = useState(false);
   const maximized = useLabStore((s) => s.mainMaximized);
 
   // Packet animation (shared with the topology view): replay the last command hop by hop.
@@ -228,7 +225,7 @@ export function RealisticScene() {
   }, [devices.length, maximized]);
 
   if (!devices.length) {
-    return <div className="flex h-full items-center justify-center text-sm text-[#6b7789]">Load a lab to see it as real hardware.</div>;
+    return <div className="flex h-full items-center justify-center text-sm text-faint">Load a lab to see it as real hardware.</div>;
   }
 
   return (
@@ -255,20 +252,20 @@ export function RealisticScene() {
       {picker && <CableColorPicker connectionId={picker.id} x={Math.min(picker.x, (viewport.current?.clientWidth ?? 600) - 270)} y={picker.y} title={picker.title} onClose={() => setPicker(null)} />}
       {/* zoom controls */}
       <div data-overlay className="absolute bottom-3 right-3 z-30 flex items-center overflow-hidden rounded border border-edge bg-panel/90 text-[12px] shadow">
-        <button onClick={() => zoomAt(1 / 1.2)} className="px-2 py-1 text-[#c9d3de] hover:text-accent-2" title="Zoom out">
+        <button onClick={() => zoomAt(1 / 1.2)} className="px-2 py-1 text-fg2 hover:text-accent-2" title="Zoom out">
           −
         </button>
-        <span className="w-12 text-center font-mono text-[10px] text-[#8b98a5]">{Math.round(view.z * 100)}%</span>
-        <button onClick={() => zoomAt(1.2)} className="px-2 py-1 text-[#c9d3de] hover:text-accent-2" title="Zoom in">
+        <span className="w-12 text-center font-mono text-[10px] text-muted">{Math.round(view.z * 100)}%</span>
+        <button onClick={() => zoomAt(1.2)} className="px-2 py-1 text-fg2 hover:text-accent-2" title="Zoom in">
           +
         </button>
-        <button onClick={fit} className="border-l border-edge px-2 py-1 text-[11px] text-[#c9d3de] hover:text-accent-2" title="Fit everything">
+        <button onClick={fit} className="border-l border-edge px-2 py-1 text-[11px] text-fg2 hover:text-accent-2" title="Fit everything">
           Fit
         </button>
       </div>
       <div
         data-overlay
-        className="absolute bottom-3 left-3 z-30 flex h-6 w-6 cursor-help items-center justify-center rounded-full border border-edge bg-panel/80 text-[11px] text-[#8b98a5]"
+        className="absolute bottom-3 left-3 z-30 flex h-6 w-6 cursor-help items-center justify-center rounded-full border border-edge bg-panel/80 text-[11px] text-muted"
         title="Drag the background to pan · scroll to zoom · drag a unit / PC to rearrange · click a device to select it (the terminal follows) · click a cable to colour it"
         aria-label="How to use this view"
       >
@@ -280,7 +277,7 @@ export function RealisticScene() {
           p={player}
           extra={
             route.length > 0 && (
-              <button onClick={() => setShowRoute(!showRoute)} className={`shrink-0 rounded border px-1.5 ${showRoute ? "border-accent-2/60 text-accent-2" : "border-edge text-[#8b98a5]"}`} title="Show / hide the route of the last command">
+              <button onClick={() => setShowRoute(!showRoute)} className={`shrink-0 rounded border px-1.5 ${showRoute ? "border-accent-2/60 text-accent-2" : "border-edge text-muted"}`} title="Show / hide the route of the last command">
                 route
               </button>
             )
@@ -288,13 +285,13 @@ export function RealisticScene() {
         />
         {showRoute && route.length > 0 && (
           <div className="mt-1 max-w-full rounded-md border border-edge bg-panel/90 px-2.5 py-1 text-[10.5px] shadow">
-            <div className="mb-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#5f6b7a]">Route (numbers on the cables = order of first use)</div>
+            <div className="mb-0.5 text-[9px] font-semibold uppercase tracking-wide text-faint">Route (numbers on the cables = order of first use)</div>
             {route.map((r) => (
               <div key={r.label} className="flex gap-2">
                 <span className="w-24 shrink-0 font-semibold" style={{ color: r.color }}>
                   {r.label}
                 </span>
-                <span className="truncate font-mono text-[#c9d3de]" title={r.paths.join("  ·  ")}>
+                <span className="truncate font-mono text-fg2" title={r.paths.join("  ·  ")}>
                   {r.paths.join("  ·  ")}
                 </span>
               </div>
@@ -302,22 +299,6 @@ export function RealisticScene() {
           </div>
         )}
       </div>
-      {/* configuration changes (top-right, under the full-screen button) */}
-      <button
-        data-overlay
-        onClick={() => setShowChanges(!showChanges)}
-        className={`absolute right-3 top-11 z-30 flex items-center gap-1 rounded border px-2 py-1 text-[11px] shadow ${showChanges ? "border-accent-2 bg-accent-2/15 text-accent-2" : "border-edge bg-panel/90 text-[#8b98a5] hover:border-accent-2 hover:text-accent-2"}`}
-        title="Configuration changes made in this session"
-        data-testid="config-changes-btn"
-      >
-        ⚙ Config Changes
-        {changeCount > 0 && <span className="rounded bg-accent-2/25 px-1 text-[10px] text-accent-2">{changeCount}</span>}
-      </button>
-      {showChanges && (
-        <div onWheel={(e) => e.stopPropagation()}>
-          <ConfigChangesPanel onClose={() => setShowChanges(false)} />
-        </div>
-      )}
       <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
       <div ref={wrap} className="relative flex min-w-max flex-col items-center gap-6 px-10 pb-10 pt-12">
         {/* rack */}
@@ -441,9 +422,9 @@ function RackUnit({ device, unit, active, onOpen, focus }: { device: Device; uni
   const up = ports.filter((p) => p.oper === "up").length;
   return (
     <div className="flex items-center gap-2">
-      <div className="w-14 text-right font-mono text-[9px] leading-tight text-[#6b7789]">
+      <div className="w-14 text-right font-mono text-[9px] leading-tight text-faint">
         {kind === "internet" ? "shelf" : `U${unit}`}
-        <div className="text-[10px] font-semibold text-[#c9d3de]">{device.name}</div>
+        <div className="text-[10px] font-semibold text-fg2">{device.name}</div>
       </div>
       <div data-dev={device.id} className="sw-box cursor-pointer transition hover:brightness-110" style={{ width: W * s, height: H * s, transformStyle: "flat", outline: focus ? `2px solid ${focus}` : undefined, outlineOffset: 3 }} onClick={onOpen} title={`${device.name} — ${up}/${ports.length} links up · click to select it`}>
         <div style={{ width: W, height: H, transform: `scale(${s})`, transformOrigin: "top left" }}>

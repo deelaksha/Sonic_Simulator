@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
+import { Cpu, Trash2 } from "lucide-react";
+import { deviceVisual } from "../topology/deviceIcons";
 import { useLabStore } from "@/lib/store/lab-store";
 import { chassisKind } from "@/lib/switch3d/model";
 import { Device, isHost, isRouter, isSwitch, findInterface } from "@/lib/models/device";
@@ -56,7 +58,7 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
   return (
     <div className="rounded-md border border-edge bg-panel-2 p-2.5">
       <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold text-[#e6edf3]">{iface.name}</span>
+        <span className="text-sm font-semibold text-fg">{iface.name}</span>
         <button
           onClick={() => setAdminState(device.id, iface.id, iface.adminState !== "up")}
           className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
@@ -74,8 +76,8 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
 
       {!isEditingMac ? (
         <div className="mt-1 flex items-center justify-between text-[10px]">
-          <span className="text-[#6b7789]">
-            MAC <span className="font-mono text-[#c9d3de]">{iface.mac}</span>
+          <span className="text-faint">
+            MAC <span className="font-mono text-fg2">{iface.mac}</span>
           </span>
           <button
             onClick={() => {
@@ -99,7 +101,7 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
                 setMacError(null);
               }}
               placeholder="02:00:00:11:22:33"
-              className="w-36 rounded border border-edge bg-panel px-1.5 py-0.5 font-mono text-[10px] text-[#e6edf3] outline-none focus:border-accent-2"
+              className="w-36 rounded border border-edge bg-panel px-1.5 py-0.5 font-mono text-[10px] text-fg outline-none focus:border-accent-2"
             />
             <button
               onClick={() => {
@@ -119,7 +121,7 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
                 setIsEditingMac(false);
                 setMacError(null);
               }}
-              className="rounded border border-edge px-1.5 py-0.5 text-[10px] text-[#8b98a5] hover:text-[#e6edf3]"
+              className="rounded border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:text-fg"
             >
               Cancel
             </button>
@@ -128,7 +130,7 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
         </div>
       )}
 
-      <div className="text-[10px] text-[#6b7789]">link → {peerLabel(network, iface)}</div>
+      <div className="text-[10px] text-faint">link → {peerLabel(network, iface)}</div>
 
       {isL3 && (
         <div className="mt-2">
@@ -139,7 +141,7 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
               placeholder="192.168.1.10"
               className="w-32 rounded border border-edge bg-panel px-1.5 py-1 text-[11px] outline-none focus:border-accent-2"
             />
-            <span className="text-[#6b7789]">/</span>
+            <span className="text-faint">/</span>
             <input
               value={prefix}
               onChange={(e) => setPrefix(e.target.value)}
@@ -151,7 +153,7 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
             {current && (
               <button
                 onClick={() => clearInterfaceIp(device.id, iface.id, current.address)}
-                className="rounded border border-edge px-1.5 py-1 text-[11px] text-[#8b98a5] hover:text-red-300"
+                className="rounded border border-edge px-1.5 py-1 text-[11px] text-muted hover:text-red-300"
               >
                 Clear
               </button>
@@ -161,7 +163,7 @@ function InterfaceRow({ device, iface }: { device: Device; iface: NetInterface }
         </div>
       )}
       {isSwitch(device.type) && (
-        <div className="mt-1 text-[10px] text-[#6b7789]">
+        <div className="mt-1 text-[10px] text-faint">
           VLAN {iface.vlan.mode === "access" ? `access ${iface.vlan.accessVlan}` : `trunk (native ${iface.vlan.nativeVlan})`}
         </div>
       )}
@@ -175,10 +177,10 @@ function Table({ title, rows, empty }: { title: string; rows: string[]; empty: s
       <h3 className="panel-title mb-1">{title}</h3>
       <div className="rounded-md border border-edge bg-panel font-mono text-[11px]">
         {rows.length === 0 ? (
-          <div className="px-2 py-1.5 text-[#6b7789]">{empty}</div>
+          <div className="px-2 py-1.5 text-faint">{empty}</div>
         ) : (
           rows.map((r, i) => (
-            <div key={i} className="border-b border-edge/50 px-2 py-1 text-[#c9d3de] last:border-0">
+            <div key={i} className="border-b border-edge/50 px-2 py-1 text-fg2 last:border-0">
               {r}
             </div>
           ))
@@ -189,17 +191,29 @@ function Table({ title, rows, empty }: { title: string; rows: string[]; empty: s
 }
 
 /** Opens the 3D hardware view (components/switch3d) for this device. */
-function OpenDeviceView({ deviceId }: { deviceId: string }) {
-  const open = useLabStore((s) => s.openDeviceView);
+/** Renames on Enter or when leaving the field: names must be unique, so a half-typed one may be refused. */
+function NameInput({ device }: { device: Device }) {
+  const [name, setName] = useState(device.name);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => setName(device.name), [device.name]);
+  const commit = () => {
+    if (name === device.name) return setError(null);
+    const r = useLabStore.getState().renameDevice(device.id, name);
+    setError(r.ok ? null : (r.error ?? "This name cannot be used"));
+    if (!r.ok) setName(device.name);
+  };
   return (
-    <button
-      onClick={() => open(deviceId)}
-      className="w-full rounded-md border border-accent-2/40 bg-accent-2/10 px-2.5 py-2 text-left text-[11px] text-accent-2 hover:bg-accent-2/20"
-      title="Also: double-click the switch on the canvas"
-    >
-      <span className="font-semibold">Open 3D hardware view</span>
-      <span className="block text-[10px] text-[#8b98a5]">Ports, LEDs, cables, what is inside, and live port data</span>
-    </button>
+    <>
+      <input
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        aria-label="Device name"
+        className="w-full rounded-md border border-edge bg-panel-2 px-2 py-1.5 text-sm font-semibold text-fg"
+      />
+      {error && <p role="alert" className="mt-1 text-[11px] text-red-300">{error}</p>}
+    </>
   );
 }
 
@@ -209,15 +223,15 @@ function DataplaneMode({ device }: { device: Device }) {
   const mode = (device.config.features?.["dataplane-mode"] as { mode?: string } | undefined)?.mode === "hardware" ? "hardware" : "vs";
   return (
     <div className="rounded-md border border-edge bg-panel-2 p-2.5">
-      <div className="text-[11px] font-semibold text-[#e6edf3]">Data plane</div>
+      <div className="text-[11px] font-semibold text-fg">Data plane</div>
       <div className="mt-1 flex overflow-hidden rounded border border-edge text-[11px]">
         {(["vs", "hardware"] as const).map((m) => (
-          <button key={m} onClick={() => setMode(device.id, m)} className={`flex-1 px-2 py-1 ${mode === m ? "bg-accent-2/20 text-accent-2" : "text-[#8b98a5] hover:text-[#e6edf3]"}`}>
+          <button key={m} onClick={() => setMode(device.id, m)} className={`flex-1 px-2 py-1 ${mode === m ? "bg-accent-2/20 text-accent-2" : "text-muted hover:text-fg"}`}>
             {m === "vs" ? "SONiC-VS (kernel)" : "Hardware ASIC"}
           </button>
         ))}
       </div>
-      <div className="mt-1 text-[10px] leading-relaxed text-[#6b7789]">
+      <div className="mt-1 text-[10px] leading-relaxed text-faint">
         {mode === "vs"
           ? "The Linux kernel forwards: tcpdump on EthernetN sees every frame."
           : "The ASIC forwards transit traffic: tcpdump on EthernetN only sees frames trapped to the CPU (ARP, LACP, BGP, OSPF, …) and frames the CPU sends."}
@@ -229,10 +243,9 @@ function DataplaneMode({ device }: { device: Device }) {
 export function DeviceConfigPanel() {
   const device = useLabStore((s) => (s.selectedDeviceId ? s.network.devices[s.selectedDeviceId] : undefined));
   const network = useLabStore((s) => s.network);
-  const renameDevice = useLabStore((s) => s.renameDevice);
   const setDefaultGateway = useLabStore((s) => s.setDefaultGateway);
   const removeDevice = useLabStore((s) => s.removeDevice);
-  const openTerminal = useLabStore((s) => s.openTerminal);
+  const openDeviceView = useLabStore((s) => s.openDeviceView);
 
   const [gw, setGw] = useState("");
   const [configViewerOpen, setConfigViewerOpen] = useState(false);
@@ -248,7 +261,7 @@ export function DeviceConfigPanel() {
     if (!name) return;
     try {
       await saveSwitchSnapshot(device, name);
-      setSnapshotSavedMsg("Snapshot saved successfully!");
+      setSnapshotSavedMsg("Saved. You find it in My labs › Saved switch configurations.");
       setTimeout(() => setSnapshotSavedMsg(null), 2500);
     } catch {
       alert("Failed to save snapshot.");
@@ -256,7 +269,7 @@ export function DeviceConfigPanel() {
   };
 
   if (!device) {
-    return <div className="p-4 text-sm text-[#6b7789]">Select a device to configure it.</div>;
+    return <div className="p-4 text-sm text-faint">Select a device to configure it.</div>;
   }
 
   const routeRows = device.routingTable.map((r) => formatRouteLine(device, r));
@@ -270,30 +283,22 @@ export function DeviceConfigPanel() {
 
   return (
     <div className="flex flex-col gap-3 p-3">
-      <div className="flex items-center gap-2">
-        <input
-          value={device.name}
-          onChange={(e) => renameDevice(device.id, e.target.value)}
-          className="min-w-0 flex-1 rounded border border-edge bg-panel px-2 py-1 text-sm font-semibold outline-none focus:border-accent-2"
-        />
-        <button
-          onClick={() => removeDevice(device.id)}
-          className="rounded border border-edge px-2 py-1 text-[11px] text-[#8b98a5] hover:border-danger hover:text-red-300"
-        >
-          Delete
-        </button>
+      <div>
+        <NameInput key={device.id} device={device} />
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <span className="mr-auto text-[11px] text-muted">
+            {deviceVisual(device.type).label} · {device.interfaces.length} port{device.interfaces.length === 1 ? "" : "s"}
+          </span>
+          {chassisKind(device.type) && (
+            <button onClick={() => openDeviceView(device.id)} className="btn flex items-center gap-1 !px-2 !py-1 text-[11px]" title="Ports, LEDs, what is inside, and live port data (or double-click the device)">
+              <Cpu size={13} /> Hardware
+            </button>
+          )}
+          <button onClick={() => removeDevice(device.id)} className="btn flex items-center gap-1 !px-2 !py-1 text-[11px] hover:!border-danger hover:text-red-300">
+            <Trash2 size={13} /> Delete
+          </button>
+        </div>
       </div>
-      <div className="-mt-1 text-[11px] text-[#6b7789]">
-        {device.type} · {device.interfaces.length} port{device.interfaces.length === 1 ? "" : "s"}
-      </div>
-
-      <button onClick={openTerminal} className="btn-primary flex items-center gap-2">
-        <span>⌨</span> Open terminal for {device.name}
-      </button>
-      <p className="-mt-1.5 text-[10px] text-[#5f6b7a]">
-        The terminal is the bottom panel and follows the selected device — run{" "}
-        <code className="text-accent-2">ping</code>, <code className="text-accent-2">ip addr</code>, etc.
-      </p>
 
       {/* port map (§33) */}
       <div className="flex flex-wrap gap-1">
@@ -312,36 +317,29 @@ export function DeviceConfigPanel() {
         ))}
       </div>
 
-      {chassisKind(device.type) && <OpenDeviceView deviceId={device.id} />}
       {isSwitch(device.type) && <DataplaneMode device={device} />}
 
       {isSwitch(device.type) && (
         <div className="rounded-md border border-edge bg-panel-2 p-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-[#e6edf3]">Switch Database &amp; Config</span>
-            <span className="rounded bg-accent-2/15 px-1.5 py-0.5 text-[10px] text-accent-2 font-mono">
-              SONiC
-            </span>
-          </div>
-          <div className="mt-1 text-[10px] text-[#6b7789]">
-            VLANs, interfaces, and CONFIG_DB features are saved and synced with your database sessions.
+            <span className="text-[11px] font-semibold text-fg">Configuration</span>
           </div>
           <div className="mt-2 flex gap-1.5">
             <button
               onClick={() => setConfigViewerOpen(true)}
-              className="flex-1 rounded border border-edge bg-panel px-2 py-1 text-[11px] font-medium text-[#e6edf3] hover:border-accent-2 hover:text-accent-2 transition-colors"
+              className="flex-1 rounded border border-edge bg-panel px-2 py-1 text-[11px] font-medium text-fg hover:border-accent-2 hover:text-accent-2 transition-colors"
             >
-              🔍 View Full Config
+              Show running config
             </button>
             <button
               onClick={handleSnapshot}
-              className="rounded border border-edge bg-panel px-2.5 py-1 text-[11px] text-[#8b98a5] hover:border-accent-2 hover:text-[#e6edf3] transition-colors"
+              className="rounded border border-edge bg-panel px-2.5 py-1 text-[11px] text-muted hover:border-accent-2 hover:text-fg transition-colors"
             >
-              💾 Snapshot
+              Save a copy
             </button>
           </div>
           {snapshotSavedMsg && (
-            <div className="mt-1.5 text-[10px] text-green-400 font-medium">✓ {snapshotSavedMsg}</div>
+            <div className="mt-1.5 text-[10px] text-green-400 font-medium">{snapshotSavedMsg}</div>
           )}
         </div>
       )}
@@ -385,7 +383,7 @@ export function DeviceConfigPanel() {
         <Table title="MAC address table" rows={macRows} empty="(nothing learned yet)" />
       )}
 
-      <p className="text-[10px] leading-relaxed text-[#5f6b7a]">
+      <p className="text-[10px] leading-relaxed text-faint">
         Everything here is the same state the terminal and packet engine use. Change an IP and
         <code className="mx-1 text-accent-2">ip addr</code> updates too. {network.connections.length} cable
         {network.connections.length === 1 ? "" : "s"} in this lab.

@@ -45,13 +45,13 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
           {kind === "switch" ? String(p.label).padStart(2, "0") : p.name}
         </div>
         <div className="mr-auto">
-          <div className="text-[13px] font-semibold text-[#e6edf3]">
-            {p.name} <span className="font-normal text-[#6b7789]">· {p.kind === "sfp" ? `SFP cage (${p.speedLabel})` : `RJ45 (${p.speedLabel})`}</span>
+          <div className="text-[13px] font-semibold text-fg">
+            {p.name} <span className="font-normal text-faint">· {p.kind === "sfp" ? `SFP cage (${p.speedLabel})` : `RJ45 (${p.speedLabel})`}</span>
           </div>
-          <div className="text-[11px] text-[#8b98a5]">{p.peer ? `Cable to ${p.peer.deviceName} ${p.peer.ifName} (${p.peer.deviceType})` : "Nothing plugged in"}</div>
+          <div className="text-[11px] text-muted">{p.peer ? `Cable to ${p.peer.deviceName} ${p.peer.ifName} (${p.peer.deviceType})` : "Nothing plugged in"}</div>
         </div>
         <span className={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold ${status[1]}`}>{status[0]}</span>
-        <button onClick={() => setAdmin(p.admin === "up")} className="rounded border border-edge px-2 py-1 text-[11px] text-[#c9d3de] hover:border-accent-2 hover:text-accent-2" title="Applied with the device's CLI (see the terminal)">
+        <button onClick={() => setAdmin(p.admin === "up")} className="rounded border border-edge px-2 py-1 text-[11px] text-fg2 hover:border-accent-2 hover:text-accent-2" title="Applied with the device's CLI (see the terminal)">
           {kind === "switch" ? (p.admin === "up" ? "shutdown" : "no shutdown") : p.admin === "up" ? "link down" : "link up"}
         </button>
         {p.peer?.connectionId && (
@@ -60,7 +60,7 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
               if (sound) click(false);
               disconnect(p.peer!.connectionId!);
             }}
-            className="rounded border border-edge px-2 py-1 text-[11px] text-[#c9d3de] hover:border-danger hover:text-red-300"
+            className="rounded border border-edge px-2 py-1 text-[11px] text-fg2 hover:border-danger hover:text-red-300"
           >
             Unplug
           </button>
@@ -79,7 +79,7 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
       </div>
       {p.peer?.connectionId && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-[#5f6b7a]">Cable colour</span>
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-faint">Cable colour</span>
           <CableSwatches connectionId={p.peer.connectionId} />
         </div>
       )}
@@ -87,7 +87,7 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
       <div className="mt-1 grid grid-cols-1 gap-3 md:grid-cols-2">
         <div>
           <Heading>Counters{kind === "switch" ? " (show interfaces counters)" : " (ip -s link)"}</Heading>
-          <table className="w-full font-mono text-[11px] text-[#c9d3de]">
+          <table className="w-full font-mono text-[11px] text-fg2">
             <tbody>
               {(
                 [
@@ -99,7 +99,7 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
                   ["mcast", p.stats.rxMulticast ?? 0, p.stats.txMulticast ?? 0],
                 ] as const
               ).map((r, i) => (
-                <tr key={i} className={i === 0 ? "text-[#5f6b7a]" : ""}>
+                <tr key={i} className={i === 0 ? "text-faint" : ""}>
                   <td className="pr-3">{r[0]}</td>
                   <td className="pr-3 text-right">{r[1]}</td>
                   <td className="text-right">{r[2]}</td>
@@ -118,7 +118,7 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
                   </div>
                 ))
               ) : (
-                <div className="text-[11px] text-[#6b7789]">No drops on this port.</div>
+                <div className="text-[11px] text-faint">No drops on this port.</div>
               )}
             </>
           )}
@@ -128,14 +128,14 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
           {frames.length ? (
             <div className="space-y-0.5">
               {frames.map((f, i) => (
-                <div key={i} className="truncate font-mono text-[10.5px] text-[#c9d3de]" title={f.frame.meta.summary}>
+                <div key={i} className="truncate font-mono text-[10.5px] text-fg2" title={f.frame.meta.summary}>
                   <span className={f.dir === "rx" ? "text-emerald-400" : "text-sky-400"}>{f.dir === "rx" ? "← in " : "→ out"}</span>
                   {f.trapped && <span className="text-violet-300"> [to CPU]</span>} {f.frame.meta.summary}
                 </div>
               ))}
             </div>
           ) : (
-            <div className="text-[11px] text-[#6b7789]">No traffic captured yet — try a ping across this port.</div>
+            <div className="text-[11px] text-faint">No traffic captured yet — try a ping across this port.</div>
           )}
         </div>
       </div>
@@ -146,8 +146,8 @@ export function PortInspector({ device, kind, port: p, sound }: { device: Device
 export function CpuPanel({ cpu }: { cpu: CpuView }) {
   return (
     <div className="rounded-xl border border-edge bg-panel-2 p-3">
-      <div className="text-[13px] font-semibold text-[#e6edf3]">CPU &amp; control plane</div>
-      <div className="mt-0.5 text-[11px] leading-snug text-[#8b98a5]">
+      <div className="text-[13px] font-semibold text-fg">CPU &amp; control plane</div>
+      <div className="mt-0.5 text-[11px] leading-snug text-muted">
         The ASIC forwards transit traffic by itself. Only control traffic (ARP, LACP, LLDP, OSPF, BGP, BFD, pings to the switch, TTL expiry) is trapped over PCIe to the CPU, into a CPU queue that CoPP polices.
       </div>
       <div className="mt-2 grid grid-cols-3 gap-2">
@@ -159,15 +159,15 @@ export function CpuPanel({ cpu }: { cpu: CpuView }) {
       {cpu.groups.length ? (
         <Table head={["group", "queue", "pkts", "dropped"]} rows={cpu.groups.map((g) => [g.group, g.queue, g.pkts, g.dropPkts])} />
       ) : (
-        <div className="text-[11px] text-[#6b7789]">Nothing trapped yet.</div>
+        <div className="text-[11px] text-faint">Nothing trapped yet.</div>
       )}
       <Heading>Containers (show feature status · docker ps)</Heading>
       <div className="grid grid-cols-2 gap-1">
         {cpu.containers.map((c) => (
           <div key={c.name} className="flex items-center gap-1.5 text-[11px]" title={c.processes.join(", ")}>
             <span className={`h-1.5 w-1.5 rounded-full ${c.state.includes("enabled") ? "bg-emerald-400" : "bg-slate-600"}`} />
-            <span className="text-[#c9d3de]">{c.name}</span>
-            <span className="truncate text-[#5f6b7a]">{c.processes.filter((p) => p !== "supervisord").slice(0, 2).join(", ")}</span>
+            <span className="text-fg2">{c.name}</span>
+            <span className="truncate text-faint">{c.processes.filter((p) => p !== "supervisord").slice(0, 2).join(", ")}</span>
           </div>
         ))}
       </div>
@@ -179,8 +179,8 @@ export function RouterPanel({ routes, arp }: { routes: RouteRow[]; arp: HostView
   const byType = routes.reduce<Record<string, number>>((m, r) => ((m[r.type] = (m[r.type] ?? 0) + 1), m), {});
   return (
     <div className="rounded-xl border border-edge bg-panel-2 p-3">
-      <div className="text-[13px] font-semibold text-[#e6edf3]">Route processor</div>
-      <div className="mt-0.5 text-[11px] leading-snug text-[#8b98a5]">
+      <div className="text-[13px] font-semibold text-fg">Route processor</div>
+      <div className="mt-0.5 text-[11px] leading-snug text-muted">
         A software router: every packet goes up to the CPU, which looks up the destination in the routing table (longest prefix wins), resolves the next hop with ARP, decrements the TTL and sends it out.
       </div>
       <div className="mt-2 grid grid-cols-3 gap-2">
@@ -204,8 +204,8 @@ export const INTERNET_INTRO =
 export function HostPanel({ host, title = "Operating system", intro = HOST_INTRO }: { host: HostView; title?: string; intro?: string }) {
   return (
     <div className="rounded-xl border border-edge bg-panel-2 p-3">
-      <div className="text-[13px] font-semibold text-[#e6edf3]">{title}</div>
-      <div className="mt-0.5 text-[11px] leading-snug text-[#8b98a5]">{intro}</div>
+      <div className="text-[13px] font-semibold text-fg">{title}</div>
+      <div className="mt-0.5 text-[11px] leading-snug text-muted">{intro}</div>
       <div className="mt-2 grid grid-cols-2 gap-2">
         <Fact k="Addresses (ip addr)" v={host.addresses.join(", ") || "—"} />
         <Fact k="Default gateway" v={host.gateway ?? "—"} />
@@ -214,7 +214,7 @@ export function HostPanel({ host, title = "Operating system", intro = HOST_INTRO
       {host.arp.length ? (
         <Table head={["address", "mac", "dev", "state"]} rows={host.arp.map((a) => [a.ip, a.mac, a.dev, a.state])} />
       ) : (
-        <div className="text-[11px] text-[#6b7789]">Empty — it fills when the host talks to a neighbour.</div>
+        <div className="text-[11px] text-faint">Empty — it fills when the host talks to a neighbour.</div>
       )}
       <Heading>Routes (ip route)</Heading>
       <Table head={["destination", "via", "dev"]} rows={host.routes.map((r) => [r.dest, r.via, r.dev])} />
@@ -222,7 +222,7 @@ export function HostPanel({ host, title = "Operating system", intro = HOST_INTRO
       {host.sockets.length ? (
         <Table head={["proto", "state", "local", "peer", "process"]} rows={host.sockets.map((s) => [s.netid, s.state, s.local, s.peer, s.process])} />
       ) : (
-        <div className="text-[11px] text-[#6b7789]">No listening sockets or connections.</div>
+        <div className="text-[11px] text-faint">No listening sockets or connections.</div>
       )}
     </div>
   );
@@ -230,9 +230,9 @@ export function HostPanel({ host, title = "Operating system", intro = HOST_INTRO
 
 function Table({ head, rows }: { head: string[]; rows: (string | number)[][] }) {
   return (
-    <table className="w-full font-mono text-[11px] text-[#c9d3de]">
+    <table className="w-full font-mono text-[11px] text-fg2">
       <tbody>
-        <tr className="text-[#5f6b7a]">
+        <tr className="text-faint">
           {head.map((h) => (
             <td key={h} className="pr-2">
               {h}

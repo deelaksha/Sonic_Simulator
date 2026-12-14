@@ -6,6 +6,8 @@
  * so switching PCs preserves each device's session.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Maximize2, TerminalSquare } from "lucide-react";
+import { Empty } from "@/components/ui/kit";
 import { useLabStore, TerminalLine } from "@/lib/store/lab-store";
 import { commandNames, resolveCommand, LineKind } from "@/lib/commands";
 import { cliModeFor, cliPrompt } from "@/lib/commands/sonic-cli";
@@ -30,10 +32,10 @@ function literalQuestionMark(input: string): boolean {
 
 const OUT_CLASS: Record<string, string> = {
   error: "text-red-400",
-  muted: "text-[#6b7789]",
+  muted: "text-faint",
   success: "text-green-400",
   heading: "text-accent-2 font-semibold",
-  normal: "text-[#c9d3de]",
+  normal: "text-fg2",
 };
 
 function commonPrefix(items: string[]): string {
@@ -53,8 +55,8 @@ function InputLine({ text }: { text: string }) {
       <>
         <span className="text-green-400">{text.slice(0, i)}</span>
         <span className="text-sky-400">:~</span>
-        <span className="text-[#8b98a5]">$</span>
-        <span className="text-[#e6edf3]">{text.slice(i + 3)}</span>
+        <span className="text-muted">$</span>
+        <span className="text-fg">{text.slice(i + 3)}</span>
       </>
     );
   }
@@ -64,7 +66,7 @@ function InputLine({ text }: { text: string }) {
     return (
       <>
         <span className="text-green-400">{text.slice(0, h + 1)}</span>
-        <span className="text-[#e6edf3]">{text.slice(h + 1)}</span>
+        <span className="text-fg">{text.slice(h + 1)}</span>
       </>
     );
   }
@@ -173,14 +175,14 @@ export function Terminal() {
     [appendTerminal],
   );
 
-  const submit = useCallback(() => {
+  /** Run one line. The mode is read from the store: in a multi-line paste every line can change it. */
+  const runLine = useCallback((raw: string, stream: boolean) => {
     if (!selectedDeviceId) return;
-    const raw = input;
     const trimmed = raw.trim();
-    appendTerminal(selectedDeviceId, [{ text: `${promptText} ${raw}`, kind: "input" }]);
-    setInput("");
-    setCursor(0);
-    setHistIndex(-1);
+    const now = useLabStore.getState();
+    const stack = cliModeFor(now.network.devices[selectedDeviceId], now.cliMode[selectedDeviceId]);
+    const modal = stack.length > 0;
+    appendTerminal(selectedDeviceId, [{ text: `${modal ? cliPrompt(stack, user) : bashPrompt} ${raw}`, kind: "input" }]);
     if (!trimmed) return;
 
     pushHistory(selectedDeviceId, trimmed);
@@ -219,14 +221,21 @@ export function Terminal() {
       return;
     }
     const entries: Entry[] = res.output.map((o) => ({ text: o.text, kind: "output", lineKind: o.kind }));
-    if (STREAM_CMDS.has(name) && entries.length > 0) {
+    if (stream && STREAM_CMDS.has(name) && entries.length > 0) {
       procRef.current = { deviceId: selectedDeviceId, remaining: entries, cancelled: false, timer: null };
       setRunning(true);
       stepStream();
     } else {
       appendTerminal(selectedDeviceId, entries);
     }
-  }, [selectedDeviceId, input, promptText, modal, appendTerminal, pushHistory, execCommand, clearScreen, stepStream]);
+  }, [selectedDeviceId, user, bashPrompt, appendTerminal, pushHistory, execCommand, clearScreen, stepStream]);
+
+  const submit = useCallback(() => {
+    setInput("");
+    setCursor(0);
+    setHistIndex(-1);
+    runLine(input, true);
+  }, [input, runLine]);
 
   const complete = useCallback(() => {
     if (!selectedDeviceId) return;
@@ -405,9 +414,13 @@ export function Terminal() {
 
   const onPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
       e.preventDefault();
-      const text = e.clipboardData.getData("text").replace(/[\r\n]+/g, " ");
-      setInput(input.slice(0, cursor) + text + input.slice(cursor));
-      setCursor(cursor + text.length);
+      if (running || capturing) return;
+      // Like a real terminal: every complete line runs, what follows the last line break stays to be edited.
+      const lines = (input.slice(0, cursor) + e.clipboardData.getData("text")).split(/\r\n|\r|\n/);
+      const rest = lines.pop()!;
+      lines.slice(0, 2000).forEach((l) => runLine(l, false));
+      setInput(rest + input.slice(cursor));
+      setCursor(rest.length);
   };
 
   const focusInput = () => {
@@ -417,9 +430,9 @@ export function Terminal() {
 
   if (!selectedDeviceId || !device) {
     return (
-      <div className="flex h-full items-center justify-center text-sm text-[#6b7789]">
-        Select a device to open its terminal.
-      </div>
+      <Empty icon={<TerminalSquare size={26} />} title="No terminal open">
+        Click a device to open its terminal.
+      </Empty>
     );
   }
 
@@ -428,21 +441,21 @@ export function Terminal() {
   const after = input.slice(cursor + 1);
 
   const rootClass = maximized
-    ? "fixed inset-0 z-[70] flex flex-col bg-[#0a0d12]"
-    : "relative flex h-full flex-col bg-[#0a0d12]";
+    ? "fixed inset-0 z-[70] flex flex-col bg-sunken"
+    : "relative flex h-full flex-col bg-sunken";
 
   return (
-    <div className={rootClass} onMouseUp={focusInput}>
+    <div className={rootClass} data-theme="dark" onMouseUp={focusInput}>
       {maximized && (
         <div className="flex items-center justify-between border-b border-edge px-3 py-1.5">
-          <span className="text-xs font-semibold uppercase tracking-wider text-[#8b98a5]">
+          <span className="text-xs font-semibold uppercase tracking-wider text-muted">
             Terminal — {device.name}
           </span>
           <button
             onClick={() => setMaximized(false)}
-            className="rounded border border-edge px-2 py-0.5 text-xs text-[#8b98a5] hover:border-accent-2 hover:text-accent-2"
+            className="rounded border border-edge px-2 py-0.5 text-xs text-muted hover:border-accent-2 hover:text-accent-2"
           >
-            ⤡ Restore (Esc)
+            Exit full screen (Esc)
           </button>
         </div>
       )}
@@ -451,9 +464,10 @@ export function Terminal() {
         <button
           onClick={() => setMaximized(true)}
           title="Full-screen terminal"
-          className="absolute right-2 top-1.5 z-10 rounded border border-edge bg-panel-2/80 px-1.5 py-0.5 text-[11px] text-[#8b98a5] hover:border-accent-2 hover:text-accent-2"
+          aria-label="Full-screen terminal"
+          className="absolute right-2 top-1.5 z-10 rounded border border-edge bg-panel-2/80 px-1.5 py-0.5 text-[11px] text-muted hover:border-accent-2 hover:text-accent-2"
         >
-          ⤢
+          <Maximize2 size={12} />
         </button>
       )}
 
@@ -467,21 +481,21 @@ export function Terminal() {
       >
         {sonic ? (
           <>
-            <div className="text-[#6b7789]">SONiC Software Version: SONiC-OS-networklab-sim</div>
-            <div className="text-[#6b7789]">
+            <div className="text-faint">SONiC Software Version: SONiC-OS-networklab-sim</div>
+            <div className="text-faint">
               eth0 (management): {mgmtIp ? `${mgmtIp.address}/${mgmtIp.prefix}` : "unconfigured"}
             </div>
-            <div className="text-[#6b7789]">
+            <div className="text-faint">
               sonic-cli — `configure terminal` to configure, `exit` for the bash shell.
             </div>
           </>
         ) : (
-          <div className="text-[#6b7789]">Linux networklab 6.1.0-networklab (tty1)</div>
+          <div className="text-faint">Linux networklab 6.1.0-networklab (tty1)</div>
         )}
-        <div className="mb-1 text-[#6b7789]">&nbsp;</div>
+        <div className="mb-1 text-faint">&nbsp;</div>
 
         {lines?.map((line: TerminalLine) => (
-          <div key={line.id} className="whitespace-pre-wrap break-all">
+          <div key={line.id} className="whitespace-pre-wrap break-all [content-visibility:auto] [contain-intrinsic-size:auto_20px]">
             {line.kind === "input" ? (
               <InputLine text={line.text} />
             ) : (
@@ -501,14 +515,14 @@ export function Terminal() {
               <>
                 <span className="text-green-400">{bashUser}</span>
                 <span className="text-sky-400">:~</span>
-                <span className="text-[#8b98a5]">$</span>{" "}
+                <span className="text-muted">$</span>{" "}
               </>
             )}
-            <span className="text-[#e6edf3]">{before}</span>
-            <span className={focused ? "term-cursor bg-accent-2 text-[#0a0d12]" : "bg-[#33404f] text-[#e6edf3]"}>
+            <span className="text-fg">{before}</span>
+            <span className={focused ? "term-cursor bg-accent-2 text-sunken" : "bg-[#33404f] text-fg"}>
               {at}
             </span>
-            <span className="text-[#e6edf3]">{after}</span>
+            <span className="text-fg">{after}</span>
           </div>
         )}
       </div>
@@ -521,8 +535,7 @@ export function Terminal() {
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         className="fixed -top-96 left-0 h-1 w-1 opacity-0"
-        aria-hidden
-        tabIndex={-1}
+        aria-label={`Terminal of ${device.name}`}
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}

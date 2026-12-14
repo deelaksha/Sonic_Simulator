@@ -31,9 +31,16 @@ instead of crashing the app.
 
 - The engine models packets as plain objects; it does not open sockets, touch OS
   routing tables, or read/write files.
-- Lab persistence is client-side only: **Export** downloads a JSON file the user
-  chose to save; **Import** reads a file the user chose to open. The app writes no
-  files on the server.
+- Topology labs are saved in the visitor's browser. Pressing **Save** (or making
+  a diagnosis link) also stores the lab in Firestore, under a random 80-bit
+  session ID. Whoever has the ID can read and change that copy, so treat it like
+  a password. Do not type real passwords into a lab.
+- `firestore.rules` allows reading a lab only by its ID and forbids listing all
+  labs. The rules take effect only after they are deployed
+  (`firebase deploy --only firestore:rules`).
+- Imported files are checked (size, number of devices, structure) before use.
+- The Virtual Hardware Lab (`server.ts`) writes its sessions to `SESSION_DIR`
+  and nowhere else.
 - The host's real interfaces, namespaces, and system config are never touched.
 
 ## Packet engine (Scapy in the browser)

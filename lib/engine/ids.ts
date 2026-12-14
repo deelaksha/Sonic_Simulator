@@ -17,3 +17,10 @@ export function resetIds(): void {
   frameSeq = 1;
   eventSeq = 1;
 }
+
+/** Keep ids unique when events made in another browser tab are shown here. */
+export const idCounters = (): [number, number] => [frameSeq, eventSeq];
+export function raiseIds([frames, events]: [number, number]): void {
+  frameSeq = Math.max(frameSeq, frames);
+  eventSeq = Math.max(eventSeq, events);
+}

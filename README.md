@@ -79,18 +79,17 @@ multi-device topology lab is still available at `/topology-lab`.
 ## Quick start
 
 ```bash
-cd /home/sonic-claude2/deelaksha/Neworking
-npm install          # already done in this workspace
+npm install
 npm run dev          # http://localhost:3000
 ```
 
 Then in the app:
 
-1. Click **Load sample lab** (PC1 — SW1 — PC2, pre-addressed).
-2. Click **PC1**, focus the terminal, run `ping 192.168.1.20`.
-3. Press **▶ Play** on the packet timeline and watch ARP → Ethernet → MAC
-   learning → switch forwarding → ICMP echo → reply.
-4. Click any timeline event to inspect the frame layer by layer.
+1. Open `/topology-lab`. The sample lab (PC1 — SW1 — PC2) is loaded.
+2. Click **PC1**, then type `ping 192.168.100.101` in its terminal.
+3. Watch ARP, the switch learning MAC addresses, and the echo request and reply.
+   Pause, step and replay with the buttons above the canvas.
+4. Click any line in **Packets** to follow that packet device by device.
 5. Try `ip neigh`, `ip route`, `tcpdump -i eth0 icmp`, then break something
    (wrong IP, `ip link set eth0 down`) and diagnose it.
 
@@ -100,9 +99,11 @@ Then in the app:
 npm run dev         # dev server
 npm run build       # production build
 npm run typecheck   # tsc --noEmit
+npm run lint        # eslint
 npm test            # vitest engine tests (MAC learning, ARP, routing, ICMP, VLAN)
 npm run sim         # headless PC1—SW1—PC2 ping driver (see the full event stream)
 npx tsx scripts/e2e-commands.ts   # headless terminal-command driver
+node scripts/e2e-topology.mjs     # browser tests of /topology-lab (needs Chrome, starts its own server)
 ```
 
 ## Documentation
@@ -114,8 +115,7 @@ npx tsx scripts/e2e-commands.ts   # headless terminal-command driver
 | [PACKET_MODEL.md](docs/PACKET_MODEL.md) | The layered `Frame` + inspector |
 | [PROTOCOLS.md](docs/PROTOCOLS.md) | Ethernet / ARP / IPv4 / ICMP + plugin API |
 | [COMMANDS.md](docs/COMMANDS.md) | Terminal command reference |
+| [DIAGNOSE_API.md](docs/DIAGNOSE_API.md) | Ask an API why a lab fails, and get a prompt to fix it |
 | [SECURITY.md](docs/SECURITY.md) | Why this is safe for public users |
 | [DEVELOPMENT.md](docs/DEVELOPMENT.md) | Working on the code |
 | [ROADMAP.md](docs/ROADMAP.md) | What's next (VLAN UI, DHCP, DNS, TCP, …) |
-
-All project files live strictly under `/home/sonic-claude2/deelaksha/Neworking/`.

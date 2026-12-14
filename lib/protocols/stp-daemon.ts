@@ -392,10 +392,33 @@ export function getStpBridgeOper(state: NetworkState, dev: Device): StpBridgeOpe
   );
 }
 
+/** Do the cables between switches form a loop? (Parallel links, LAG members included, count as one.) */
+function hasSwitchLoop(state: NetworkState): boolean {
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    while (parent.has(x)) x = parent.get(x)!;
+    return x;
+  };
+  for (const { a, b } of state.connections) {
+    const [da, db] = [state.devices[a.deviceId], state.devices[b.deviceId]];
+    if (!da || !db || !isSwitch(da.type) || !isSwitch(db.type)) continue;
+    const [ra, rb] = [find(da.id), find(db.id)];
+    if (ra === rb) return true;
+    parent.set(ra, rb);
+  }
+  return false;
+}
+
 /** Get the STP forwarding/blocking state of a port. Returns FORWARDING if STP not active. */
 export function getStpPortState(sw: Device, interfaceId: string, state?: NetworkState): StpPortState {
   if (!isSwitch(sw.type)) return "FORWARDING";
   if (!state) return "FORWARDING";
+  // Without a loop between switches nothing can be blocked, so the election (which looks at every
+  // port of the network, for every port of every flooded frame) is not needed.
+  const iface = sw.interfaces.find((i) => i.id === interfaceId);
+  if (iface && sw.state !== "down" && !hasSwitchLoop(state)) {
+    return isStpPort(sw, iface) && iface.adminState !== "up" ? "BLOCKING" : "FORWARDING";
+  }
   const bridgeOper = getStpBridgeOper(state, sw);
   const p = bridgeOper.ports[interfaceId];
   return p ? p.state : "FORWARDING";

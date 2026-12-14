@@ -2,9 +2,8 @@
  * Firebase initialization and configuration manager
  * Supports both environment variables (.env.local) and in-browser settings.
  */
-import { initializeApp, getApps, getApp, FirebaseApp } from "firebase/app";
-import { getFirestore, Firestore } from "firebase/firestore";
-import type { Analytics } from "firebase/analytics";
+import type { FirebaseApp } from "firebase/app";
+import type { Firestore } from "firebase/firestore";
 import { FirebaseConfigOptions } from "./types";
 import { getAppStorage } from "./storage-fallback";
 
@@ -38,6 +37,9 @@ export function getStoredFirebaseConfig(): FirebaseConfigOptions | null {
   return getEnvFirebaseConfig() || DEFAULT_FIREBASE_CONFIG;
 }
 
+/** The user entered their own Firebase project, so nobody else's data is in it. */
+export const usesOwnProject = () => !!getAppStorage().getItem(LOCAL_STORAGE_KEY);
+
 export function getEnvFirebaseConfig(): FirebaseConfigOptions | null {
   const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
   const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
@@ -65,68 +67,30 @@ export function saveStoredFirebaseConfig(config: FirebaseConfigOptions | null): 
   }
 }
 
-let appInstance: FirebaseApp | null = null;
-let dbInstance: Firestore | null = null;
-let currentConfigString: string | null = null;
-
 /** NEXT_PUBLIC_CLOUD=off keeps every lab in the browser (and the test suite away from the live database). */
 export const cloudDisabled = () => process.env.NEXT_PUBLIC_CLOUD === "off";
 
-export function getFirebaseApp(): FirebaseApp | null {
-  if (cloudDisabled()) return null;
-  const config = getStoredFirebaseConfig();
-  if (!config || !config.apiKey || !config.projectId) {
-    return null;
+/** Loaded on first use: the Firebase client is large, and a lab that stays in the browser never needs it. */
+export async function getFirestoreDb(): Promise<Firestore> {
+  const config = getStoredFirebaseConfig()!;
+  const [{ initializeApp, getApps }, { getFirestore }] = await Promise.all([import("firebase/app"), import("firebase/firestore")]);
+  // One app per project, so that changing the project in the settings works without a reload.
+  const name = `${config.projectId}/${config.apiKey}`;
+  let app = getApps().find((a) => a.name === name);
+  if (!app) {
+    app = initializeApp(config, name);
+    if (typeof window !== "undefined") void startAnalytics(app);
   }
-
-  const configKey = JSON.stringify(config);
-  if (appInstance && currentConfigString === configKey) {
-    return appInstance;
-  }
-
-  try {
-    const apps = getApps();
-    const app = apps.length > 0 && currentConfigString === configKey ? getApp() : initializeApp(config);
-    appInstance = app;
-    currentConfigString = configKey;
-    dbInstance = getFirestore(app);
-    if (typeof window !== "undefined") {
-      getFirebaseAnalytics().catch(() => {});
-    }
-    return app;
-  } catch (err) {
-    console.error("Firebase app initialization failed:", err);
-    return null;
-  }
+  return getFirestore(app);
 }
 
-let analyticsInstance: Analytics | null = null;
-
-export async function getFirebaseAnalytics(): Promise<Analytics | null> {
-  if (typeof window === "undefined") return null;
-  const app = getFirebaseApp();
-  if (!app) return null;
+async function startAnalytics(app: FirebaseApp): Promise<void> {
   try {
-    const { getAnalytics, isSupported } = await import("firebase/analytics");
-    if (await isSupported()) {
-      if (!analyticsInstance) {
-        analyticsInstance = getAnalytics(app);
-      }
-      return analyticsInstance;
-    }
+    const { initializeAnalytics, isSupported } = await import("firebase/analytics");
+    if (await isSupported()) initializeAnalytics(app);
   } catch (err) {
     console.debug("Firebase analytics not supported in current environment", err);
   }
-  return null;
-}
-
-export function getFirestoreDb(): Firestore | null {
-  const app = getFirebaseApp();
-  if (!app) return null;
-  if (!dbInstance) {
-    dbInstance = getFirestore(app);
-  }
-  return dbInstance;
 }
 
 export function isFirebaseConfigured(): boolean {

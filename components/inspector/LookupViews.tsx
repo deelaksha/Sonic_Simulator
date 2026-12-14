@@ -15,10 +15,10 @@ import { Frame, encapsulationStack } from "@/lib/models/packet";
 // --- small primitives ------------------------------------------------------
 
 function KV({ label, value, tone }: { label: string; value: string; tone?: "accent" | "warn" | "danger" }) {
-  const color = tone === "accent" ? "text-accent-2" : tone === "warn" ? "text-amber-400" : tone === "danger" ? "text-red-400" : "text-[#e6edf3]";
+  const color = tone === "accent" ? "text-accent-2" : tone === "warn" ? "text-amber-400" : tone === "danger" ? "text-red-400" : "text-fg";
   return (
     <div className="flex justify-between gap-3 py-0.5 text-[11.5px]">
-      <span className="text-[#8b98a5]">{label}</span>
+      <span className="text-muted">{label}</span>
       <span className={`text-right font-mono ${color}`}>{value}</span>
     </div>
   );
@@ -41,14 +41,14 @@ function Chip({ text, tone = "default" }: { text: string; tone?: "default" | "in
       ? "border-accent/60 text-accent-2"
       : tone === "out"
         ? "border-green-500/60 text-green-400"
-        : "border-edge text-[#c9d3de]";
+        : "border-edge text-fg2";
   return <span className={`rounded border px-1.5 py-0.5 font-mono text-[10.5px] ${cls}`}>{text}</span>;
 }
 
 function Why({ children }: { children: React.ReactNode }) {
   return (
-    <div className="rounded-md border border-edge bg-panel px-2.5 py-2 text-[11px] leading-relaxed text-[#8b98a5]">
-      <span className="font-semibold text-[#c9d3de]">Why? </span>
+    <div className="rounded-md border border-edge bg-panel px-2.5 py-2 text-[11px] leading-relaxed text-muted">
+      <span className="font-semibold text-fg2">Why? </span>
       {children}
     </div>
   );
@@ -66,8 +66,8 @@ export function MacLookupView({
   const isLearn = detail.kind === "mac-learn";
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="text-[12px] font-semibold text-[#e6edf3]">
-        🔀 Switch <span className="text-accent-2">{deviceName}</span> —{" "}
+      <div className="text-[12px] font-semibold text-fg">
+        Switch <span className="text-accent-2">{deviceName}</span> —{" "}
         {isLearn ? "Source MAC learning (L2)" : "Destination MAC lookup (L2)"}
       </div>
 
@@ -82,9 +82,9 @@ export function MacLookupView({
         <SectionCard title="Step — learn source">
           <div className="flex items-center gap-2 text-[11.5px]">
             <Chip text={detail.sourceMac} />
-            <span className="text-[#6b7789]">→</span>
+            <span className="text-faint">→</span>
             <Chip text={detail.ingressInterface} tone="in" />
-            <span className="text-[#6b7789]">·</span>
+            <span className="text-faint">·</span>
             <span className={detail.moved ? "text-amber-400" : "text-green-400"}>
               {detail.moved ? "MAC moved to new port" : "added to MAC table"}
             </span>
@@ -129,11 +129,11 @@ function MacTable({ rows }: { rows: MacLearnDetail["macTable"] }) {
   return (
     <SectionCard title="MAC address table">
       {rows.length === 0 ? (
-        <div className="text-[11px] text-[#6b7789]">(empty)</div>
+        <div className="text-[11px] text-faint">(empty)</div>
       ) : (
         <table className="w-full font-mono text-[11px]">
           <thead>
-            <tr className="text-left text-[10px] uppercase tracking-wide text-[#6b7789]">
+            <tr className="text-left text-[10px] uppercase tracking-wide text-faint">
               <th className="pb-1 font-medium">MAC address</th>
               <th className="pb-1 font-medium">Port</th>
               <th className="pb-1 font-medium">VLAN</th>
@@ -142,9 +142,9 @@ function MacTable({ rows }: { rows: MacLearnDetail["macTable"] }) {
           <tbody>
             {rows.map((r, i) => (
               <tr key={i} className={r.isNew ? "row-new" : ""}>
-                <td className="py-0.5 pr-2 text-[#e6edf3]">{r.mac}</td>
+                <td className="py-0.5 pr-2 text-fg">{r.mac}</td>
                 <td className="py-0.5 pr-2 text-accent-2">{r.port}</td>
-                <td className="py-0.5 text-[#8b98a5]">{r.vlan}</td>
+                <td className="py-0.5 text-muted">{r.vlan}</td>
               </tr>
             ))}
           </tbody>
@@ -159,24 +159,24 @@ function MacLookupResult({ detail }: { detail: MacLookupDetail }) {
   return (
     <SectionCard title="Lookup result">
       <div className="mb-1.5 flex items-center gap-2 text-[11.5px]">
-        <span className="text-[#8b98a5]">Looking for</span>
+        <span className="text-muted">Looking for</span>
         <Chip text={detail.destinationMac} />
-        <span className="text-[#6b7789]">→</span>
+        <span className="text-faint">→</span>
         <span className={found ? "font-semibold text-green-400" : "font-semibold text-amber-400"}>
           {found ? "FOUND" : detail.result === "unknown-unicast" ? "NOT FOUND" : detail.result.toUpperCase()}
         </span>
       </div>
       <div className="mb-1.5 flex items-center gap-1.5 text-[11px]">
-        <span className="text-[#8b98a5]">Action:</span>
+        <span className="text-muted">Action:</span>
         <span className={`font-semibold ${found ? "text-green-400" : "text-amber-400"}`}>
           {detail.action.toUpperCase()}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         <Chip text={detail.ingressInterface} tone="in" />
-        <span className="text-[#6b7789]">→</span>
+        <span className="text-faint">→</span>
         {detail.outputInterfaces.length === 0 ? (
-          <span className="text-[11px] text-[#6b7789]">(no eligible ports)</span>
+          <span className="text-[11px] text-faint">(no eligible ports)</span>
         ) : (
           detail.outputInterfaces.map((p) => <Chip key={p} text={p} tone="out" />)
         )}
@@ -198,21 +198,21 @@ export function RouteLookupView({
   const containing = detail.routingTable.filter((r) => r.contains).length;
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="text-[12px] font-semibold text-[#e6edf3]">
-        🧭 <span className="text-accent-2">{deviceName}</span> — Routing lookup (L3)
+      <div className="text-[12px] font-semibold text-fg">
+        <span className="text-accent-2">{deviceName}</span> — Routing lookup (L3)
       </div>
 
       <SectionCard title="Destination IP">
-        <div className="font-mono text-[13px] text-[#e6edf3]">{detail.destinationIp}</div>
+        <div className="font-mono text-[13px] text-fg">{detail.destinationIp}</div>
       </SectionCard>
 
       <SectionCard title="Routing table">
         {detail.routingTable.length === 0 ? (
-          <div className="text-[11px] text-[#6b7789]">(no routes)</div>
+          <div className="text-[11px] text-faint">(no routes)</div>
         ) : (
           <table className="w-full font-mono text-[11px]">
             <thead>
-              <tr className="text-left text-[10px] uppercase tracking-wide text-[#6b7789]">
+              <tr className="text-left text-[10px] uppercase tracking-wide text-faint">
                 <th className="pb-1 font-medium"> </th>
                 <th className="pb-1 font-medium">Destination</th>
                 <th className="pb-1 font-medium">Next hop</th>
@@ -231,17 +231,17 @@ export function RouteLookupView({
                       <span className="text-[#3a4453]">·</span>
                     )}
                   </td>
-                  <td className="py-0.5 pr-2 text-[#e6edf3]">
+                  <td className="py-0.5 pr-2 text-fg">
                     {r.destination}/{r.prefix}
                   </td>
-                  <td className="py-0.5 pr-2 text-[#8b98a5]">{r.nextHop ?? "connected"}</td>
+                  <td className="py-0.5 pr-2 text-muted">{r.nextHop ?? "connected"}</td>
                   <td className="py-0.5 text-accent-2">{r.iface}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-        <div className="mt-1.5 text-[10.5px] text-[#6b7789]">
+        <div className="mt-1.5 text-[10.5px] text-faint">
           ✓ = prefix contains the destination · ★ = longest-prefix winner
           {containing > 1 ? ` · ${containing} routes matched, most specific wins` : ""}
         </div>
@@ -294,21 +294,21 @@ export function ArpLookupView({
   const miss = detail.result === "miss";
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="text-[12px] font-semibold text-[#e6edf3]">
+      <div className="text-[12px] font-semibold text-fg">
         <span className="text-accent-2">{deviceName}</span> — ARP lookup (L2 ↔ L3)
       </div>
 
       <SectionCard title="Target IP">
-        <div className="font-mono text-[13px] text-[#e6edf3]">{detail.targetIp}</div>
+        <div className="font-mono text-[13px] text-fg">{detail.targetIp}</div>
       </SectionCard>
 
       <SectionCard title="ARP cache">
         {detail.arpTable.length === 0 ? (
-          <div className="text-[11px] text-[#6b7789]">(empty)</div>
+          <div className="text-[11px] text-faint">(empty)</div>
         ) : (
           <table className="w-full font-mono text-[11px]">
             <thead>
-              <tr className="text-left text-[10px] uppercase tracking-wide text-[#6b7789]">
+              <tr className="text-left text-[10px] uppercase tracking-wide text-faint">
                 <th className="pb-1 font-medium">IP address</th>
                 <th className="pb-1 font-medium">MAC address</th>
                 <th className="pb-1 font-medium">State</th>
@@ -317,7 +317,7 @@ export function ArpLookupView({
             <tbody>
               {detail.arpTable.map((r, i) => (
                 <tr key={i} className={r.matched ? "row-match" : ""}>
-                  <td className="py-0.5 pr-2 text-[#e6edf3]">{r.ip}</td>
+                  <td className="py-0.5 pr-2 text-fg">{r.ip}</td>
                   <td className="py-0.5 pr-2 text-accent-2">
                     {r.state === "incomplete" ? "—" : r.mac}
                   </td>
@@ -335,7 +335,7 @@ export function ArpLookupView({
         {miss ? (
           <div className="text-[11.5px]">
             <div className="font-semibold text-amber-400">ARP CACHE MISS</div>
-            <div className="mt-1 text-[#c9d3de]">
+            <div className="mt-1 text-fg2">
               {detail.targetIp} is not known → broadcasting{" "}
               <span className="font-mono text-accent-2">Who has {detail.targetIp}?</span>
             </div>
@@ -343,7 +343,7 @@ export function ArpLookupView({
         ) : (
           <div className="text-[11.5px]">
             <span className="font-semibold text-green-400">RESOLVED</span>
-            <span className="ml-2 font-mono text-[#c9d3de]">
+            <span className="ml-2 font-mono text-fg2">
               {detail.targetIp} is at {detail.resolvedMac}
             </span>
           </div>
@@ -371,10 +371,10 @@ export function EncapsulationView({ frame }: { frame: Frame }) {
       <div className="flex flex-col items-center gap-1">
         {stack.map((layer, i) => (
           <div key={i} className="flex flex-col items-center">
-            <span className="rounded border border-edge bg-panel px-3 py-1 text-[11px] text-[#e6edf3]">
+            <span className="rounded border border-edge bg-panel px-3 py-1 text-[11px] text-fg">
               {layer}
             </span>
-            {i < stack.length - 1 && <span className="text-[#6b7789]">↓</span>}
+            {i < stack.length - 1 && <span className="text-faint">↓</span>}
           </div>
         ))}
       </div>

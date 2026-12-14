@@ -4,7 +4,7 @@
  * whether the cause is the lab's configuration or the simulator itself.
  *
  * Pure: it works on a copy of the network, so it can run in the browser or in an
- * API route. Used by app/api/diagnose and components/cloud/DiagnoseModal.
+ * API route. Used by app/api/diagnose and components/shell/DiagnoseDialog.
  */
 import "../commands/sonic-cli/features";
 import { NetworkState } from "../models/topology";

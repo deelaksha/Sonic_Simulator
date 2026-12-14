@@ -21,7 +21,7 @@ export function OsiPanel({ active }: { active: number[] }) {
             <div
               key={l.n}
               className={`flex items-center gap-2 rounded px-2 py-1 text-[11px] ${
-                on ? "bg-accent-2/15 text-accent-2" : "text-[#5f6b7a]"
+                on ? "bg-accent-2/15 text-accent-2" : "text-faint"
               }`}
             >
               <span className="w-5 shrink-0 font-semibold">L{l.n}</span>
@@ -31,7 +31,7 @@ export function OsiPanel({ active }: { active: number[] }) {
           );
         })}
       </div>
-      <p className="px-1 text-[10px] leading-relaxed text-[#5f6b7a]">
+      <p className="px-1 text-[10px] leading-relaxed text-faint">
         Highlighted layers are involved in the selected event. Note: OSI layers 5/6 rarely map
         one-to-one onto real TCP/IP stacks.
       </p>

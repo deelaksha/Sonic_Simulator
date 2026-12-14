@@ -9,10 +9,11 @@
  * All data comes from the live simulated device (lib/switch3d/model.ts).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Volume2, VolumeX, X } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
 import { ChassisKind, activityOf, chassisKind, cpuView, hopUsesCpu, hostView, peerOf, portViews, routeRows } from "@/lib/switch3d/model";
-import { PacketCaption, usePacketPlayer } from "./packetPlayer";
+import { PacketToolbar, usePacketPlayer } from "./packetPlayer";
 import { CSS } from "./styles";
 import { Btn, Seg } from "./parts";
 import { FaceProps, InternetFace, PcRear, RouterFace, ServerRear, SwitchFace } from "./faces";
@@ -148,17 +149,17 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
   const stageH = Math.max(120, wanted * scale);
 
   return (
-    <div ref={rootRef} className={`absolute inset-0 z-40 flex flex-col overflow-hidden ${dark ? "bg-[#030406]" : "bg-[#0b0d11]"}`} role="dialog" aria-label={`${device.name} hardware view`}>
+    <div ref={rootRef} data-theme="dark" className={`absolute inset-0 z-40 text-fg flex flex-col overflow-hidden ${dark ? "bg-[#030406]" : "bg-[#0b0d11]"}`} role="dialog" aria-label={`${device.name} hardware view`}>
       <style>{CSS}</style>
       <div className="flex flex-wrap items-center gap-2 border-b border-edge px-4 py-2">
         <div className="mr-auto">
-          <div className="text-sm font-semibold text-[#e6edf3]">
+          <div className="text-sm font-semibold text-fg">
             {device.name}{" "}
             <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400">
               {linksUp}/{ports.length} links up
             </span>
           </div>
-          <div className="text-[11px] text-[#6b7789]">{KIND_LABEL[kind]} · live — click a port to inspect it</div>
+          <div className="text-[11px] text-faint">{KIND_LABEL[kind]} · live — click a port to inspect it</div>
         </div>
         <Seg
           value={shot}
@@ -177,19 +178,19 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
           </Btn>
         )}
         <Btn onClick={() => setSound(!sound)} title="Cable click sounds">
-          {sound ? "🔊" : "🔇"}
+          {sound ? <Volume2 size={13} /> : <VolumeX size={13} />}
         </Btn>
         <Btn onClick={() => setMaximized(!maximized)} title={maximized ? "Restore (Esc)" : "Full screen"}>
-          {maximized ? "⤡ Restore" : "⤢ Full screen"}
+          {maximized ? "Exit full screen" : "Full screen"}
         </Btn>
-        <Btn onClick={onClose} title="Close (Esc)">
-          ✕
+        <Btn onClick={onClose} title="Back to the lab (Esc)">
+          <X size={13} />
         </Btn>
       </div>
 
       {player.hops.length > 0 && (
-        <div className="absolute left-1/2 top-[64px] z-10 w-[min(760px,92%)] -translate-x-1/2">
-          <PacketCaption p={player} idleHint="" />
+        <div className="absolute left-1/2 top-[64px] z-10 flex max-w-[92%] -translate-x-1/2">
+          <PacketToolbar p={player} />
         </div>
       )}
       <div className="sw-stage relative flex shrink-0 items-center justify-center overflow-hidden" style={{ height: stageH }}>
@@ -223,8 +224,14 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
         </div>
       </div>
 
+      {shot === "inside" && (
+        <p className="border-y border-edge bg-panel px-4 py-1.5 text-[11px] text-muted">
+          This drawing explains the parts and the way of a packet through them. It is not the real board layout{kind === "switch" ? " or chip design: traffic between ports stays in the switching chip, and only packets for the switch itself go over PCIe to the CPU" : ""}.
+        </p>
+      )}
+
       <div className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-12">
-        <div className="lg:col-span-7">{selected ? <PortInspector device={device} kind={kind} port={selected} sound={sound} /> : <div className="text-[12px] text-[#6b7789]">This device has no network ports.</div>}</div>
+        <div className="lg:col-span-7">{selected ? <PortInspector device={device} kind={kind} port={selected} sound={sound} /> : <div className="text-[12px] text-faint">This device has no network ports.</div>}</div>
         <div className="lg:col-span-5">
           {kind === "switch" && cpu ? (
             <CpuPanel cpu={cpu} />

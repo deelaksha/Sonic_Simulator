@@ -6,7 +6,7 @@
 import { getEnvFirebaseConfig } from "../firebase/config";
 import type { LabInput } from "./index";
 
-export const SESSION_ID = /^session_[A-Za-z0-9_-]{1,80}$/;
+export { SESSION_ID } from "./session-id";
 
 type Value = {
   stringValue?: string;

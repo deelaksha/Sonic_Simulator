@@ -1,4 +1,5 @@
 "use client";
+import { X } from "lucide-react";
 import { useState, useEffect } from "react";
 import {
   getStoredFirebaseConfig,
@@ -7,7 +8,6 @@ import {
   getFirestoreDb,
 } from "@/lib/firebase/config";
 import { FirebaseConfigOptions } from "@/lib/firebase/types";
-import { collection, getDocs, limit, query } from "firebase/firestore";
 
 interface Props {
   open: boolean;
@@ -100,14 +100,9 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
 
     try {
       saveStoredFirebaseConfig(config);
-      const db = getFirestoreDb();
-      if (!db) {
-        throw new Error("Could not initialize Firestore with this configuration.");
-      }
-
-      // Quick test query to verify Firestore connectivity
-      const q = query(collection(db, "sonic_sessions"), limit(1));
-      await getDocs(q);
+      const { doc, getDoc } = await import("firebase/firestore");
+      // Reads one lab by ID, which is all the app needs (firestore.rules forbids listing them).
+      await getDoc(doc(await getFirestoreDb(), "sonic_sessions", "session_connection_test"));
 
       setStatusMessage({ type: "success", text: "Connected to Firebase Firestore successfully!" });
       setTesting(false);
@@ -141,31 +136,30 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
   const configured = isFirebaseConfigured();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
       <div className="relative w-full max-w-lg rounded-xl border border-edge bg-panel shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-edge px-5 py-3.5 bg-panel-2">
           <div className="flex items-center gap-2">
-            <span className="text-xl">🔥</span>
             <div>
-              <h2 className="text-sm font-semibold text-[#e6edf3]">Firebase Database Connection</h2>
-              <p className="text-[11px] text-[#8b98a5]">
+              <h2 className="text-sm font-semibold text-fg">Firebase Database Connection</h2>
+              <p className="text-[11px] text-muted">
                 Persist switch sessions &amp; configurations to Cloud Firestore
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="rounded p-1 text-[#8b98a5] hover:bg-panel hover:text-[#e6edf3] text-sm"
+            className="rounded p-1 text-muted hover:bg-panel hover:text-fg text-sm"
           >
-            ✕
+            <X size={16} />
           </button>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
           {/* Status Badge */}
-          <div className="flex items-center justify-between rounded-lg border border-edge bg-[#0a0d12] p-3">
+          <div className="flex items-center justify-between rounded-lg border border-edge bg-sunken p-3">
             <div className="flex items-center gap-2.5">
               <span
                 className={`h-2.5 w-2.5 rounded-full ${
@@ -173,10 +167,10 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
                 }`}
               />
               <div>
-                <div className="font-semibold text-[#e6edf3]">
+                <div className="font-semibold text-fg">
                   {configured ? "Firebase Configured" : "Not Connected to Firebase"}
                 </div>
-                <div className="text-[11px] text-[#6b7789]">
+                <div className="text-[11px] text-faint">
                   {configured
                     ? `Project: ${projectId || "Active"} · Sessions sync to Firestore`
                     : "Sessions currently saved to local storage cache"}
@@ -198,7 +192,7 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
             <button
               onClick={() => setRawMode(false)}
               className={`px-3 py-1 text-xs rounded ${
-                !rawMode ? "bg-accent-2/20 text-accent-2 font-semibold" : "text-[#8b98a5] hover:text-[#e6edf3]"
+                !rawMode ? "bg-accent-2/20 text-accent-2 font-semibold" : "text-muted hover:text-fg"
               }`}
             >
               Field by Field
@@ -206,7 +200,7 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
             <button
               onClick={() => setRawMode(true)}
               className={`px-3 py-1 text-xs rounded ${
-                rawMode ? "bg-accent-2/20 text-accent-2 font-semibold" : "text-[#8b98a5] hover:text-[#e6edf3]"
+                rawMode ? "bg-accent-2/20 text-accent-2 font-semibold" : "text-muted hover:text-fg"
               }`}
             >
               Paste Firebase Snippet
@@ -215,7 +209,7 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
 
           {rawMode ? (
             <div className="space-y-2">
-              <label className="block text-[11px] text-[#8b98a5]">
+              <label className="block text-[11px] text-muted">
                 Paste your <code className="text-accent-2">firebaseConfig</code> object from Firebase Console:
               </label>
               <textarea
@@ -223,7 +217,7 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
                 onChange={(e) => setPasteJson(e.target.value)}
                 rows={7}
                 placeholder={`const firebaseConfig = {\n  apiKey: "AIza...",\n  authDomain: "...",\n  projectId: "...",\n  appId: "..."\n};`}
-                className="w-full font-mono text-[11px] rounded border border-edge bg-[#0a0d12] p-2 text-[#e6edf3] outline-none focus:border-accent-2"
+                className="w-full font-mono text-[11px] rounded border border-edge bg-sunken p-2 text-fg outline-none focus:border-accent-2"
               />
               <button
                 type="button"
@@ -236,7 +230,7 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
           ) : (
             <div className="space-y-2.5">
               <div>
-                <label className="block mb-1 text-[11px] font-medium text-[#8b98a5]">
+                <label className="block mb-1 text-[11px] font-medium text-muted">
                   API Key <span className="text-red-400">*</span>
                 </label>
                 <input
@@ -244,13 +238,13 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   placeholder="AIzaSy..."
-                  className="w-full rounded border border-edge bg-[#0a0d12] px-2.5 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-accent-2"
+                  className="w-full rounded border border-edge bg-sunken px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent-2"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block mb-1 text-[11px] font-medium text-[#8b98a5]">
+                  <label className="block mb-1 text-[11px] font-medium text-muted">
                     Project ID <span className="text-red-400">*</span>
                   </label>
                   <input
@@ -258,40 +252,40 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
                     value={projectId}
                     onChange={(e) => setProjectId(e.target.value)}
                     placeholder="my-sonic-lab"
-                    className="w-full rounded border border-edge bg-[#0a0d12] px-2.5 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-accent-2"
+                    className="w-full rounded border border-edge bg-sunken px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent-2"
                   />
                 </div>
                 <div>
-                  <label className="block mb-1 text-[11px] font-medium text-[#8b98a5]">Auth Domain</label>
+                  <label className="block mb-1 text-[11px] font-medium text-muted">Auth Domain</label>
                   <input
                     type="text"
                     value={authDomain}
                     onChange={(e) => setAuthDomain(e.target.value)}
                     placeholder="my-sonic-lab.firebaseapp.com"
-                    className="w-full rounded border border-edge bg-[#0a0d12] px-2.5 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-accent-2"
+                    className="w-full rounded border border-edge bg-sunken px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent-2"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block mb-1 text-[11px] font-medium text-[#8b98a5]">Storage Bucket</label>
+                  <label className="block mb-1 text-[11px] font-medium text-muted">Storage Bucket</label>
                   <input
                     type="text"
                     value={storageBucket}
                     onChange={(e) => setStorageBucket(e.target.value)}
                     placeholder="my-sonic-lab.appspot.com"
-                    className="w-full rounded border border-edge bg-[#0a0d12] px-2.5 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-accent-2"
+                    className="w-full rounded border border-edge bg-sunken px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent-2"
                   />
                 </div>
                 <div>
-                  <label className="block mb-1 text-[11px] font-medium text-[#8b98a5]">App ID</label>
+                  <label className="block mb-1 text-[11px] font-medium text-muted">App ID</label>
                   <input
                     type="text"
                     value={appId}
                     onChange={(e) => setAppId(e.target.value)}
                     placeholder="1:123456789:web:abcdef"
-                    className="w-full rounded border border-edge bg-[#0a0d12] px-2.5 py-1.5 text-xs text-[#e6edf3] outline-none focus:border-accent-2"
+                    className="w-full rounded border border-edge bg-sunken px-2.5 py-1.5 text-xs text-fg outline-none focus:border-accent-2"
                   />
                 </div>
               </div>
@@ -312,8 +306,8 @@ export function FirebaseConfigModal({ open, onClose, onSaved }: Props) {
             </div>
           )}
 
-          <div className="rounded-lg border border-edge bg-[#0a0d12] p-3 text-[11px] text-[#6b7789] space-y-1">
-            <div className="font-semibold text-[#8b98a5]">Firebase Setup Guide:</div>
+          <div className="rounded-lg border border-edge bg-sunken p-3 text-[11px] text-faint space-y-1">
+            <div className="font-semibold text-muted">Firebase Setup Guide:</div>
             <ol className="list-decimal pl-4 space-y-0.5">
               <li>Open <span className="text-accent-2">console.firebase.google.com</span> and create a project</li>
               <li>Under Project Settings, add a <strong>Web App</strong> to get your credentials</li>

@@ -1,0 +1,21 @@
+rules_version = '2';
+
+// Labs have no login: whoever knows a lab's random session ID may use it.
+// Nobody may list the labs, so an ID cannot be found by looking.
+// Deploy with: firebase deploy --only firestore:rules
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /sonic_sessions/{id} {
+      allow get, delete: if true;
+      allow list: if false;
+      allow create, update: if id.matches('^session_[A-Za-z0-9_-]{1,80}$')
+        && request.resource.data.id == id
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 200;
+    }
+    // Everything else, also the old shared collection of switch configurations, is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

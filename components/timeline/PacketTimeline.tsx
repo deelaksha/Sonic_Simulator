@@ -1,7 +1,10 @@
 "use client";
-import { useEffect } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { SimEventType } from "@/lib/engine";
+import { packetHops } from "@/lib/switch3d/model";
+import { usePacketPlayer } from "@/components/switch3d/packetPlayer";
+import { Empty } from "@/components/ui/kit";
 
 const TYPE_COLOR: Partial<Record<SimEventType, string>> = {
   FRAME_SENT: "#64748b",
@@ -45,160 +48,85 @@ const TYPE_COLOR: Partial<Record<SimEventType, string>> = {
   DNS_RESPONSE: "#14b8a6",
   VRRP_MASTER: "#eab308",
   VRRP_FAILOVER: "#ef4444",
-  PING_RESULT: "#e6edf3",
+  PING_RESULT: "#64748b",
 };
 
-function Ctrl({ onClick, label, disabled }: { onClick: () => void; label: string; disabled?: boolean }) {
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      className="rounded border border-edge bg-panel-2 px-2 py-1 text-xs hover:border-accent-2 disabled:opacity-40"
-    >
-      {label}
-    </button>
-  );
-}
+/** Skips layout and paint of rows that are scrolled away: long runs stay fast. */
+const ROW = "flex w-full items-start gap-2 rounded px-2 py-1 text-left text-[11.5px] leading-snug [content-visibility:auto] [contain-intrinsic-size:auto_24px]";
 
-function ProtocolEvents() {
-  const events = useLabStore((s) => s.controlEvents);
-  const selectedEventId = useLabStore((s) => s.selectedEventId);
-  const selectEvent = useLabStore((s) => s.selectEvent);
-  if (!events.length) {
-    return <div className="p-3 text-[11.5px] text-[#6b7789]">No protocol packets yet — load an OSPF/BGP/BFD/LLDP lab and wait a few seconds.</div>;
-  }
-  return (
-    <div className="flex-1 overflow-y-auto px-2 py-1">
-      {events
-        .slice()
-        .reverse()
-        .map((e) => (
-          <button
-            key={e.id}
-            onClick={() => selectEvent(e.id)}
-            className={`flex w-full items-start gap-2 rounded px-2 py-1 text-left text-[11.5px] leading-snug ${e.id === selectedEventId ? "bg-panel-3" : "hover:bg-panel-2"}`}
-          >
-            <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: TYPE_COLOR[e.type] ?? "#64748b" }} />
-            <span className="text-[#c9d3de]">{e.message}</span>
-          </button>
-        ))}
-    </div>
-  );
-}
-
-function SourceToggle() {
-  const src = useLabStore((s) => s.timelineSource);
-  const setSrc = useLabStore((s) => s.setTimelineSource);
-  return (
-    <div className="flex overflow-hidden rounded border border-edge text-[11px]">
-      {(["commands", "protocols"] as const).map((v) => (
-        <button key={v} onClick={() => setSrc(v)} className={`px-2 py-0.5 ${src === v ? "bg-accent-2/20 text-accent-2" : "text-[#8b98a5] hover:text-[#e6edf3]"}`}>
-          {v === "commands" ? "Commands" : "Protocol traffic"}
-        </button>
-      ))}
-    </div>
-  );
-}
-
+/** What happened, in order. Playback is controlled on the canvas; the row of the hop being shown is marked here. */
 export function PacketTimeline() {
-  const src = useLabStore((s) => s.timelineSource);
-  if (src === "protocols") {
-    return (
-      <div className="flex h-full flex-col">
-        <div className="flex items-center gap-1.5 border-b border-edge px-3 py-1.5">
-          <SourceToggle />
-          <span className="ml-2 text-[11px] text-[#5f6b7a]">newest first · OSPF, BGP, BFD, LLDP, LACP, VRRP, ARP…</span>
-        </div>
-        <ProtocolEvents />
-      </div>
-    );
-  }
-  return <CommandTimeline />;
-}
-
-function CommandTimeline() {
-  const events = useLabStore((s) => s.events);
-  const { index, playing } = useLabStore((s) => s.playback);
+  const source = useLabStore((s) => s.timelineSource);
+  const setSource = useLabStore((s) => s.setTimelineSource);
+  const commands = useLabStore((s) => s.events);
+  const protocols = useLabStore((s) => s.controlEvents);
   const selectedEventId = useLabStore((s) => s.selectedEventId);
-  const setPlaybackIndex = useLabStore((s) => s.setPlaybackIndex);
-  const play = useLabStore((s) => s.play);
-  const pause = useLabStore((s) => s.pause);
-  const stepNext = useLabStore((s) => s.stepNext);
-  const stepPrev = useLabStore((s) => s.stepPrev);
-  const clearTimeline = useLabStore((s) => s.clearTimeline);
-  const selectEvent = useLabStore((s) => s.selectEvent);
+  const act = useLabStore.getState;
+  const { hop } = usePacketPlayer();
+  const [filter, setFilter] = useState<"all" | "packets" | "drops">("all");
+  const current = useRef<HTMLButtonElement>(null);
+  const own = source === "commands";
+  const rows = useMemo(() => {
+    const list = own ? commands : protocols.slice().reverse();
+    return filter === "all" ? list : list.filter((e) => (filter === "packets" ? e.type === "FRAME_SENT" : /DROPPED|UNREACHABLE|EXCEEDED/.test(e.type)));
+  }, [own, commands, protocols, filter]);
 
-  // auto-advance while playing
   useEffect(() => {
-    if (!playing) return;
-    if (index >= events.length) {
-      pause();
-      return;
-    }
-    const t = setTimeout(() => stepNext(), 550);
-    return () => clearTimeout(t);
-  }, [playing, index, events.length, stepNext, pause]);
-
-  if (events.length === 0) {
-    return (
-      <div className="flex h-full flex-col">
-        <div className="border-b border-edge px-3 py-1.5">
-          <SourceToggle />
-        </div>
-        <div className="flex flex-1 items-center justify-center text-sm text-[#6b7789]">
-          Run a command that generates traffic (e.g. <code className="mx-1 text-accent-2">ping</code>) to populate the packet timeline.
-        </div>
-      </div>
-    );
-  }
+    current.current?.scrollIntoView({ block: "nearest" }); // returns a promise in new browsers: not a clean-up function
+  }, [hop?.id]);
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-1.5 border-b border-edge px-3 py-1.5">
-        <SourceToggle />
-        <Ctrl onClick={stepPrev} label="⏮ Prev" disabled={index <= 0} />
-        {playing ? (
-          <Ctrl onClick={pause} label="⏸ Pause" />
-        ) : (
-          <Ctrl onClick={play} label="▶ Play" disabled={index >= events.length} />
+      <div className="flex items-center gap-1.5 border-b border-edge px-2 py-1.5 text-[11px]">
+        <select value={source} onChange={(e) => setSource(e.target.value as "commands" | "protocols")} className="rounded border border-edge bg-panel-2 px-1.5 py-1 text-fg" aria-label="Which packets">
+          <option value="commands">Last command</option>
+          <option value="protocols">Protocol traffic (newest first)</option>
+        </select>
+        <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)} className="rounded border border-edge bg-panel-2 px-1.5 py-1 text-fg" aria-label="Filter events">
+          <option value="all">All events</option>
+          <option value="packets">Packets sent</option>
+          <option value="drops">Drops only</option>
+        </select>
+        <span className="ml-auto tabular-nums text-muted">{rows.length}</span>
+        {own && commands.length > 0 && (
+          <button onClick={() => act().clearTimeline()} className="rounded px-1.5 py-1 text-muted hover:bg-panel-3 hover:text-fg">
+            Clear
+          </button>
         )}
-        <Ctrl onClick={stepNext} label="⏭ Next" disabled={index >= events.length} />
-        <div className="ml-2 text-xs text-[#8b98a5]">
-          {index}/{events.length}
+      </div>
+      {!rows.length ? (
+        <Empty title={filter !== "all" ? "Nothing matches this filter" : own ? "No packets yet" : "No protocol packets yet"}>
+          {own ? (
+            <>
+              Run a command that sends traffic, such as <code className="text-accent-2">ping</code>.
+            </>
+          ) : (
+            "ARP ageing, LLDP, STP, OSPF, BGP and the others send packets by themselves. Open a lab that uses one and wait a few seconds."
+          )}
+        </Empty>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto px-1 py-1" data-testid="timeline">
+          {rows.map((e) => {
+            const now = e.id === hop?.id;
+            return (
+              <button
+                key={e.id}
+                ref={now ? current : undefined}
+                onClick={() => {
+                  act().selectEvent(e.id);
+                  const i = own ? packetHops(commands).findIndex((h) => h.id === e.id) : -1;
+                  if (i >= 0) act().showPacketHop(i);
+                }}
+                className={`${ROW} ${now ? "bg-accent-2/15" : e.id === selectedEventId ? "bg-panel-3" : "hover:bg-panel-2"}`}
+              >
+                {own && <span className="w-12 shrink-0 tabular-nums text-faint">{e.timeMs} ms</span>}
+                <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: TYPE_COLOR[e.type] ?? "#64748b" }} />
+                <span className="text-fg2">{e.message}</span>
+              </button>
+            );
+          })}
         </div>
-        <button
-          onClick={clearTimeline}
-          className="ml-auto rounded border border-edge px-2 py-1 text-xs text-[#8b98a5] hover:border-danger hover:text-red-300"
-        >
-          Clear
-        </button>
-      </div>
-
-      <div className="flex-1 overflow-y-auto px-2 py-1">
-        {events.map((e, i) => {
-          const current = i === index - 1;
-          const selected = e.id === selectedEventId;
-          return (
-            <button
-              key={e.id}
-              onClick={() => {
-                setPlaybackIndex(i + 1);
-                selectEvent(e.id);
-              }}
-              className={`flex w-full items-start gap-2 rounded px-2 py-1 text-left text-[11.5px] leading-snug ${
-                current ? "bg-accent-2/10" : selected ? "bg-panel-3" : "hover:bg-panel-2"
-              }`}
-            >
-              <span className="w-12 shrink-0 tabular-nums text-[#5f6b7a]">{e.timeMs}ms</span>
-              <span
-                className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ background: TYPE_COLOR[e.type] ?? "#64748b" }}
-              />
-              <span className="text-[#c9d3de]">{e.message}</span>
-            </button>
-          );
-        })}
-      </div>
+      )}
     </div>
   );
 }

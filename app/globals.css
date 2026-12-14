@@ -2,7 +2,8 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
+:root,
+[data-theme="dark"] {
   color-scheme: dark;
   --canvas: 11 14 20;
   --panel: 15 20 25;
@@ -13,7 +14,7 @@
   --fg: 230 237 243;
   --fg2: 201 209 217;
   --muted: 139 152 165;
-  --faint: 95 107 122;
+  --faint: 124 137 153;
   --code: 165 214 255;
   --accent-2: 34 211 238;
 }
@@ -30,7 +31,7 @@
   --fg: 28 33 40;
   --fg2: 52 61 71;
   --muted: 87 96 106;
-  --faint: 125 135 146;
+  --faint: 101 111 122;
   --code: 9 105 218;
   --accent-2: 8 128 160;
 }
@@ -48,35 +49,35 @@
 
 @layer components {
   .btn {
-    @apply rounded-md border border-edge bg-panel-2 px-2.5 py-1.5 text-left text-sm text-[#e6edf3] transition-colors hover:border-accent-2 hover:bg-panel-3;
+    @apply rounded-md border border-edge bg-panel-2 px-2.5 py-1.5 text-left text-sm text-fg transition-colors hover:border-accent-2 hover:bg-panel-3;
   }
   .btn-primary {
     @apply rounded-md border border-accent/60 bg-accent/15 px-2.5 py-1.5 text-left text-sm font-semibold text-accent-2 transition-colors hover:bg-accent/25;
   }
   .panel-title {
-    @apply text-xs font-semibold uppercase tracking-wider text-[#8b98a5];
+    @apply text-xs font-semibold uppercase tracking-wider text-muted;
   }
 }
 
 html,
 body {
   height: 100%;
-  background: #0b0e14;
-  color: #e6edf3;
+  background: rgb(var(--canvas));
+  color: rgb(var(--fg));
   -webkit-font-smoothing: antialiased;
 }
 
 /* Thin scrollbars to match the tool aesthetic */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #2a3242 transparent;
+  scrollbar-color: rgb(var(--edge)) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: #2a3242;
+  background: rgb(var(--edge));
   border-radius: 4px;
 }
 
@@ -131,4 +132,54 @@ body {
 .term-cursor {
   animation: termBlink 1.05s step-end infinite;
   border-radius: 1px;
+}
+
+/* Light theme: the 300/400 status colours are made for dark panels. Dark "device" areas inside keep them. */
+[data-theme="light"] :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400):not([data-theme="dark"] *) {
+  color: #8a4b00;
+}
+[data-theme="light"] :is(.text-green-300, .text-green-400, .text-emerald-300, .text-emerald-400, .text-ok):not([data-theme="dark"] *) {
+  color: #13702f;
+}
+[data-theme="light"] :is(.text-red-200, .text-red-300, .text-red-400):not([data-theme="dark"] *) {
+  color: #b42318;
+}
+
+/* React Flow: zoom buttons and minimap follow the theme */
+.react-flow {
+  --xy-controls-button-background-color: rgb(var(--panel-2));
+  --xy-controls-button-background-color-hover: rgb(var(--panel-3));
+  --xy-controls-button-color: rgb(var(--fg2));
+  --xy-controls-button-color-hover: rgb(var(--accent-2));
+  --xy-controls-button-border-color: rgb(var(--edge));
+  --xy-minimap-background-color: rgb(var(--panel));
+}
+.react-flow__controls {
+  border: 1px solid rgb(var(--edge));
+  border-radius: 6px;
+  overflow: hidden;
+}
+.react-flow__handle {
+  border-color: rgb(var(--canvas));
+}
+.react-flow__handle:hover {
+  transform: translate(-50%, 50%) scale(1.5);
+}
+.react-flow__handle-top:hover {
+  transform: translate(-50%, -50%) scale(1.5);
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--accent-2));
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }

@@ -37,6 +37,8 @@ export interface TrafficSpec {
   count: number;
   intervalMs: number;
   continuous: boolean;
+  /** Stop after this long (with `continuous`). */
+  durationMs?: number;
   /** protocol "engine": the full frame as built, as seen leaving the source host. */
   packet?: { bytes: number[]; summary: string };
 }
@@ -236,5 +238,6 @@ export function validateTrafficSpec(spec: TrafficSpec): string | null {
   if (!Number.isInteger(spec.size) || spec.size < 0 || spec.size > 9000) return "packet size must be 0-9000 bytes";
   if (!spec.continuous && (!Number.isInteger(spec.count) || spec.count < 1 || spec.count > 100000)) return "count must be 1-100000";
   if (!Number.isFinite(spec.intervalMs) || spec.intervalMs < 0 || spec.intervalMs > 60000) return "interval must be 0-60000 ms";
+  if (spec.durationMs !== undefined && !(spec.durationMs >= 1000 && spec.durationMs <= 3_600_000)) return "duration must be 1-3600 seconds";
   return null;
 }

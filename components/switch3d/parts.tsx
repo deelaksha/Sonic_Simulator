@@ -124,8 +124,8 @@ export function StaticJack({ title, console: isConsole, cabled }: { title: strin
 export function Fact({ k, v }: { k: string; v: string }) {
   return (
     <div className="rounded-lg border border-edge bg-panel px-2 py-1.5">
-      <div className="text-[10px] text-[#6b7789]">{k}</div>
-      <div className="truncate font-mono text-[11px] text-[#e6edf3]" title={v}>
+      <div className="text-[10px] text-faint">{k}</div>
+      <div className="truncate font-mono text-[11px] text-fg" title={v}>
         {v}
       </div>
     </div>
@@ -133,14 +133,14 @@ export function Fact({ k, v }: { k: string; v: string }) {
 }
 
 export function Btn(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button {...props} className="rounded border border-edge bg-panel px-2.5 py-1 text-[11px] text-[#c9d3de] hover:border-accent-2 hover:text-accent-2" />;
+  return <button {...props} className="rounded border border-edge bg-panel px-2.5 py-1 text-[11px] text-fg2 hover:border-accent-2 hover:text-accent-2" />;
 }
 
 export function Seg({ value, options, onChange }: { value: string; options: [string, string][]; onChange(v: string): void }) {
   return (
     <div className="flex overflow-hidden rounded border border-edge text-[11px]">
       {options.map(([v, l]) => (
-        <button key={v} onClick={() => onChange(v)} className={`px-2.5 py-1 ${value === v ? "bg-accent-2/20 text-accent-2" : "text-[#8b98a5] hover:text-[#e6edf3]"}`}>
+        <button key={v} onClick={() => onChange(v)} className={`px-2.5 py-1 ${value === v ? "bg-accent-2/20 text-accent-2" : "text-muted hover:text-fg"}`}>
           {l}
         </button>
       ))}
@@ -149,5 +149,5 @@ export function Seg({ value, options, onChange }: { value: string; options: [str
 }
 
 export const Heading = ({ children }: { children: React.ReactNode }) => (
-  <div className="mb-1 mt-3 text-[10px] font-semibold uppercase tracking-wide text-[#5f6b7a]">{children}</div>
+  <div className="mb-1 mt-3 text-[10px] font-semibold uppercase tracking-wide text-faint">{children}</div>
 );

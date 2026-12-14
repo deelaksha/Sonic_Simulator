@@ -197,7 +197,7 @@ export function PcRear(props: FaceProps) {
         {[0, 1, 2, 3].map((i) => (
           <div key={i} className="sw-slotcover" />
         ))}
-        <span className="text-center font-mono text-[8px] text-[#c9d3de]">{props.device.name}</span>
+        <span className="text-center font-mono text-[8px] text-fg2">{props.device.name}</span>
       </div>
     </div>
   );

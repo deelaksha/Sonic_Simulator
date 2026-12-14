@@ -298,8 +298,19 @@ describe("session save → restore re-converges the protocols", () => {
   it("local fallback: MCLAG", () => restore("mclag", ping("H3", "192.168.10.12"), { firestore: false }), 60_000);
   it("Firestore: VXLAN/EVPN lab (daemon state holds nested arrays) is stored in the cloud and restored from it", () =>
     restore("vxlan", ping("H1", "172.16.100.12"), { firestore: true }), 60_000);
-  it("Firestore: standalone switch snapshot of an EVPN leaf round-trips", async () => {
+  it("a switch configuration saved in the project all visitors share stays in this browser", async () => {
     fsMock.on = true;
+    S().loadFeatureLab("evpn-irb");
+    const { saveSwitchSnapshot, listSwitchSnapshots } = await import("../lib/firebase/session-service");
+    fsMock.docs.set("sonic_switch_configs/other", { id: "someone-else" });
+    const snap = await saveSwitchSnapshot(live("LEAF1"), "mine");
+    expect([...fsMock.docs.keys()]).toEqual(["sonic_switch_configs/other"]);
+    expect((await listSwitchSnapshots()).map((s) => s.id)).toEqual([snap.id]);
+    getAppStorage().removeItem("sonic_simulator_local_switch_snapshots");
+  });
+  it("Firestore: standalone switch snapshot of an EVPN leaf round-trips (the user's own project)", async () => {
+    fsMock.on = true;
+    getAppStorage().setItem("sonic_simulator_firebase_config", JSON.stringify({ apiKey: "k", projectId: "my-own" }));
     S().loadFeatureLab("evpn-irb");
     advance(30_000, 500);
     const { saveSwitchSnapshot, listSwitchSnapshots } = await import("../lib/firebase/session-service");
@@ -311,6 +322,7 @@ describe("session save → restore re-converges the protocols", () => {
     const back = (await listSwitchSnapshots()).find((s) => s.id === snap.id)!;
     expect(back.features).toEqual(JSON.parse(JSON.stringify(live("LEAF1").config.features)));
     expect(back.interfaces.map((i) => i.name)).toEqual(live("LEAF1").interfaces.map((i) => i.name));
+    getAppStorage().removeItem("sonic_simulator_firebase_config");
   });
 });
 

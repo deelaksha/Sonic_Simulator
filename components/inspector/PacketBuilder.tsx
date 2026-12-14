@@ -5,6 +5,7 @@
  * bytes from `build()` — the simulator itself contains no per-protocol code
  * here. Templates are only preset layer stacks.
  */
+import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { packetEngine } from "@/lib/packetgen/browser";
 import { BuiltPacket, FieldInfo, FieldValue, LayerSpec, ProtocolInfo } from "@/lib/packetgen/engine";
@@ -50,6 +51,7 @@ export const TEMPLATES: Record<string, LayerSpec[]> = {
     { proto: "LLDPDUTimeToLive", fields: { ttl: 120 } },
     { proto: "LLDPDUEndOfLLDPDU" },
   ],
+  "UDP with a VLAN tag (802.1Q)": [{ proto: "Ether" }, { proto: "Dot1Q", fields: { vlan: 10 } }, { proto: "IP" }, { proto: "UDP", fields: { sport: 40000, dport: 5001 } }, { proto: "Raw", fields: { load: "hello" } }],
   "UDP (custom payload)": [{ proto: "Ether" }, { proto: "IP" }, { proto: "UDP", fields: { sport: 40000, dport: 5001 } }, { proto: "Raw", fields: { load: "hello" } }],
 };
 
@@ -128,20 +130,20 @@ function LayerEditor({
   return (
     <div className="rounded border border-edge">
       <div className="flex items-center justify-between px-2 py-1">
-        <button className="text-left text-[11px] font-semibold text-[#e6edf3]" onClick={() => setOpen(!open)}>
+        <button className="text-left text-[11px] font-semibold text-fg" onClick={() => setOpen(!open)}>
           {open ? "▾" : "▸"} {layer.proto}
           {assigned.length > 0 && (
-            <span className="ml-1 font-normal text-[#6b7789]">{assigned.map(([k, v]) => `${k}=${show(v)}`).join(" ").slice(0, 60)}</span>
+            <span className="ml-1 font-normal text-faint">{assigned.map(([k, v]) => `${k}=${show(v)}`).join(" ").slice(0, 60)}</span>
           )}
         </button>
-        <button className="text-[11px] text-[#6b7789] hover:text-red-400" onClick={onRemove} title="Remove layer">
-          ✕
+        <button className="text-[11px] text-faint hover:text-red-400" onClick={onRemove} title="Remove layer">
+          <X size={12} />
         </button>
       </div>
       {open && (
         <div className="grid grid-cols-[96px_1fr] items-center gap-1 px-2 pb-2 text-[10.5px]">
           {error && <div className="col-span-2 text-red-400">{error}</div>}
-          {!fields && !error && <div className="col-span-2 text-[#6b7789]">loading fields…</div>}
+          {!fields && !error && <div className="col-span-2 text-faint">loading fields…</div>}
           {fields?.map((f) => (
             <FieldRow key={f.name} f={f} value={layer.fields?.[f.name]} onChange={(t) => set(f.name, t, f)} />
           ))}
@@ -155,7 +157,7 @@ function FieldRow({ f, value, onChange }: { f: FieldInfo; value: FieldValue | un
   const listId = f.choices ? `choices-${f.name}` : undefined;
   return (
     <>
-      <span className="truncate text-[#6b7789]" title={`${f.type} (${f.kind})`}>
+      <span className="truncate text-faint" title={`${f.type} (${f.kind})`}>
         {f.name}
       </span>
       <div>
@@ -225,7 +227,7 @@ export function PacketBuilder({
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1 text-[11px]">
-        <span className="text-[#6b7789]">Template</span>
+        <span className="text-faint">Template</span>
         <select
           className={`${input} flex-1`}
           value=""
@@ -243,7 +245,7 @@ export function PacketBuilder({
       </div>
 
       {loadError && <div className="text-[10px] text-red-400">packet engine failed to load: {loadError}</div>}
-      {!protocols && !loadError && <div className="text-[10px] text-[#8b98a5]">Loading the packet engine (Scapy in WebAssembly, first use ~5-10 s)…</div>}
+      {!protocols && !loadError && <div className="text-[10px] text-muted">Loading the packet engine (Scapy in WebAssembly, first use ~5-10 s)…</div>}
 
       {stack.map((l, i) => (
         <LayerEditor
@@ -270,21 +272,21 @@ export function PacketBuilder({
             </option>
           ))}
         </datalist>
-        <button className="rounded border border-edge px-2 text-[11px] text-[#c9d3de]" onClick={add} disabled={!protocols || disabled}>
+        <button className="rounded border border-edge px-2 text-[11px] text-fg2" onClick={add} disabled={!protocols || disabled}>
           Add
         </button>
         <button className="rounded border border-accent/50 bg-accent/15 px-2 text-[11px] text-accent-2" onClick={doPreview} disabled={!protocols || !stack.length}>
           Preview
         </button>
       </div>
-      <div className="text-[10px] text-[#5f6b7a]">Blank Ether/IP addresses are filled from the source host and destination.</div>
+      <div className="text-[10px] text-faint">Blank Ether/IP addresses are filled from the source host and destination.</div>
 
       {previewError && <div className="text-[10px] text-red-400">{previewError}</div>}
       {preview && (
         <div className="rounded border border-edge bg-panel p-1.5">
-          <div className="text-[11px] text-[#c9d3de]">{preview.summary}</div>
-          <div className="text-[10px] text-[#6b7789]">{preview.bytes.length} bytes</div>
-          <pre className="mt-1 max-h-48 overflow-auto text-[10px] leading-tight text-[#8b98a5]">{preview.show}</pre>
+          <div className="text-[11px] text-fg2">{preview.summary}</div>
+          <div className="text-[10px] text-faint">{preview.bytes.length} bytes</div>
+          <pre className="mt-1 max-h-48 overflow-auto text-[10px] leading-tight text-muted">{preview.show}</pre>
         </div>
       )}
     </div>

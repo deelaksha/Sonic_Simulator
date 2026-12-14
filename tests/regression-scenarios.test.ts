@@ -210,7 +210,7 @@ describe("mandatory regression scenarios", () => {
 
     await S().loadFromCloud(first);
     expect(S().labName).toBe("Lab 1");
-    expect(dev(s).config.vlans.map((v) => v.id)).toContain(77);
+    expect(dev(s).config.vlans!.map((v) => v.id)).toContain(77);
     expect(S().terminals[a].some((l) => l.text === "marker-of-lab-1")).toBe(true);
     expect({ mission: S().mission, view: S().deviceViewId, changes: S().configChanges, control: S().controlEvents, captures: S().captures }).toEqual({ mission: null, view: null, changes: [], control: [], captures: [] });
     await S().loadFromCloud(second);
@@ -249,7 +249,7 @@ describe("mandatory regression scenarios", () => {
     expect(dev(a).interfaces[0].ipv4).toEqual([{ address: "10.0.10.1", prefix: 24 }]);
     expect(run(a, "frobnicate")).toMatch(/command not found/);
     expect(cfg(s, "interface Vlan 9999").join()).toMatch(/invalid/i);
-    expect(cfg(s, "interface Ethernet 0", "ip address 10.0.0.1/99").join()).toMatch(/invalid|%|error/i);
+    expect(cfg(s, "interface Ethernet 0", "ip address 10.0.0.1/99").join()).toMatch(/usage/i);
     expect(run(s, "show frobnicate")).toMatch(/Unrecognized command/);
     expect(S().importLab("{}")).toBe(false);
     expect(S().importLab('{"devices":[{"id":1}]}')).toBe(false);
