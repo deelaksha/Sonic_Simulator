@@ -11,6 +11,7 @@ import { useLabStore } from "../lib/store/lab-store";
 import { projectTables } from "../lib/sonicdb/project";
 import { DbName } from "../lib/sonicdb/schema";
 import type { SimEvent } from "../lib/engine";
+import { hopUsesCpu, packetHops } from "../lib/switch3d/model";
 
 const S = () => useLabStore.getState();
 const dev = (id: string) => S().network.devices[id];
@@ -202,6 +203,7 @@ describe("mandatory regression scenarios", () => {
     cfg(s, "interface Vlan 77");
     run(a, "ping -c 1 10.0.10.2");
     S().appendTerminal(a, [{ kind: "output", text: "marker-of-lab-1" }]);
+    const changes = S().configChanges;
     const first = (await S().saveToCloud("Lab 1")).id!;
     S().startMission("acl-trouble-order");
     S().openDeviceView(Object.keys(S().network.devices)[0]);
@@ -212,8 +214,9 @@ describe("mandatory regression scenarios", () => {
     expect(S().labName).toBe("Lab 1");
     expect(dev(s).config.vlans!.map((v) => v.id)).toContain(77);
     expect(S().terminals[a].some((l) => l.text === "marker-of-lab-1")).toBe(true);
-    expect({ mission: S().mission, view: S().deviceViewId, changes: S().configChanges, control: S().controlEvents, captures: S().captures }).toEqual({ mission: null, view: null, changes: [], control: [], captures: [] });
+    expect({ mission: S().mission, view: S().deviceViewId, changes: S().configChanges, control: S().controlEvents, captures: S().captures }).toEqual({ mission: null, view: null, changes, control: [], captures: [] });
     await S().loadFromCloud(second);
+    expect(JSON.stringify(S().configChanges)).not.toContain("Vlan77");
     expect(JSON.stringify(S().network)).not.toContain('"id":77');
     expect(JSON.stringify(S().terminals)).not.toContain("marker-of-lab-1");
   });
@@ -260,6 +263,52 @@ describe("mandatory regression scenarios", () => {
     expect(S().importLab('{"devices":[{"id":1}]}')).toBe(false);
     expect(Object.keys(S().network.devices)).toHaveLength(3); // the lab is untouched
   });
+});
+
+describe("forwarding in the chip", () => {
+  it("two subnets without a gateway: the PC has no route and sends nothing", () => {
+    const { a } = lan("10.0.10.1", "10.0.20.1");
+    expect(run(a, "ping -c 1 10.0.20.1")).toMatch(/Network is unreachable/);
+    expect(sent(a)).toEqual([]);
+    expect(dev(a).arpTable).toEqual([]);
+  });
+
+  it("a broadcast reaches every port of its VLAN, no port of another, and is never learned as an address", () => {
+    const { a, b, s } = lan();
+    const [c, d] = [pc("10.0.10.3"), pc("10.0.10.4")];
+    cable(c, 0, s, 2);
+    cable(d, 0, s, 3);
+    cfg(s, "interface Vlan 10", "exit", "interface Vlan 20", "exit", ...[0, 1, 2].flatMap((n) => [`interface Ethernet ${n}`, "switchport access Vlan 10", "exit"]), "interface Ethernet 3", "switchport access Vlan 20");
+    run(a, "ping -c 1 10.0.10.2");
+    const arp = (e: SimEvent) => e.frame?.arp?.op === "request" && e.frame.arp.senderIp === "10.0.10.1";
+    expect(sent(s, arp).map((e) => e.link!.toDeviceId).sort()).toEqual([b, c].sort());
+    expect(dev(s).macTable.map((m) => m.mac.toLowerCase())).not.toContain("ff:ff:ff:ff:ff:ff");
+  });
+
+  it("switched and routed pings cross the chip only; a ping to the switch itself goes to its CPU", () => {
+    const { a, b, s } = lan("10.0.10.1", "10.0.20.1", "10.0.10.254", "10.0.20.254");
+    cfg(s, "interface Ethernet 0", "ip address 10.0.10.254/24", "exit", "interface Ethernet 1", "ip address 10.0.20.254/24");
+    run(a, "ping -c 1 10.0.20.1"); // resolves ARP, which is the CPU's work
+    const cpu = () => packetHops(S().events).filter((h) => h.frame?.icmp).filter((h) => (h.toDeviceId === s && hopUsesCpu(dev(s), h, "in")) || (h.fromDeviceId === s && hopUsesCpu(dev(s), h, "out")));
+    expect(run(a, "ping -c 1 10.0.20.1")).toMatch(OK);
+    expect(sent(b, () => true).length).toBeGreaterThan(0);
+    expect(cpu()).toEqual([]);
+    expect(run(a, "ping -c 1 10.0.10.254")).toMatch(OK);
+    expect(cpu()).toHaveLength(2); // the request in, the reply out
+  });
+});
+
+it("choosing a packet anywhere moves the animation to it, and leaves it there", () => {
+  const { a } = lan();
+  run(a, "ping -c 1 10.0.10.2");
+  const hops = packetHops(S().events);
+  const i = hops.findIndex((h) => h.frame?.icmp);
+  expect(i).toBeGreaterThan(0);
+  S().startPacketAnim();
+  S().selectEvent(hops[i].id);
+  expect(S().packetAnim).toMatchObject({ index: i, paused: true });
+  S().selectEvent(S().events.find((e) => e.type === "MAC_LEARNED")!.id); // a decision, not a packet on a cable
+  expect(S().packetAnim.index).toBe(i);
 });
 
 describe("17. packet capture during generated traffic", () => {

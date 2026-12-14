@@ -28,16 +28,20 @@ function decode(v: Value): unknown {
   return null;
 }
 
+export class PrivateLab extends Error {}
+
 /** The saved lab, or null when there is no such session. Throws when the database cannot be reached. */
 export async function loadLabSession(id: string): Promise<LabInput | null> {
   const cfg = getEnvFirebaseConfig()!;
-  const fields = ["id", "name", "updatedAt", "networkJson", "network", "terminals"].map((f) => `mask.fieldPaths=${f}`).join("&");
+  const fields = ["id", "name", "updatedAt", "networkJson", "network", "terminals", "owner", "shared"].map((f) => `mask.fieldPaths=${f}`).join("&");
   const url = `https://firestore.googleapis.com/v1/projects/${cfg.projectId}/databases/(default)/documents/sonic_sessions/${encodeURIComponent(id)}?${fields}&key=${cfg.apiKey}`;
   const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
   if (res.status === 404) return null;
+  if (res.status === 403) throw new PrivateLab();
   if (!res.ok) throw new Error(`the session database answered HTTP ${res.status}`);
   const doc = (await res.json()) as { fields?: Record<string, Value> };
   const data = decode({ mapValue: { fields: doc.fields } }) as Record<string, unknown>;
+  if (data.owner && data.shared !== true) throw new PrivateLab();
   // Sessions saved before the network was packed as JSON hold it as a plain map.
   const network = typeof data.networkJson === "string" ? JSON.parse(data.networkJson) : data.network;
   return { id, name: data.name, updatedAt: data.updatedAt, terminals: data.terminals, network } as LabInput;

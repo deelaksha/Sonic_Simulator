@@ -27,7 +27,7 @@ export function SaveStatus() {
           : status === "synced"
             ? { icon: <Cloud size={13} />, text: `Saved ${time}`, cls: "text-green-400", title: `Saved in the cloud at ${time}` }
             : status === "offline"
-              ? { icon: inCloud || error ? <AlertTriangle size={13} /> : <HardDrive size={13} />, text: "In this browser", cls: error ? "text-amber-400" : "text-muted", title: error ?? `Saved only in this browser at ${time}. Press Save to keep it in the cloud too.` }
+              ? { icon: inCloud || error ? <AlertTriangle size={13} /> : <HardDrive size={13} />, text: "In this browser", cls: error ? "text-amber-400" : "text-muted", title: error ?? `Saved only in this browser at ${time}. It does not expire. Press Save to keep it in the cloud too.` }
               : { icon: <Check size={13} />, text: "Ready", cls: "text-muted", title: "Nothing to save yet" };
   return (
     <button

@@ -31,13 +31,24 @@ instead of crashing the app.
 
 - The engine models packets as plain objects; it does not open sockets, touch OS
   routing tables, or read/write files.
-- Topology labs are saved in the visitor's browser. Pressing **Save** (or making
-  a diagnosis link) also stores the lab in Firestore, under a random 80-bit
-  session ID. Whoever has the ID can read and change that copy, so treat it like
-  a password. Do not type real passwords into a lab.
-- `firestore.rules` allows reading a lab only by its ID and forbids listing all
-  labs. The rules take effect only after they are deployed
-  (`firebase deploy --only firestore:rules`).
+- Topology labs are saved in the visitor's browser. Pressing **Save** also stores
+  the lab in Firestore. It belongs to the anonymous account of that browser and is
+  **private**: the session ID alone does not open it.
+- **Share** (or making a diagnosis link) lets whoever has the link open the lab as
+  an own copy. They cannot change or delete the original. Do not type real
+  passwords into a lab you share.
+- Labs saved before there were accounts have no owner. They stay open to whoever
+  has their ID, for reading and writing.
+- Clearing the browser's site data also removes the anonymous account. A private
+  lab in the cloud can then no longer be opened; export labs you want to keep.
+- `firestore.rules` enforces this and forbids listing labs. To put it into force:
+  first enable *Authentication, Sign-in method, Anonymous* in the Firebase console,
+  then run `firebase deploy --only firestore:rules`. Until Anonymous sign-in is on,
+  private labs are kept only in the browser and the app says so.
+  `scripts/test-firestore-rules.mjs` checks the rules in the Firestore emulator.
+- A Virtual Hardware Lab session (`/lab`) belongs to the browser that made it, by
+  an HttpOnly cookie of which the server stores only the hash. Others get in only
+  after the owner allows it, and only the owner can rename, keep, share or delete it.
 - Imported files are checked (size, number of devices, structure) before use.
 - The Virtual Hardware Lab (`server.ts`) writes its sessions to `SESSION_DIR`
   and nowhere else.

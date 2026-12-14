@@ -74,9 +74,10 @@ export function buildJourney(events: readonly SimEvent[], key: string): Journey 
     open.set(e.deviceId, { visit: v, from: i });
     return v;
   };
-  // What the sender did before the frame left: back to the previous frame it dealt with.
+  // What the sender did before the frame left: back to the previous frame it dealt with (an IP packet may have waited for ARP).
   let start = firstSent;
-  while (start > 0 && !(events[start - 1].frame && !events[start - 1].frame!.arp && !mine(events[start - 1]))) start--;
+  const other = (e: SimEvent) => !!e.frame && (!e.frame.arp || !!origin.frame!.arp) && !mine(e);
+  while (start > 0 && !other(events[start - 1])) start--;
   visit(origin, start - 1);
 
   events.forEach((e, i) => {
@@ -112,6 +113,34 @@ export function buildJourney(events: readonly SimEvent[], key: string): Journey 
     }
   });
   return { key, summary: origin.frame!.meta.summary, visits };
+}
+
+export interface JourneySummary {
+  /** IPv4 identification, as Wireshark shows it. Other packets carry no number of their own. */
+  id?: string;
+  protocol: string;
+  source: string;
+  destination: string;
+  /** Devices where the packet arrived and went no further, without being dropped. */
+  reached: string[];
+  dropped: { device: string; reason: string }[];
+}
+
+export function journeySummary(j: Journey): JourneySummary {
+  const f = j.visits[0].egress[0].event.frame!;
+  const ip = f.ipv4 ?? f.ipv6;
+  const failed = (v: Visit) => !!v.end && /DROPPED|UNREACHABLE|EXCEEDED/.test(v.end.type);
+  const port = f.tcp ?? f.udp;
+  const at = (a: string, p?: number) => (p === undefined ? a : f.ipv6 ? `[${a}]:${p}` : `${a}:${p}`);
+  const strip = (v: Visit) => v.end!.message.replace(`${v.deviceName}: `, "");
+  return {
+    id: f.ipv4 && `0x${f.ipv4.identification.toString(16).padStart(4, "0")}`,
+    protocol: f.arp ? `ARP ${f.arp.op}` : f.tcp ? "TCP" : f.udp ? "UDP" : f.icmp ? "ICMP" : f.icmp6 ? "ICMPv6" : ip ? `IP protocol ${f.ipv4?.protocol ?? f.ipv6?.nextHeader}` : "Ethernet",
+    source: f.arp?.senderIp ?? (ip ? at(ip.srcIp, port?.srcPort) : f.ethernet.srcMac),
+    destination: f.arp?.targetIp ?? (ip ? at(ip.dstIp, port?.dstPort) : f.ethernet.dstMac),
+    reached: j.visits.filter((v) => v.ingress && !v.egress.length && !failed(v)).map((v) => v.deviceName),
+    dropped: j.visits.filter(failed).map((v) => ({ device: v.deviceName, reason: strip(v) })),
+  };
 }
 
 /** Header fields by layer, with the checksums read from the bytes on the wire. */

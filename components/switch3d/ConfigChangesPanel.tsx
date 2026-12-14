@@ -51,14 +51,19 @@ export function ConfigChangesPanel() {
               <span className={`rounded border px-1 text-[10px] ${KIND[c.kind].cls}`}>{KIND[c.kind].label}</span>
               <span className="font-semibold text-fg">{c.deviceName}</span>
               <span className={`text-[10px] ${c.status === "ok" ? "text-emerald-400" : "text-red-400"}`} title={c.message}>
-                {c.status === "ok" ? "ok" : "error"}
+                {c.status === "ok" ? "applied" : c.kind === "fail" ? "not applied" : "applied with an error"}
               </span>
               <span className="ml-auto font-mono text-[10px] text-faint">{new Date(c.ts).toLocaleTimeString()}</span>
             </div>
             <div className="mt-0.5 truncate font-mono text-[10.5px] text-fg2" title={c.command}>
               $ {c.command}
             </div>
-            {c.key && <div className="mt-0.5 break-all font-mono text-[10.5px] text-fg2">{c.key}</div>}
+            {c.key && (
+              <div className="mt-0.5 break-all font-mono text-[10.5px] text-fg2">
+                {c.db && <span className="text-faint">{c.db} </span>}
+                {c.key}
+              </div>
+            )}
             {c.prev !== undefined && (
               <div className="break-all font-mono text-[10.5px] text-red-300/90">
                 <span className="text-faint">prev </span>

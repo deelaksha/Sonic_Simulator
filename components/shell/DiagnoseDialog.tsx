@@ -32,7 +32,7 @@ export function DiagnoseDialog({ onClose }: { onClose(): void }) {
   const makeLink = async () => {
     setBusy(true);
     setError(null);
-    const r = await useLabStore.getState().saveToCloud();
+    const r = await useLabStore.getState().saveToCloud(undefined, { access: useLabStore.getState().access === "open" ? "open" : "shared" });
     setBusy(false);
     const s = useLabStore.getState();
     if (!r.ok || s.cloudSyncStatus !== "synced") return setError(`${s.cloudError ?? r.error ?? "The lab could not be saved in the cloud"}. You can still copy the report below.`);
@@ -74,12 +74,12 @@ export function DiagnoseDialog({ onClose }: { onClose(): void }) {
                 </button>
               </div>
             ) : (
-              <p className="leading-relaxed text-muted">A link lets ChatGPT, Claude or a colleague read the report. It saves this lab in the cloud; anyone with the link can read it. Passwords are removed from the report.</p>
+              <p className="leading-relaxed text-muted">A link lets ChatGPT, Claude or a colleague read the report. It saves this lab in the cloud and shares it: anyone with the link can read the report and open a copy of the lab. Passwords are removed from the report, not from the lab.</p>
             )}
             <div className="flex flex-wrap gap-2">
               {!link && (
                 <button className="btn-primary flex items-center gap-1.5 text-xs" onClick={makeLink} disabled={busy}>
-                  <Link2 size={13} /> {busy ? "Saving…" : "Save and make a link"}
+                  <Link2 size={13} /> {busy ? "Saving…" : "Share and make a link"}
                 </button>
               )}
               <button className="btn flex items-center gap-1.5 text-xs" onClick={() => copy("report", toMarkdown(report))}>

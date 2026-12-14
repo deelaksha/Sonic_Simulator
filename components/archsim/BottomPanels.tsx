@@ -55,9 +55,6 @@ export function CliTerminal() {
   const tone = { in: "text-fg", out: "text-fg2", err: "text-red-300", info: "text-amber-300/90" };
   return (
     <div className="flex h-full flex-col bg-sunken" onClick={() => input.current?.focus()}>
-      <div className="flex items-center gap-2 border-b border-amber-600/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
-        ⚠ Simulated terminal — shared by every tab of this session · not a real SONiC DUT
-      </div>
       <div className="min-h-0 flex-1 overflow-auto px-2 py-1 font-mono text-[12px] leading-[1.45]">
         {term.map((l, i) => (
           <div key={i} className={`whitespace-pre-wrap break-all ${tone[l.tone]}`}>
@@ -69,7 +66,7 @@ export function CliTerminal() {
           <input ref={input} value={line} onChange={(e) => setLine(e.target.value)} onKeyDown={onKey} spellCheck={false} autoCapitalize="off" autoComplete="off" className="min-w-0 flex-1 bg-transparent text-fg caret-emerald-400 outline-none" aria-label="Simulated SONiC CLI input" />
         </div>
       </div>
-      <div className="flex gap-1 overflow-x-auto border-t border-edge px-2 py-1">
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-edge px-2 py-1">
         {QUICK.map((q) => (
           <button key={q} onClick={(e) => (e.stopPropagation(), runCli(q))} className="shrink-0 rounded border border-edge px-1.5 py-0.5 text-[10px] text-muted hover:border-accent-2 hover:text-accent-2">
             {q}

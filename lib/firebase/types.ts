@@ -3,6 +3,7 @@
  */
 import { NetworkState } from "../models/topology";
 import { TerminalLine } from "../store/lab-store";
+import type { ConfigChange } from "../store/config-changes";
 import { CliStack } from "../commands/sonic-cli";
 import { DeviceConfig } from "../models/device";
 import { NetInterface } from "../models/interface";
@@ -57,6 +58,13 @@ export interface CloudSessionListItem {
   switchesSummary: SwitchSummary[];
 }
 
+/**
+ * Who can use a lab in the cloud besides its owner. "private": nobody. "shared": whoever has the link
+ * gets an own copy. "open": it has no owner (saved before there were accounts, or shared from a project
+ * without them), so whoever has the link can also change it.
+ */
+export type Access = "private" | "shared" | "open";
+
 export interface CloudSessionData {
   id: string;
   name: string;
@@ -71,11 +79,14 @@ export interface CloudSessionData {
   terminalHistory: Record<string, string[]>;
   cliMode: Record<string, CliStack>;
   selectedDeviceId?: string;
-  switches: Record<string, SwitchConfigDetail>;
+  configChanges?: ConfigChange[];
+  access?: Access;
   /** Where the last save ended up (not stored in the cloud document). */
   storage?: "cloud" | "browser";
-  /** Why it is only in this browser. */
+  /** Why the cloud does not have it, or not this version. */
   storageNote?: string;
+  /** Somebody else's shared lab, opened as an own copy. */
+  copied?: boolean;
 }
 
 export interface SwitchSnapshot {

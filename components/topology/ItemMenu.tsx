@@ -1,11 +1,12 @@
 "use client";
 /** Right-click menu of a device or a cable, the same in the topology and the realistic view. */
 import { useState } from "react";
-import { Cable, Cpu, Power, SlidersHorizontal, TerminalSquare, Trash2 } from "lucide-react";
+import { Cable, Cpu, ExternalLink, Power, SlidersHorizontal, TerminalSquare, Trash2 } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { findInterface } from "@/lib/models/device";
 import { chassisKind } from "@/lib/switch3d/model";
 import { MenuItem, MenuList } from "@/components/ui/kit";
+import { openHardwareTab } from "@/components/shell/lab-link";
 import { setPort } from "@/components/inspector/PortDetails";
 
 const act = useLabStore.getState;
@@ -18,6 +19,7 @@ function deviceItems(id: string, edit: () => void): MenuItem[] {
   return [
     { label: "Open the terminal", icon: <TerminalSquare {...icon} />, disabled: d.type === "internet", run: () => (act().selectDevice(id), act().openTerminal()) },
     { label: "Look at the hardware", icon: <Cpu {...icon} />, disabled: !chassisKind(d.type), run: () => act().openDeviceView(id) },
+    { label: "Hardware in a new tab", icon: <ExternalLink {...icon} />, disabled: !chassisKind(d.type), run: () => openHardwareTab(act().currentSessionId!, id) },
     { label: "Configure", icon: <SlidersHorizontal {...icon} />, run: () => (act().selectDevice(id), edit()) },
     null,
     { label: `Remove its cables (${cables.length})`, icon: <Cable {...icon} />, disabled: !cables.length, run: () => act().transact(() => cables.forEach((c) => act().disconnect(c.id))) },

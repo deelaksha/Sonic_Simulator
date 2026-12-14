@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Copy, Network, Settings, Square, Stethoscope } from "lucide-react";
+import { Network, Settings, Share2, Square, Stethoscope } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { IconButton, MenuBar, MenuItem } from "@/components/ui/kit";
 import { SaveStatus } from "./SaveStatus";
@@ -8,18 +8,19 @@ import { SaveStatus } from "./SaveStatus";
 interface Props {
   menus: { label: string; items: MenuItem[] }[];
   tabs: number;
+  onShare(): void;
   onDiagnose(): void;
   onTraffic(): void;
   settings: boolean;
   onSettings(): void;
 }
 
-export function Header({ menus, tabs, onDiagnose, onTraffic, settings, onSettings }: Props) {
+export function Header({ menus, tabs, onShare, onDiagnose, onTraffic, settings, onSettings }: Props) {
   const labName = useLabStore((s) => s.labName);
   const id = useLabStore((s) => s.currentSessionId);
   const traffic = useLabStore((s) => s.traffic);
   const [name, setName] = useState(labName);
-  const [copied, setCopied] = useState(false);
+  const shared = useLabStore((s) => s.inCloud && s.access !== "private");
   const [mounted, setMounted] = useState(false); // the session ID is made in the browser, not on the server
   useEffect(() => setName(labName), [labName]);
   useEffect(() => setMounted(true), []);
@@ -42,17 +43,14 @@ export function Header({ menus, tabs, onDiagnose, onTraffic, settings, onSetting
       />
       {mounted && id && (
         <button
-          onClick={async () => {
-            await navigator.clipboard?.writeText(id);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          }}
-          title={`Session ID: ${id}\nClick to copy. Anyone who has it can open the saved lab.`}
-          className="hidden shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-mono text-[10.5px] text-muted hover:bg-panel-3 hover:text-fg md:flex"
+          onClick={onShare}
+          title={`${shared ? "Shared: anybody with the link can open this lab" : "Private: only this browser can open this lab"}\nSession ID: ${id}`}
+          aria-label="Share"
+          className={`flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] hover:bg-panel-3 hover:text-fg ${shared ? "text-accent-2" : "text-muted"}`}
           data-testid="session-id"
           data-session={id}
         >
-          {copied ? "copied" : `#${id.slice(-6)}`} <Copy size={11} />
+          <Share2 size={13} /> <span className="hidden md:inline">{shared ? "Shared" : "Share"}</span>
         </button>
       )}
       <SaveStatus />

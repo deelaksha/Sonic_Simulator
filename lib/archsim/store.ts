@@ -41,6 +41,8 @@ function applyDiffs(s: Snapshot, diffs: DbDiff[], counters?: Counters): Snapshot
 interface ArchState {
   sessionId: string | null;
   meta: SessionMeta | null;
+  /** may this browser rename, keep, share and delete the session? */
+  mine: boolean;
   conn: ConnStatus | "idle";
   /** "server": shared via the session server · "local": browser mode (no session server, e.g. Vercel) */
   mode: "server" | "local" | null;
@@ -104,6 +106,7 @@ interface ArchState {
 }
 
 let conn: SessionConnection | LocalConnection | null = null;
+let leaving: ReturnType<typeof setTimeout> | undefined;
 
 const empty: Snapshot = { dbs: {} as Dbs, counters: { ports: {}, queues: {}, cpu: {}, acl: {}, sflowSamples: 0, sflowDatagrams: 0, sampleSeq: {} } };
 
@@ -116,6 +119,7 @@ export const useArch = create<ArchState>((set, get) => {
     set({
       ...fromLive(st),
       meta: st.meta,
+      mine: !!st.mine,
       loaded: true,
       log,
       index: Math.max(0, log.length - 1),
@@ -181,6 +185,7 @@ export const useArch = create<ArchState>((set, get) => {
   return {
     sessionId: null,
     meta: null,
+    mine: false,
     conn: "idle",
     mode: null,
     loaded: false,
@@ -203,15 +208,16 @@ export const useArch = create<ArchState>((set, get) => {
     events: [],
     packet: { ...defaultPacket },
     view: "combined",
-    selected: "asic",
+    selected: null,
     scenarioId: null,
     kindFilter: { control: true, data: true, db: true, cpu: true, error: true },
 
     connect(sessionId) {
+      clearTimeout(leaving);
       if (get().sessionId === sessionId && conn) return;
       conn?.close();
       conn = null;
-      set({ sessionId, loaded: false, conn: "connecting", log: [], events: [], term: [], meta: null, error: undefined });
+      set({ sessionId, loaded: false, conn: "connecting", log: [], events: [], term: [], meta: null, mine: false, selected: null, error: undefined });
       const handlers = {
         welcome,
         event,
@@ -224,10 +230,14 @@ export const useArch = create<ArchState>((set, get) => {
         conn = mode === "server" ? new SessionConnection(sessionId, handlers) : new LocalConnection(sessionId, handlers);
       });
     },
+    /** Going from one view to the next takes the shell down and up again; only a real exit closes the session. */
     disconnect() {
-      conn?.close();
-      conn = null;
-      set({ sessionId: null, conn: "idle" });
+      clearTimeout(leaving);
+      leaving = setTimeout(() => {
+        conn?.close();
+        conn = null;
+        set({ sessionId: null, conn: "idle", loaded: false });
+      }, 1000);
     },
     dropConnection: () => conn?.dropConnection(),
     send,

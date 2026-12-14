@@ -1,6 +1,6 @@
 "use client";
 /** Thin client for the session REST API (lib/server/api.ts). */
-import type { SessionMeta } from "./protocol";
+import type { SessionMeta, SessionPatch } from "./protocol";
 import { backendMode, localApi } from "./local";
 
 async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -21,14 +21,15 @@ export interface ServerStats {
   mode?: "local";
   loaded: number;
   ttlHours: number;
+  maxSaved: number;
   clients: number;
 }
 
 const serverApi = {
   list: () => call<{ sessions: SessionMeta[]; server: ServerStats }>(""),
   create: (name?: string, vendor?: string) => call<SessionMeta>("", "POST", { name, vendor }),
-  get: (id: string) => call<SessionMeta>(`/${id}`),
-  rename: (id: string, name: string) => call<SessionMeta>(`/${id}`, "PATCH", { name }),
+  get: (id: string) => call<SessionMeta & { mine: boolean }>(`/${id}`),
+  update: (id: string, p: SessionPatch) => call<SessionMeta>(`/${id}`, "PATCH", p),
   remove: (id: string) => call<{ ok: true }>(`/${id}`, "DELETE"),
   duplicate: (id: string, name?: string) => call<SessionMeta>(`/${id}/duplicate`, "POST", { name }),
   exportJson: (id: string) => call<unknown>(`/${id}/export`),

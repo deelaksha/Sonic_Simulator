@@ -1,7 +1,7 @@
 import "../lib/commands/sonic-cli/features";
 import { beforeEach, expect, it } from "vitest";
 import { useLabStore } from "../lib/store/lab-store";
-import { buildJourney, headerFields, layerRanges, packetsOf } from "../lib/trace/journey";
+import { buildJourney, headerFields, journeySummary, layerRanges, packetsOf } from "../lib/trace/journey";
 import { frameToBytes, inetChecksum } from "../lib/sflow/wire";
 
 const S = () => useLabStore.getState();
@@ -57,4 +57,26 @@ it("does not show what the ARP reply taught in the trace of the ARP request", ()
   const sent = j.visits[0].egress[0].event.timeMs;
   expect(j.visits[0].steps.map((e) => e.timeMs).every((t) => t <= sent)).toBe(true);
   expect(j.visits[0].steps.map((e) => e.type)).not.toContain("ARP_RESOLVED");
+});
+
+it("sums a packet up: ID, who to whom, protocol, ports on every device, and how it ended", () => {
+  S().execCommand(a, "ping -c 1 10.0.20.1");
+  const of = (re: RegExp) => journeySummary(buildJourney(S().events, packetsOf(S().events).find((p) => re.test(p.summary))!.key)!);
+  expect(of(/echo request/)).toMatchObject({ protocol: "ICMP", source: "10.0.10.1", destination: "10.0.20.1", dropped: [] });
+  expect(of(/echo request/).id).toMatch(/^0x[0-9a-f]{4}$/);
+  expect(of(/echo request/).reached).toEqual([S().network.devices[b].name]);
+  expect(of(/^ARP, Request/)).toMatchObject({ protocol: "ARP request", source: "10.0.10.1", destination: "10.0.10.254" });
+  S().execCommand(a, "ping -c 1 10.0.99.1");
+  const lost = of(/echo request/);
+  expect(lost.reached).toEqual([]);
+  expect(lost.dropped).toEqual([{ device: S().network.devices[s].name, reason: expect.stringMatching(/no route to 10\.0\.99\.1/) }]);
+});
+
+it("shows how an ARP reply left the device that answered", () => {
+  S().execCommand(a, "ping -c 1 10.0.20.1");
+  for (const p of packetsOf(S().events)) {
+    const j = buildJourney(S().events, p.key)!;
+    expect(j.visits[0].egress.length, p.summary).toBeGreaterThan(0);
+    journeySummary(j);
+  }
 });

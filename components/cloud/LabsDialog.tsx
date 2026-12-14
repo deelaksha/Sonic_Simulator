@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { FileText, FolderOpen, RefreshCw, Trash2 } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
-import { deleteSwitchSnapshot, listSessions, listSwitchSnapshots, loadSession } from "@/lib/firebase/session-service";
+import { deleteSwitchSnapshot, listSessions, listSwitchSnapshots, loadSwitchConfigs } from "@/lib/firebase/session-service";
 import { CloudSessionListItem, SwitchConfigDetail, SwitchSnapshot } from "@/lib/firebase/types";
 import { SESSION_ID } from "@/lib/diagnose/session-id";
 import { openLab } from "@/components/shell/open-lab";
@@ -63,14 +63,12 @@ function Labs({ onClose, say, view }: { onClose(): void; say: Say; view: ViewCon
     const id = /session_[A-Za-z0-9_-]+/.exec(raw)?.[0] ?? raw.trim(); // a pasted link works too
     if (!SESSION_ID.test(id)) return say({ error: true, text: "That is not a session ID. It looks like session_1794… and is in the top bar of the lab." });
     setBusy(true);
-    let error: string | undefined;
     await openLab(async () => {
       const r = await act().loadFromCloud(id);
-      error = r.ok ? undefined : r.error;
       if (r.ok) onClose();
+      else say({ error: true, text: `${r.error}.` });
     });
     setBusy(false);
-    if (error) say({ error: true, text: `${error}. A lab that was never saved to the cloud can only be opened in the browser that made it.` });
   };
 
   const q = query.trim().toLowerCase();
@@ -120,9 +118,10 @@ function Labs({ onClose, say, view }: { onClose(): void; say: Say; view: ViewCon
                     <IconButton
                       label="Show the switch configurations"
                       onClick={async () => {
-                        const s = await loadSession(l.id);
-                        if (s?.switches) view({ name: l.name, switches: s.switches });
-                        else say({ error: true, text: "The configurations could not be read." });
+                        await loadSwitchConfigs(l.id).then(
+                          (switches) => view({ name: l.name, switches }),
+                          (e: Error) => say({ error: true, text: `The configurations could not be read: ${e.message}.` }),
+                        );
                       }}
                     >
                       <FileText size={15} />

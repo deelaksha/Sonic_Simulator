@@ -6,94 +6,42 @@
  */
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Component, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Copy, ExternalLink, Info, Maximize2, Minimize2, PanelBottomClose, PanelBottomOpen, PanelRightClose, PanelRightOpen, Pin, PinOff, X } from "lucide-react";
 import { COMPONENTS } from "@/lib/archsim/catalog";
 import { NAV, PAGES, PAGE_BY_SLUG, sessionPath } from "@/lib/archsim/nav";
-import { useArch } from "@/lib/archsim/store";
+import { useArch, useInTrace } from "@/lib/archsim/store";
+import { sessionsApi } from "@/lib/archsim/api";
 import { ComponentInfo } from "@/components/archsim/Inspector";
 import { PlayerBar, PlayerClock, StepCard } from "@/components/archsim/Player";
 import { CliTerminal } from "@/components/archsim/BottomPanels";
+import { ask, AskHost, Boundary, IconButton, Resizer, useEscape, useMinWidth, useStored } from "@/components/ui/kit";
 import { EventLog, SysLog } from "./pages/Diagnostics";
 import { PAGE_COMPONENTS } from "./pages";
-
-/* ---------------------------------------------------------------- helpers */
-
-function useStored<T>(key: string, init: T): [T, (v: T) => void] {
-  const [v, setV] = useState<T>(init);
-  useEffect(() => {
-    try {
-      const s = localStorage.getItem(key);
-      if (s !== null) setV(JSON.parse(s));
-    } catch {}
-  }, [key]);
-  const set = (x: T) => {
-    setV(x);
-    try {
-      localStorage.setItem(key, JSON.stringify(x));
-    } catch {}
-  };
-  return [v, set];
-}
-
-function useIsDesktop() {
-  const [d, setD] = useState(true);
-  useEffect(() => {
-    const m = window.matchMedia("(min-width: 1024px)");
-    const on = () => setD(m.matches);
-    on();
-    m.addEventListener("change", on);
-    return () => m.removeEventListener("change", on);
-  }, []);
-  return d;
-}
-
-/** Drag handle: reports pixel deltas along one axis. */
-function DragHandle({ axis, onDrag, className, title }: { axis: "x" | "y"; onDrag(delta: number): void; className: string; title: string }) {
-  const start = (e: React.PointerEvent) => {
-    e.preventDefault();
-    let last = axis === "x" ? e.clientX : e.clientY;
-    const move = (ev: PointerEvent) => {
-      const cur = axis === "x" ? ev.clientX : ev.clientY;
-      onDrag(cur - last);
-      last = cur;
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      document.body.style.userSelect = "";
-    };
-    document.body.style.userSelect = "none";
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
-  return <div onPointerDown={start} title={title} role="separator" aria-orientation={axis === "x" ? "vertical" : "horizontal"} className={className} />;
-}
-
-class PageBoundary extends Component<{ children: ReactNode; slug: string }, { err?: string }> {
-  state: { err?: string } = {};
-  static getDerivedStateFromError(e: Error) {
-    return { err: e.message };
-  }
-  componentDidUpdate(p: { slug: string }) {
-    if (p.slug !== this.props.slug && this.state.err) this.setState({ err: undefined });
-  }
-  render() {
-    if (this.state.err)
-      return (
-        <div className="m-4 rounded border border-red-500/50 bg-red-500/10 p-3 text-sm text-red-300">
-          This view failed to render: {this.state.err}
-          <button className="btn ml-3 text-xs" onClick={() => this.setState({ err: undefined })}>
-            Retry
-          </button>
-        </div>
-      );
-    return this.props.children;
-  }
-}
 
 const iconBtn = "flex h-7 min-w-7 items-center justify-center rounded border border-edge bg-panel-2 px-1.5 text-xs text-fg2 hover:border-accent-2 hover:text-accent-2";
 
 /* ----------------------------------------------------------------- header */
+
+/** Temporary or kept, and the button to change that. */
+function Lifetime() {
+  const meta = useArch((s) => s.meta)!;
+  const mine = useArch((s) => s.mine);
+  const set = async (saved: boolean) => {
+    if (!saved && !(await ask({ title: "Stop keeping this session?", body: "It becomes temporary again and is deleted in 24 hours, with its configuration, tables and snapshots.", actions: [{ id: "yes", label: "Make it temporary", tone: "danger" }] }))) return;
+    await sessionsApi.update(meta.id, { saved }).catch((e: Error) => useArch.setState({ error: e.message }));
+  };
+  return (
+    <span className="flex items-center gap-1.5" data-testid="lifetime">
+      {meta.saved ? <span title="This session does not expire. It stays until you delete it.">Kept</span> : <Countdown until={meta.expiresAt} />}
+      {mine && (
+        <button onClick={() => set(!meta.saved)} title={meta.saved ? "Let this session expire again" : "Keep this session: it will not be deleted after 24 hours"} className="rounded border border-edge px-1.5 py-0.5 text-fg2 hover:border-accent-2 hover:text-accent-2">
+          {meta.saved ? "Make temporary" : "Keep"}
+        </button>
+      )}
+    </span>
+  );
+}
 
 function Countdown({ until }: { until: number }) {
   const [now, setNow] = useState(() => Date.now());
@@ -105,8 +53,8 @@ function Countdown({ until }: { until: number }) {
   const h = Math.floor(ms / 3600_000);
   const m = Math.floor((ms % 3600_000) / 60_000);
   return (
-    <span title={`This session and all its state are deleted automatically at ${new Date(until).toLocaleString()}`} className={ms < 3600_000 ? "text-amber-400" : ""}>
-      expires in {h}h {m}m
+    <span title={`Temporary session: deleted with all its state at ${new Date(until).toLocaleString()}`} className={ms < 3600_000 ? "text-amber-400" : ""}>
+      Deleted in {h}h {m}m
     </span>
   );
 }
@@ -157,9 +105,9 @@ function GlobalSearch({ sessionId }: { sessionId: string }) {
           else if (e.key === "Enter") go(hi);
           else if (e.key === "Escape") ref.current?.blur();
         }}
-        placeholder="Search tools, features, hardware…  Ctrl+K"
+        placeholder="Search…  Ctrl+K" title="Search views, features and hardware (Ctrl+K)"
         aria-label="Search"
-        className="w-44 rounded border border-edge bg-panel-2 px-2 py-1 text-[11px] text-fg outline-none placeholder:text-faint focus:w-64 focus:border-accent-2 sm:w-56"
+        className="w-44 rounded border border-edge bg-panel-2 px-2 py-1 text-[11px] text-fg outline-none placeholder:text-faint focus:border-accent-2 2xl:w-64"
       />
       {open && results.length > 0 && (
         <div className="absolute right-0 top-8 z-50 w-80 overflow-hidden rounded border border-edge bg-panel shadow-xl">
@@ -184,7 +132,25 @@ function Header({ sessionId, theme, setTheme, onMenu }: { sessionId: string; the
   const faults = useArch((s) => s.faults);
   const ready = useArch((s) => s.live.dbs.STATE_DB?.["FEATURE|system"]?.state === "ready");
   const streams = useArch((s) => Object.values(s.streams).filter((x) => x.running).length);
+  const mine = useArch((s) => s.mine);
   const [copied, setCopied] = useState(false);
+  const copyLink = async () => {
+    if (mode === "server" && mine && !meta?.shared) {
+      const a = await ask({
+        title: "Who may open the link?",
+        body: "This session is private: only this browser can open it. If you share it, anybody with the link can use the switch. Only you can rename or delete it.",
+        actions: [
+          { id: "copy", label: "Copy, keep private" },
+          { id: "share", label: "Share and copy", tone: "primary" },
+        ],
+      });
+      if (!a) return;
+      if (a === "share") await sessionsApi.update(sessionId, { shared: true });
+    }
+    await navigator.clipboard?.writeText(`${location.origin}${sessionPath(sessionId)}`);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1200);
+  };
   const connCls = conn === "open" ? "bg-emerald-400" : conn === "gone" ? "bg-red-500" : "animate-pulse bg-amber-400";
   const connTxt = conn === "open" ? "Live" : conn === "gone" ? "Ended" : conn === "reconnecting" ? "Reconnecting" : "Connecting";
   return (
@@ -204,30 +170,21 @@ function Header({ sessionId, theme, setTheme, onMenu }: { sessionId: string; the
           {meta?.name ?? "…"}
         </span>
         <span className="text-faint">·</span>
-        <code className="text-code" title="Session ID — share it to open the same switch in another tab or browser">
+        <code className="text-code" title={mode === "local" ? "Session ID. It opens the same switch in any tab of this browser." : meta?.shared ? "Session ID. Shared: anybody with the link can use this switch." : "Session ID. Private: only this browser can open it."}>
           {sessionId}
         </code>
-        <button
-          className="text-faint hover:text-accent-2"
-          title="Copy session link"
-          aria-label="Copy session link"
-          onClick={() => {
-            navigator.clipboard?.writeText(`${location.origin}${sessionPath(sessionId)}`);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1200);
-          }}
-        >
-          {copied ? "✓" : "⧉"}
+        <button className="text-faint hover:text-accent-2" title="Copy session link" aria-label="Copy session link" onClick={() => void copyLink().catch((e: Error) => useArch.setState({ error: e.message }))}>
+          {copied ? "✓" : <Copy size={12} />}
         </button>
       </div>
       <div className="hidden items-center gap-3 text-[11px] text-muted md:flex">
-        <span title={vendor.asic}>
-          {vendor.asicShort} · 32×100G · {vendor.cpuShort}
+        <span title={`${vendor.asic}, 32×100G, ${vendor.cpuShort}`} className="hidden 2xl:inline">
+          {vendor.asicShort}
         </span>
         <span className={ready ? "text-emerald-500" : "text-amber-500"}>● {ready ? "System ready" : "Booting"}</span>
         {faults.length > 0 && <span className="text-red-400">⚠ {faults.length} fault(s)</span>}
         {streams > 0 && <span className="text-cyan-500">⇶ {streams} stream(s)</span>}
-        {meta && <Countdown until={meta.expiresAt} />}
+        {meta && <Lifetime />}
       </div>
       <div className="ml-auto flex items-center gap-2">
         {mode === "local" && (
@@ -293,6 +250,13 @@ function Sidebar({ sessionId, slug, collapsed, setCollapsed, onNavigate }: { ses
 
 /* --------------------------------------------------------------- the shell */
 
+const GONE: Record<string, [string, string]> = {
+  expired: ["Session expired", "A temporary session is deleted 24 hours after it is made. To have one for longer, press Keep in its top bar."],
+  deleted: ["Session deleted", "This session was deleted from another tab."],
+  private: ["This session is private", "It belongs to another browser. Its owner can share it with the copy button next to the session ID."],
+  storage: ["This browser cannot store the session", "The switch runs in your browser and needs its storage. Leave the private window, or allow this site to store data, and try again."],
+};
+
 type Dock = "terminal" | "logs" | "timeline";
 
 export function LabShell({ sessionId, slug }: { sessionId: string; slug: string }) {
@@ -301,18 +265,30 @@ export function LabShell({ sessionId, slug }: { sessionId: string; slug: string 
   const connDetail = useArch((s) => s.connDetail);
   const loaded = useArch((s) => s.loaded);
   const error = useArch((s) => s.error);
+  const mode = useArch((s) => s.mode);
   const clearError = useArch((s) => s.clearError);
+  const disconnect = useArch((s) => s.disconnect);
   const router = useRouter();
   const params = useSearchParams();
   const split = params.get("split");
   const solo = params.get("solo") === "1";
-  const desktop = useIsDesktop();
+  const desktop = useMinWidth(1024);
 
   const [theme, setTheme] = useStored("lab-theme", "dark");
   const [sideCollapsed, setSideCollapsed] = useStored("lab-side-collapsed", false);
-  const [inspOpen, setInspOpen] = useStored("lab-insp-open", true);
+  // The inspector follows the selection and the step being explained; pinned, it stays.
+  const [pinned, setPinned] = useStored("lab-insp-pinned", false);
+  const [inspShown, setInspShown] = useState(false);
+  const inTrace = useInTrace();
+  const selected = useArch((s) => s.selected);
+  const tracing = useArch((s) => s.pinned) && inTrace;
+  const steps = useArch((s) => s.log.length > 0);
+  const select = useArch((s) => s.select);
+  useEffect(() => setInspShown(!!selected), [selected]);
+  useEffect(() => void (tracing && setInspShown(true)), [tracing]);
+  const inspOpen = pinned || inspShown;
   const [inspW, setInspW] = useStored("lab-insp-w", 360);
-  const [dockOpenDesk, setDockOpenDesk] = useStored("lab-dock-open", true);
+  const [dockOpenDesk, setDockOpenDesk] = useStored("lab-dock-open", false);
   const [dockOpenMob, setDockOpenMob] = useState(false); // phones: collapsed until asked for
   const dockOpen = desktop ? dockOpenDesk : dockOpenMob;
   const setDockOpen = desktop ? setDockOpenDesk : setDockOpenMob;
@@ -320,20 +296,18 @@ export function LabShell({ sessionId, slug }: { sessionId: string; slug: string 
   const [dock, setDock] = useStored<Dock>("lab-dock-tab", "terminal");
   const [dockMax, setDockMax] = useState(false);
   const [maxed, setMaxed] = useState(false);
-  const [splitPct, setSplitPct] = useStored("lab-split", 50);
+  const [splitW, setSplitW] = useStored("lab-split-w", 560);
   const [drawer, setDrawer] = useState(false);
   const [mobInsp, setMobInsp] = useState(false);
   const splitRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     connect(sessionId);
-  }, [sessionId, connect]);
-  useEffect(() => {
-    if (!maxed) return;
-    const k = (e: KeyboardEvent) => e.key === "Escape" && setMaxed(false);
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [maxed]);
+    return disconnect;
+  }, [sessionId, connect, disconnect]);
+  useEscape(() => setMaxed(false), maxed);
+  useEscape(() => setDrawer(false), drawer);
+  useEscape(() => setMobInsp(false), mobInsp);
 
   const page = PAGE_BY_SLUG[slug];
   const Page = PAGE_COMPONENTS[slug];
@@ -346,19 +320,17 @@ export function LabShell({ sessionId, slug }: { sessionId: string; slug: string 
       Unknown page “{slug}”. <Link className="text-accent-2 underline" href={sessionPath(sessionId)}>Go to the overview</Link>.
     </div>
   ) : (
-    <PageBoundary slug={slug}>
+    <Boundary key={slug} name="This view">
       <Page />
-    </PageBoundary>
+    </Boundary>
   );
 
   if (conn === "gone")
     return (
       <div data-theme={theme} className="flex h-[100dvh] items-center justify-center bg-canvas p-6 text-fg">
         <div className="max-w-md rounded-lg border border-edge bg-panel p-6 text-center">
-          <div className="mb-2 text-lg font-semibold">Session {connDetail === "expired" ? "expired" : connDetail === "deleted" ? "deleted" : "not found"}</div>
-          <p className="mb-4 text-sm text-muted">
-            {connDetail === "expired" ? "Sessions are removed automatically 24 hours after they are created." : connDetail === "deleted" ? "This session was deleted from another tab." : `There is no session with ID ${sessionId} on this server.`}
-          </p>
+          <div className="mb-2 text-lg font-semibold">{GONE[connDetail ?? ""]?.[0] ?? "Session not found"}</div>
+          <p className="mb-4 text-sm text-muted">{GONE[connDetail ?? ""]?.[1] ?? `There is no session with ID ${sessionId}. It may have been deleted, or made in another browser.`}</p>
           <Link href="/lab" className="btn-primary inline-block px-4">
             Go to the session manager
           </Link>
@@ -369,73 +341,65 @@ export function LabShell({ sessionId, slug }: { sessionId: string; slug: string 
   const workspace = (
     <div className="flex min-h-0 flex-1 flex-col">
       {!solo && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-edge bg-panel px-3 py-1.5">
-          <nav className="flex min-w-0 items-center gap-1 text-[11px] text-faint" aria-label="Breadcrumb">
-            <Link href="/lab" className="hover:text-accent-2">
-              Lab
-            </Link>
-            <span>/</span>
-            <span>{page?.section.title}</span>
-            <span>/</span>
-          </nav>
-          <h1 className="text-sm font-semibold text-fg">{page?.title ?? slug}</h1>
-          <span className="hidden truncate text-[11px] text-muted xl:inline">{page?.summary}</span>
-          <div className="ml-auto flex items-center gap-1.5">
+        <div className="flex h-10 shrink-0 items-center gap-2 border-b border-edge bg-panel px-3">
+          <h1 className="shrink-0 text-sm font-semibold text-fg">{page?.title ?? slug}</h1>
+          <span className="hidden min-w-0 truncate text-[11px] text-muted md:inline">{page?.summary}</span>
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
             {desktop && (
-              <select value={split ?? ""} onChange={(e) => setSplit(e.target.value || null)} className="rounded border border-edge bg-panel-2 px-1.5 py-1 text-[11px] text-fg2" title="Split screen: show a second view beside this one" aria-label="Split screen">
-                <option value="">Split view…</option>
+              <select value={split ?? ""} onChange={(e) => setSplit(e.target.value || null)} className="w-32 rounded border border-edge bg-panel-2 px-1.5 py-1 text-[11px] text-fg2" title="Split screen: show a second view beside this one" aria-label="Split screen">
+                <option value="">{split ? "Close the split" : "Split view…"}</option>
                 {PAGES.filter((p) => p.slug !== slug).map((p) => (
                   <option key={p.slug} value={p.slug}>
-                    ◫ {p.title}
+                    {p.title}
                   </option>
                 ))}
               </select>
             )}
-            {split && (
-              <button className={iconBtn} onClick={() => setSplit(null)} title="Close split view">
-                ✕ split
-              </button>
-            )}
-            <button className={iconBtn} onClick={() => detach(slug)} title="Open this view in a separate browser tab (same session)" aria-label="Open in new tab">
-              ↗
-            </button>
+            <IconButton label="Open this view in a new tab (same session)" onClick={() => detach(slug)} className="!h-7">
+              <ExternalLink size={14} />
+            </IconButton>
             {desktop && (
-              <button className={iconBtn} onClick={() => setMaxed(!maxed)} title={maxed ? "Restore (Esc)" : "Maximize workspace"} aria-label="Maximize workspace">
-                {maxed ? "⤡" : "⤢"}
-              </button>
+              <IconButton label={maxed ? "Restore the panels (Esc)" : "Maximise this view"} active={maxed} onClick={() => setMaxed(!maxed)} className="!h-7">
+                {maxed ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </IconButton>
+            )}
+            {desktop && !maxed && !inspOpen && (
+              <IconButton label="Show the inspector" onClick={() => setInspShown(true)} className="!h-7">
+                <PanelRightOpen size={14} />
+              </IconButton>
             )}
             {!desktop && (
-              <button className={iconBtn} onClick={() => setMobInsp(true)} title="Step and component details">
-                ⓘ
-              </button>
+              <IconButton label="Step and component details" onClick={() => setMobInsp(true)} className="!h-7">
+                <Info size={14} />
+              </IconButton>
             )}
           </div>
         </div>
       )}
       <div ref={splitRef} className="flex min-h-0 flex-1">
-        <div className="min-w-0 overflow-auto" style={{ flexBasis: SplitPage ? `${splitPct}%` : "100%", flexGrow: SplitPage ? 0 : 1, flexShrink: 0 }}>
+        <div className="min-w-0 overflow-auto" style={SplitPage ? { flex: `0 1 ${splitW}px`, minWidth: 200 } : { flex: 1 }}>
           {loaded ? body : <Loading />}
         </div>
         {SplitPage && (
           <>
-            <DragHandle axis="x" title="Drag to resize the split" className="w-1 shrink-0 cursor-col-resize bg-edge hover:bg-accent-2" onDrag={(d) => setSplitPct(Math.min(80, Math.max(20, splitPct + (d / (splitRef.current?.clientWidth ?? 1000)) * 100)))} />
+            <Resizer axis="x" sign={1} label="Width of the first view" size={splitW} min={280} max={() => (splitRef.current?.clientWidth ?? 1000) - 280} onChange={setSplitW} className="w-1 bg-edge" />
             <div className="flex min-w-0 flex-1 flex-col">
               <div className="flex items-center gap-2 border-b border-edge bg-panel-2 px-2 py-1 text-[11px] text-muted">
                 <Link href={sessionPath(sessionId, split!)} className="font-semibold text-fg hover:text-accent-2">
                   {PAGE_BY_SLUG[split!]?.title}
                 </Link>
-                <button className="ml-auto hover:text-accent-2" onClick={() => detach(split!)} title="Open in a new tab">
-                  ↗
-                </button>
-                <button className="hover:text-accent-2" onClick={() => setSplit(null)} title="Close">
-                  ✕
-                </button>
+                <IconButton label="Open the second view in a new tab" onClick={() => detach(split!)} className="ml-auto !h-6">
+                  <ExternalLink size={13} />
+                </IconButton>
+                <IconButton label="Close the second view" onClick={() => setSplit(null)} className="!h-6">
+                  <X size={13} />
+                </IconButton>
               </div>
               <div className="min-h-0 flex-1 overflow-auto">
                 {loaded ? (
-                  <PageBoundary slug={split!}>
+                  <Boundary key={split} name="This view">
                     <SplitPage />
-                  </PageBoundary>
+                  </Boundary>
                 ) : (
                   <Loading />
                 )}
@@ -444,42 +408,50 @@ export function LabShell({ sessionId, slug }: { sessionId: string; slug: string 
           </>
         )}
       </div>
-      <PlayerBar />
+      <PlayerBar onExplain={() => (desktop ? setInspShown(true) : setMobInsp(true))} />
     </div>
   );
 
+  // A view that is open as the page does not need a second copy below it.
+  const tabs = (["terminal", "logs", "timeline"] as Dock[]).filter((t) => t !== slug && t !== split);
+  const tab = tabs.find((t) => t === dock);
+  const open = dockOpen && !!tab;
   const dockPanel = !solo && !maxed && (
-    <div className={`relative flex shrink-0 flex-col border-t border-edge bg-panel ${dockMax ? "h-[70%]" : ""}`} style={dockOpen && !dockMax ? { height: dockH } : undefined}>
-      {dockOpen && !dockMax && <DragHandle axis="y" title="Drag to resize" className="absolute inset-x-0 -top-1 z-20 h-2 cursor-row-resize hover:bg-accent-2/40" onDrag={(d) => setDockH(Math.min(window.innerHeight - 200, Math.max(120, dockH - d)))} />}
-      <div className="flex items-center border-b border-edge">
-        {(["terminal", "logs", "timeline"] as Dock[]).map((t) => (
-          <button key={t} onClick={() => (setDock(t), setDockOpen(true))} className={`px-3 py-1.5 text-[11px] font-medium ${dock === t && dockOpen ? "border-b-2 border-accent-2 text-accent-2" : "text-muted hover:text-fg"}`}>
+    <div className={`relative flex shrink-0 flex-col border-t border-edge bg-panel ${open && dockMax ? "h-[70%]" : ""}`} style={open && !dockMax ? { height: dockH, maxHeight: "70%" } : undefined}>
+      {open && !dockMax && <Resizer axis="y" sign={-1} label="Height of the bottom panel" size={dockH} min={120} max={() => window.innerHeight - 260} onChange={setDockH} className="absolute inset-x-0 -top-1 h-2" />}
+      <div className="flex h-8 shrink-0 items-center border-b border-edge">
+        {tabs.map((t) => (
+          <button key={t} aria-expanded={open && tab === t} onClick={() => (setDock(t), setDockOpen(!(open && tab === t)))} className={`h-full px-3 text-[11px] font-medium ${tab === t && open ? "border-b-2 border-accent-2 text-accent-2" : "text-muted hover:text-fg"}`}>
             {t === "terminal" ? "Terminal" : t === "logs" ? "System logs" : "Event timeline"}
           </button>
         ))}
-        <div className="ml-auto flex items-center gap-1 pr-2">
-          <button className={iconBtn} onClick={() => detach(dock === "logs" ? "logs" : dock === "timeline" ? "timeline" : "terminal")} title="Detach into a separate browser tab">
-            ↗
-          </button>
-          {dockOpen && (
-            <button className={iconBtn} onClick={() => setDockMax(!dockMax)} title={dockMax ? "Restore" : "Maximize panel"}>
-              {dockMax ? "⤡" : "⤢"}
-            </button>
+        <div className="ml-auto flex items-center gap-0.5 pr-1.5">
+          {open && (
+            <>
+              <IconButton label="Open this panel in a new tab" onClick={() => detach(tab!)} className="!h-7">
+                <ExternalLink size={13} />
+              </IconButton>
+              <IconButton label={dockMax ? "Restore the panel" : "Maximise the panel"} onClick={() => setDockMax(!dockMax)} className="!h-7">
+                {dockMax ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </IconButton>
+            </>
           )}
-          <button className={iconBtn} onClick={() => (setDockOpen(!dockOpen), setDockMax(false))} title={dockOpen ? "Minimize panel" : "Show panel"} aria-label="Toggle bottom panel">
-            {dockOpen ? "▾" : "▴"}
-          </button>
+          <IconButton label={open ? "Minimise the panel" : "Show the panel"} onClick={() => (setDock(tab ?? tabs[0]), setDockOpen(!open), setDockMax(false))} className="!h-7">
+            {open ? <PanelBottomClose size={14} /> : <PanelBottomOpen size={14} />}
+          </IconButton>
         </div>
       </div>
-      {dockOpen && <div className="min-h-0 flex-1">{!loaded ? <Loading /> : dock === "terminal" ? <CliTerminal /> : dock === "logs" ? <SysLog compact /> : <EventLog compact />}</div>}
+      {open && <div className="min-h-0 flex-1">{!loaded ? <Loading /> : tab === "terminal" ? <CliTerminal /> : tab === "logs" ? <SysLog compact /> : <EventLog compact />}</div>}
     </div>
   );
 
   const inspector = (
     <div className="flex h-full flex-col">
-      <div className="max-h-[50%] shrink-0 overflow-auto border-b border-edge">
-        <StepCard />
-      </div>
+      {steps && (
+        <div className="max-h-[50%] shrink-0 overflow-auto border-b border-edge">
+          <StepCard />
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-auto">
         <ComponentInfo openDb={() => router.push(sessionPath(sessionId, "databases"))} />
       </div>
@@ -488,11 +460,12 @@ export function LabShell({ sessionId, slug }: { sessionId: string; slug: string 
 
   return (
     <div data-theme={theme} className="flex h-[100dvh] flex-col bg-canvas text-fg">
+      <AskHost />
       <PlayerClock />
       {!solo && <Header sessionId={sessionId} theme={theme} setTheme={setTheme} onMenu={() => setDrawer(true)} />}
-      {conn !== "open" && conn !== "idle" && (
+      {loaded && conn !== "open" && conn !== "idle" && (
         <div className="border-b border-amber-500/40 bg-amber-500/10 px-3 py-1 text-[11px] text-amber-500" role="status">
-          {conn === "connecting" ? "Connecting to the session…" : `Connection lost — reconnecting${connDetail ? ` (${connDetail})` : ""}. The session keeps running on the server; nothing is lost.`}
+          {`Connection lost, reconnecting${connDetail ? ` (${connDetail})` : ""}.${mode === "local" ? "" : " The session keeps running on the server; nothing is lost."}`}
         </div>
       )}
       {error && (
@@ -521,24 +494,19 @@ export function LabShell({ sessionId, slug }: { sessionId: string; slug: string 
           {workspace}
           {dockPanel}
         </main>
-        {!solo && !maxed && desktop && (
-          <aside className="relative flex shrink-0 border-l border-edge bg-panel" style={{ width: inspOpen ? inspW : 28 }}>
-            {inspOpen && <DragHandle axis="x" title="Drag to resize" className="absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize hover:bg-accent-2/40" onDrag={(d) => setInspW(Math.min(640, Math.max(260, inspW - d)))} />}
-            {inspOpen ? (
-              <div className="flex min-w-0 flex-1 flex-col">
-                <div className="flex items-center justify-between border-b border-edge px-2 py-1">
-                  <span className="panel-title">Inspector</span>
-                  <button className="text-faint hover:text-accent-2" onClick={() => setInspOpen(false)} title="Hide inspector" aria-label="Hide inspector">
-                    »
-                  </button>
-                </div>
-                <div className="min-h-0 flex-1">{inspector}</div>
-              </div>
-            ) : (
-              <button className="w-full text-[11px] text-faint hover:text-accent-2" onClick={() => setInspOpen(true)} title="Show inspector" aria-label="Show inspector">
-                «
-              </button>
-            )}
+        {!solo && !maxed && desktop && inspOpen && (
+          <aside aria-label="Inspector" className="relative flex shrink-0 flex-col border-l border-edge bg-panel" style={{ width: inspW }}>
+            <Resizer axis="x" sign={-1} label="Width of the inspector" size={inspW} min={260} max={() => Math.min(640, window.innerWidth - 560)} onChange={setInspW} className="absolute inset-y-0 -left-1 w-2" />
+            <div className="flex h-8 shrink-0 items-center border-b border-edge pl-3 pr-1.5">
+              <span className="panel-title mr-auto">Inspector</span>
+              <IconButton label={pinned ? "Unpin: hide it when nothing is selected" : "Keep the inspector open"} active={pinned} onClick={() => setPinned(!pinned)} className="!h-7">
+                {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+              </IconButton>
+              <IconButton label="Hide the inspector" onClick={() => (setPinned(false), setInspShown(false), select(null))} className="!h-7">
+                <PanelRightClose size={14} />
+              </IconButton>
+            </div>
+            <div className="min-h-0 flex-1">{inspector}</div>
           </aside>
         )}
         {mobInsp && !desktop && (

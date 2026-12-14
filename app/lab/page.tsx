@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { AskHost } from "@/components/ui/kit";
 import { SessionDirectory } from "@/components/lab/pages/Workspace";
 
 export default function LabHome() {
@@ -19,6 +20,7 @@ export default function LabHome() {
         </p>
         <SessionDirectory />
       </main>
+      <AskHost />
     </div>
   );
 }

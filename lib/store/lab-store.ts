@@ -28,17 +28,19 @@ import { startCollector, stopCollector, resetCollector } from "../sflow/collecto
 import { isSwitch } from "../models/device";
 import { cliModeFor, runSonicCli, enterSonicCli, CliStack, cliPrompt } from "../commands/sonic-cli";
 import { isValidMac, isUnicast, normalizeMac } from "../models/mac";
-import { CloudSyncStatus } from "../firebase/types";
-import { saveSession, loadSession, deleteSession, newSessionId } from "../firebase/session-service";
+import { Access, CloudSyncStatus } from "../firebase/types";
+import { saveSession, loadSession, deleteSession, LoadError, newSessionId } from "../firebase/session-service";
 import { getAppStorage } from "../firebase/storage-fallback";
 import { autoLayout } from "../topology/auto-layout";
 import { nodeWidth } from "../topology/node-size";
 import { parseLabFile } from "./lab-file";
-import { ConfigChange, diffConfig, projectConfig } from "./config-changes";
+import { packetHops } from "../switch3d/model";
+import { ConfigChange, configHome, diffConfig, projectConfig } from "./config-changes";
 
 const CONFIG_CHANGE_LIMIT = 500;
 let configChangeSeq = 0;
-const nextConfigChangeId = () => ++configChangeSeq;
+/** Higher than any in the list, also when that came from a saved lab or from another tab. */
+const nextConfigChangeId = () => (configChangeSeq = Math.max(configChangeSeq, useLabStore.getState().configChanges.at(-1)?.id ?? 0) + 1);
 export const CAPTURE_LIMIT = 4000; // room for steady control traffic (STP BPDUs, LLDP, OSPF…) plus the last commands
 
 export interface TerminalLine {
@@ -232,9 +234,12 @@ interface LabState {
   autoSave: boolean;
   /** The lab is also kept in the cloud (the user saved it there, or opened it from there). */
   inCloud: boolean;
+  /** Who else can open the copy in the cloud. */
+  access: Access;
   /** Save this lab. `browserOnly` = do not upload it (autosave of a lab that was never put in the cloud). */
-  saveToCloud(name?: string, opts?: { browserOnly?: boolean }): Promise<{ ok: boolean; id?: string; error?: string }>;
-  loadFromCloud(sessionId: string): Promise<{ ok: boolean; error?: string }>;
+  saveToCloud(name?: string, opts?: { browserOnly?: boolean; access?: Access }): Promise<{ ok: boolean; id?: string; error?: string }>;
+  /** `copied`: it was somebody else's shared lab, and this is now an own copy with another ID. */
+  loadFromCloud(sessionId: string): Promise<{ ok: boolean; error?: string; reason?: LoadError["reason"]; copied?: boolean }>;
   deleteFromCloud(sessionId: string): Promise<{ ok: boolean; error?: string }>;
   setAutoSave(enabled: boolean): void;
   restoreLastSession(): Promise<boolean>;
@@ -364,6 +369,7 @@ const freshLab = () => ({
   future: [],
   currentSessionId: newSessionId(),
   inCloud: false,
+  access: "private" as Access,
   lastSavedAt: null,
   cloudSyncStatus: "idle" as const,
   cloudError: null,
@@ -835,7 +841,7 @@ export const useLabStore = create<LabState>((set, get) => {
   const configured = (deviceId: string, what: string, next: NetworkState) => {
     const { network, configChanges } = get();
     const [was, is] = [network.devices[deviceId], next.devices[deviceId]];
-    const changes = was && is ? diffConfig(projectConfig(was), projectConfig(is), { deviceId, deviceName: is.name, command: `${what}  (set in the inspector)`, ts: Date.now(), inConfigMode: false, output: [] }, nextConfigChangeId) : [];
+    const changes = was && is ? diffConfig(projectConfig(was), projectConfig(is), { deviceId, deviceName: is.name, command: `${what}  (set in the inspector)`, ts: Date.now(), inConfigMode: false, output: [], db: configHome(is) }, nextConfigChangeId) : [];
     set({ network: next, configChanges: [...configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) });
   };
   /** Open a ready-made lab: how it starts is not something to undo, to save or to list as a change. */
@@ -897,6 +903,8 @@ export const useLabStore = create<LabState>((set, get) => {
   },
   selectEvent(id) {
     set({ selectedEventId: id });
+    const hop = id ? packetHops(get().events).findIndex((h) => h.id === id) : -1;
+    if (hop >= 0) get().showPacketHop(hop); // the animation shows the packet that is being read about
   },
   selectConnection(id) {
     set({ selectedConnectionId: id, ...(id ? { selectedDeviceId: undefined, selectedInterfaceId: undefined } : {}) });
@@ -1179,7 +1187,7 @@ export const useLabStore = create<LabState>((set, get) => {
     const changes = diffConfig(
       before,
       projectConfig(device),
-      { deviceId, deviceName: device.name, command: input, ts: Date.now(), inConfigMode: stack.length > 1, output },
+      { deviceId, deviceName: device.name, command: input, ts: Date.now(), inConfigMode: stack.length > 1, output, db: configHome(device) },
       nextConfigChangeId,
     );
 
@@ -1231,7 +1239,7 @@ export const useLabStore = create<LabState>((set, get) => {
       }
       stack = r.toBash ? ["exec"] : r.stack;
     }
-    const changes = diffConfig(before, projectConfig(device), { deviceId, deviceName: device.name, command: `${lines.join(" ; ")}  (applied from the GUI)`, ts: Date.now(), inConfigMode: true, output: errors }, nextConfigChangeId);
+    const changes = diffConfig(before, projectConfig(device), { deviceId, deviceName: device.name, command: `${lines.join(" ; ")}  (applied from the GUI)`, ts: Date.now(), inConfigMode: true, output: errors, db: configHome(device) }, nextConfigChangeId);
     if (changes.some((c) => c.kind !== "fail")) remember();
     set({ network: draft, configChanges: changes.length ? [...get().configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) : get().configChanges });
     if (!opts?.silent) get().appendTerminal(deviceId, transcript);
@@ -1588,7 +1596,7 @@ export const useLabStore = create<LabState>((set, get) => {
   },
 
   async saveToCloud(name, opts) {
-    const { currentSessionId, labName, network, terminals, terminalHistory, cliMode, selectedDeviceId } = get();
+    const { currentSessionId, labName, network, terminals, terminalHistory, cliMode, selectedDeviceId, configChanges } = get();
     const key = userStateKey(get());
     set({ cloudSyncStatus: "saving", cloudError: null });
     try {
@@ -1601,12 +1609,15 @@ export const useLabStore = create<LabState>((set, get) => {
         terminalHistory,
         cliMode,
         selectedDeviceId,
+        configChanges,
+        access: opts?.access ?? get().access,
         browserOnly: opts?.browserOnly,
       });
       if (get().currentSessionId !== currentSessionId) return { ok: true, id: saved.id }; // another lab was opened meanwhile
 
       set({
         inCloud: get().inCloud || saved.storage === "cloud",
+        access: saved.access ?? "private",
         currentSessionId: saved.id,
         labName: saved.name,
         cloudSyncStatus: saved.storage === "cloud" ? "synced" : "offline",
@@ -1626,13 +1637,8 @@ export const useLabStore = create<LabState>((set, get) => {
   },
 
   async loadFromCloud(sessionId) {
-    set({ cloudSyncStatus: "saving", cloudError: null });
     try {
       const session = await loadSession(sessionId);
-      if (!session) {
-        set({ cloudSyncStatus: "error", cloudError: "Session not found" });
-        return { ok: false, error: "Session not found" };
-      }
 
       stopTrafficTimer();
       capturePredicates.clear();
@@ -1653,21 +1659,23 @@ export const useLabStore = create<LabState>((set, get) => {
         terminals: session.terminals || {},
         terminalHistory: session.terminalHistory || {},
         cliMode: session.cliMode || {},
+        configChanges: session.configChanges ?? [],
         selectedDeviceId,
         deviceSeq: nextDeviceSeq(devices),
         inCloud: session.storage !== "browser",
-        cloudSyncStatus: session.storage === "browser" ? "offline" : "synced",
-        lastSavedAt: session.updatedAt,
+        access: session.access ?? "private",
+        cloudSyncStatus: session.copied ? "idle" : session.storage === "browser" || session.storageNote ? "offline" : "synced",
+        cloudError: session.storageNote ?? null,
+        lastSavedAt: session.copied ? null : session.updatedAt,
       });
       savedKey = userStateKey(get());
 
       getAppStorage().setItem("sonic_simulator_active_session_id", session.id);
 
-      return { ok: true };
+      return { ok: true, copied: session.copied };
     } catch (err: any) {
-      const msg = err?.message || "Failed to load session";
-      set({ cloudSyncStatus: "error", cloudError: msg });
-      return { ok: false, error: msg };
+      // the lab that is open is still the open one, saved or not as it was
+      return { ok: false, error: err?.message || "Failed to load session", reason: err instanceof LoadError ? err.reason : "failed" };
     }
   },
 
@@ -1675,7 +1683,7 @@ export const useLabStore = create<LabState>((set, get) => {
     try {
       const ok = await deleteSession(sessionId);
       if (get().currentSessionId === sessionId) {
-        set({ currentSessionId: newSessionId(), inCloud: false, cloudSyncStatus: "idle", lastSavedAt: null }); // the open lab stays, unsaved
+        set({ currentSessionId: newSessionId(), inCloud: false, access: "private", cloudSyncStatus: "idle", lastSavedAt: null }); // the open lab stays, unsaved
         getAppStorage().removeItem("sonic_simulator_active_session_id");
       }
       return { ok };

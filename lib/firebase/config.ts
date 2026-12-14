@@ -70,10 +70,10 @@ export function saveStoredFirebaseConfig(config: FirebaseConfigOptions | null): 
 /** NEXT_PUBLIC_CLOUD=off keeps every lab in the browser (and the test suite away from the live database). */
 export const cloudDisabled = () => process.env.NEXT_PUBLIC_CLOUD === "off";
 
-/** Loaded on first use: the Firebase client is large, and a lab that stays in the browser never needs it. */
-export async function getFirestoreDb(): Promise<Firestore> {
+async function getApp(): Promise<FirebaseApp> {
+  if (cloudDisabled()) throw new Error("the cloud is switched off"); // tests must not reach the live project by any way
   const config = getStoredFirebaseConfig()!;
-  const [{ initializeApp, getApps }, { getFirestore }] = await Promise.all([import("firebase/app"), import("firebase/firestore")]);
+  const { initializeApp, getApps } = await import("firebase/app");
   // One app per project, so that changing the project in the settings works without a reload.
   const name = `${config.projectId}/${config.apiKey}`;
   let app = getApps().find((a) => a.name === name);
@@ -81,7 +81,30 @@ export async function getFirestoreDb(): Promise<Firestore> {
     app = initializeApp(config, name);
     if (typeof window !== "undefined") void startAnalytics(app);
   }
+  return app;
+}
+
+/** Loaded on first use: the Firebase client is large, and a lab that stays in the browser never needs it. */
+export async function getFirestoreDb(): Promise<Firestore> {
+  const [app, { getFirestore }] = await Promise.all([getApp(), import("firebase/firestore")]);
   return getFirestore(app);
+}
+
+/**
+ * The anonymous account of this browser, which owns the labs saved here. `create` makes one when there
+ * is none yet. Null: there is none, or the Firebase project does not offer them (Anonymous sign-in is off).
+ */
+export async function cloudUser(create = false): Promise<string | null> {
+  const [app, { getAuth, signInAnonymously }] = await Promise.all([getApp(), import("firebase/auth")]);
+  const auth = getAuth(app);
+  await auth.authStateReady();
+  if (auth.currentUser || !create) return auth.currentUser?.uid ?? null;
+  try {
+    return (await signInAnonymously(auth)).user.uid;
+  } catch (e) {
+    if (/operation-not-allowed|admin-restricted-operation|configuration-not-found/.test((e as { code?: string }).code ?? "")) return null;
+    throw e;
+  }
 }
 
 async function startAnalytics(app: FirebaseApp): Promise<void> {

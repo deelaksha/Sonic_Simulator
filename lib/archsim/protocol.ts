@@ -12,8 +12,12 @@ export interface SessionMeta {
   name: string;
   createdAt: number;
   updatedAt: number;
-  /** hard expiry (createdAt + TTL); the server deletes the session after this */
+  /** a temporary session is deleted after this; see `expired` */
   expiresAt: number;
+  /** kept by its owner: it does not expire */
+  saved?: boolean;
+  /** anybody with the link may open it; otherwise only the browser that made it */
+  shared?: boolean;
   vendor: VendorProfile["id"];
 }
 
@@ -110,6 +114,8 @@ export interface LiveState {
 }
 
 export interface FullState extends LiveState {
+  /** may the browser that gets this rename, keep, share and delete the session? */
+  mine?: boolean;
   meta: SessionMeta;
   seq: number;
   term: TermLine[];
@@ -145,8 +151,13 @@ export type ServerMsg =
   | { type: "replay"; events: SessionEvent[] }
   | { type: "event"; event: SessionEvent }
   | { type: "error"; message: string }
-  | { type: "gone"; reason: "expired" | "deleted" | "not-found" }
+  | { type: "gone"; reason: "expired" | "deleted" | "not-found" | "private" }
   | { type: "pong" };
+
+/** What an owner can change about a session. */
+export type SessionPatch = { name?: string; saved?: boolean; shared?: boolean };
+
+export const expired = (m: SessionMeta, now = Date.now()) => !m.saved && m.expiresAt <= now;
 
 export const SESSION_ID_RE = /^[a-z0-9]{10}$/;
 

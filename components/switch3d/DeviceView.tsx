@@ -9,7 +9,7 @@
  * All data comes from the live simulated device (lib/switch3d/model.ts).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, ExternalLink } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
 import { ChassisKind, activityOf, chassisKind, cpuView, hopUsesCpu, peerOf, portViews } from "@/lib/switch3d/model";
@@ -17,7 +17,8 @@ import { PacketToolbar, usePacketPlayer } from "./packetPlayer";
 import { CSS } from "./styles";
 import { FaceProps, InternetFace, PcRear, RouterFace, ServerRear, SwitchFace } from "./faces";
 import { DevicePacket, Internals, InternetInternals } from "./internals";
-import { useEscape } from "@/components/ui/kit";
+import { IconButton, useEscape } from "@/components/ui/kit";
+import { openHardwareTab } from "@/components/shell/lab-link";
 
 /** Box size per kind (px): width, panel height, depth. */
 const SIZE: Record<ChassisKind, { W: number; H: number; D: number }> = {
@@ -152,6 +153,9 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
             </button>
           ))}
         </div>
+        <IconButton label="Open in a new tab (same lab, kept in step)" onClick={() => openHardwareTab(useLabStore.getState().currentSessionId!, device.id)}>
+          <ExternalLink size={14} />
+        </IconButton>
         <div className="hidden min-w-0 lg:block">
           <PacketToolbar p={player} />
         </div>

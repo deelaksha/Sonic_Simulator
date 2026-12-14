@@ -19,6 +19,8 @@ export interface ConfigChange {
   command: string;
   /** added / modified / removed configuration, or a configuration command that failed */
   kind: "add" | "mod" | "del" | "fail";
+  /** Where it is kept: "CONFIG_DB" on a SONiC device, "Linux" on a host. */
+  db?: string;
   /** config object, e.g. "VLAN_MEMBER|Vlan10|Ethernet0" or "eth0 ipv4" */
   key?: string;
   prev?: string;
@@ -28,6 +30,8 @@ export interface ConfigChange {
 }
 
 type Proj = Map<string, Record<string, string>>;
+
+export const configHome = (d: Device) => (isSonicDevice(d) ? "CONFIG_DB" : "Linux");
 
 export function projectConfig(d: Device): Proj {
   if (isSonicDevice(d)) return flatten(projectConfigDb(d), "|");
@@ -73,7 +77,7 @@ const CONFIG_CMD = /^(sudo\s+)?(config\b|ip\s+(-[46]\s+)?(a|addr|address|r|route
 export function diffConfig(
   before: Proj,
   after: Proj,
-  base: { deviceId: string; deviceName: string; command: string; ts: number; inConfigMode: boolean; output: OutputLine[] },
+  base: { deviceId: string; deviceName: string; command: string; ts: number; inConfigMode: boolean; output: OutputLine[]; db?: string },
   nextId: () => number,
 ): ConfigChange[] {
   const errors = base.output.filter((o) => o.kind === "error").map((o) => o.text.trim());
@@ -85,6 +89,7 @@ export function diffConfig(
     deviceId: base.deviceId,
     deviceName: base.deviceName,
     command: base.command,
+    db: base.db,
     status,
     message: errors[0],
     ...c,

@@ -1,5 +1,5 @@
 /** GET /api/diagnose/{sessionId}[?format=json] — why is this saved topology lab failing? (docs/DIAGNOSE_API.md) */
-import { loadLabSession, SESSION_ID } from "../../../../lib/diagnose/session";
+import { loadLabSession, PrivateLab, SESSION_ID } from "../../../../lib/diagnose/session";
 import { fail, respond } from "../../../../lib/diagnose/respond";
 
 export const dynamic = "force-dynamic";
@@ -10,6 +10,7 @@ export async function GET(req: Request, { params }: { params: { sessionId: strin
   try {
     lab = await loadLabSession(params.sessionId);
   } catch (e) {
+    if (e instanceof PrivateLab) return fail(403, "This lab is private. Press Diagnose, then Share and make a link, in the lab, or POST the exported lab to /api/diagnose.");
     return fail(502, `Could not read the session: ${(e as Error).message}. You can POST the exported lab to /api/diagnose instead.`);
   }
   if (!lab?.network?.devices) return fail(404, "No saved lab with this session ID. Press Save in the lab first, or POST the exported lab to /api/diagnose.");

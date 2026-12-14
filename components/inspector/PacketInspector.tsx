@@ -11,7 +11,7 @@ import type { SimEvent } from "@/lib/engine";
 import { Frame } from "@/lib/models/packet";
 import { isSwitch } from "@/lib/models/device";
 import { frameToBytes } from "@/lib/sflow/wire";
-import { buildJourney, classifiedVlan, hasWireBytes, HeaderChange, headerChanges, headerFields, Journey, layerRanges, packetKey, packetsOf, Visit } from "@/lib/trace/journey";
+import { buildJourney, classifiedVlan, hasWireBytes, HeaderChange, headerChanges, headerFields, Journey, journeySummary, layerRanges, packetKey, packetsOf, Visit } from "@/lib/trace/journey";
 import { Empty, TabBar } from "@/components/ui/kit";
 import { OsiPanel } from "./OsiPanel";
 import { MacLookupView, RouteLookupView, ArpLookupView, EncapsulationView } from "./LookupViews";
@@ -55,6 +55,7 @@ export function PacketInspector() {
           </select>
           <ChevronDown size={14} className="pointer-events-none absolute right-2 top-2 text-muted" />
         </div>
+        {journey && <Summary journey={journey} />}
         {event && (
           <p className="mt-2 text-[11px] leading-snug text-fg2">
             <span className="text-muted">
@@ -87,6 +88,33 @@ export function PacketInspector() {
         </>
       )}
     </div>
+  );
+}
+
+function Summary({ journey }: { journey: Journey }) {
+  const s = useMemo(() => journeySummary(journey), [journey]);
+  return (
+    <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[11px]" data-testid="packet-summary">
+      <dt className="text-muted">Protocol</dt>
+      <dd className="text-fg">
+        {s.protocol}
+        {s.id && <span className="text-muted"> · ID {s.id}</span>}
+      </dd>
+      <dt className="text-muted">From, to</dt>
+      <dd className="break-all font-mono text-[10.5px] text-fg">
+        {s.source} → {s.destination}
+      </dd>
+      <dt className="text-muted">Result</dt>
+      <dd className="text-fg2">
+        {s.reached.length > 0 && <span className="text-ok">reached {s.reached.join(", ")}</span>}
+        {s.dropped.map((d, i) => (
+          <span key={i} className="block text-danger">
+            dropped by {d.device}: {d.reason}
+          </span>
+        ))}
+        {!s.reached.length && !s.dropped.length && "still on the way when the recording ended"}
+      </dd>
+    </dl>
   );
 }
 

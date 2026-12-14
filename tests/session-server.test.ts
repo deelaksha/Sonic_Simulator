@@ -15,6 +15,9 @@ afterEach(async () => {
   cleanup = [];
 });
 
+/** The cookie of the first visitor of each server; a Tab without another one uses it. */
+const cookies = new Map<number, { cookie: string }>();
+
 async function boot(opts: Partial<ManagerOptions> = {}, dir = mkdtempSync(join(tmpdir(), "archsess-"))) {
   const mgr = new SessionManager({ dir, saveDelayMs: 5, ...opts });
   const wss = new WebSocketServer({ noServer: true });
@@ -28,19 +31,27 @@ async function boot(opts: Partial<ManagerOptions> = {}, dir = mkdtempSync(join(t
     await new Promise((r) => server.close(r));
   };
   cleanup.push(stop);
-  const api = async (path: string, method = "GET", body?: unknown) => {
-    const r = await fetch(`http://localhost:${port}/api/sessions${path}`, { method, body: body ? JSON.stringify(body) : undefined });
-    return { status: r.status, data: await r.json() };
+  const visitor = () => {
+    const jar = { cookie: "" };
+    const api = async (path: string, method = "GET", body?: unknown) => {
+      const r = await fetch(`http://localhost:${port}/api/sessions${path}`, { method, headers: jar.cookie ? { cookie: jar.cookie } : {}, body: body ? JSON.stringify(body) : undefined });
+      const set = r.headers.get("set-cookie");
+      if (set) jar.cookie = set.split(";")[0];
+      return { status: r.status, data: await r.json(), set };
+    };
+    return { api, jar };
   };
-  return { mgr, port, api, dir, stop };
+  const me = visitor();
+  cookies.set(port, me.jar);
+  return { mgr, port, api: me.api, visitor, dir, stop };
 }
 
 class Tab {
   msgs: ServerMsg[] = [];
   ws: WebSocket;
   ready: Promise<void>;
-  constructor(port: number, session: string, lastSeq?: number) {
-    this.ws = new WebSocket(`ws://localhost:${port}/ws?session=${session}${lastSeq !== undefined ? `&lastSeq=${lastSeq}` : ""}`);
+  constructor(port: number, session: string, lastSeq?: number, jar = cookies.get(port)!) {
+    this.ws = new WebSocket(`ws://localhost:${port}/ws?session=${session}${lastSeq !== undefined ? `&lastSeq=${lastSeq}` : ""}`, { headers: jar.cookie ? { cookie: jar.cookie } : {} });
     this.ws.on("message", (d) => this.msgs.push(JSON.parse(String(d))));
     this.ready = new Promise((r) => this.ws.on("open", () => r()));
     cleanup.push(async () => this.ws.close());
@@ -151,8 +162,9 @@ describe("session server", () => {
     a.mgr.flush();
     await a.stop();
     cleanup = cleanup.filter((c) => c !== a.stop);
-    // new server process on the same directory
+    // new server process on the same directory, same visitor
     const b = await boot({}, a.dir);
+    cookies.get(b.port)!.cookie = cookies.get(a.port)!.cookie;
     const s = b.mgr.get(id);
     expect(s.sim.st.dbs.HW_VLAN["100|Ethernet8"]).toBeDefined();
     expect(s.term.some((l) => l.text.includes("switchport access Vlan 100"))).toBe(true);
@@ -199,5 +211,78 @@ describe("session server", () => {
     await t.until(() => t.events.some((e) => e.type === "capture" && e.lines.some((l) => l.includes("Reply 10.1.0.1 is-at " + ROUTER_MAC))));
     const res = t.events.find((e) => e.type === "packet.result");
     expect(res && res.type === "packet.result" && res.result.decision).toBe("flooded+copied");
+  });
+
+  it("keeps a session private: another browser sees no list entry and cannot open, read, change or delete it", async () => {
+    const { api, port, visitor } = await boot();
+    const id = (await api("", "POST", { name: "mine" })).data.id;
+    const other = visitor();
+    expect((await other.api("")).data.sessions).toHaveLength(0);
+    for (const [path, method] of [["", "GET"], ["", "PATCH"], ["", "DELETE"], ["/export", "GET"], ["/duplicate", "POST"], ["/snapshots", "GET"], ["/snapshots", "POST"]] as const)
+      expect((await other.api(`/${id}${path}`, method, method === "GET" ? undefined : { name: "x", shared: true })).status, `${method} ${path}`).toBe(403);
+    const t = new Tab(port, id, undefined, other.jar);
+    await t.until(() => t.msgs.length > 0);
+    expect(t.msgs).toEqual([{ type: "gone", reason: "private" }]);
+    expect((await api(`/${id}`)).data.name).toBe("mine");
+  });
+
+  it("a shared session can be used by link, but only its owner manages it", async () => {
+    const { api, port, visitor } = await boot();
+    const id = (await api("", "POST", {})).data.id;
+    expect((await api(`/${id}`, "PATCH", { shared: true })).data).toMatchObject({ shared: true, mine: true });
+    const other = visitor();
+    const t = new Tab(port, id, undefined, other.jar);
+    await t.until(() => t.msgs.some((m) => m.type === "welcome"));
+    expect((await other.api(`/${id}`)).data.mine).toBe(false);
+    expect((await other.api("")).data.sessions).toHaveLength(0);
+    expect((await other.api(`/${id}`, "DELETE")).status).toBe(403);
+    expect((await other.api(`/${id}`, "PATCH", { name: "stolen" })).status).toBe(403);
+    expect((await other.api(`/${id}/duplicate`, "POST", {})).data).toMatchObject({ mine: true });
+    // no longer shared: the visitor is disconnected, the owner is not
+    const mine = new Tab(port, id);
+    await mine.until(() => mine.msgs.some((m) => m.type === "welcome"));
+    expect([mine, t].map((x) => x.msgs.flatMap((m) => (m.type === "welcome" ? [m.state.mine] : [])))).toEqual([[true], [false]]);
+    await api(`/${id}`, "PATCH", { shared: false });
+    await t.until(() => t.msgs.some((m) => m.type === "gone" && m.reason === "private"));
+    expect(mine.msgs.some((m) => m.type === "gone")).toBe(false);
+  });
+
+  it("never tells anybody who the owner is", async () => {
+    const { api, mgr, jar } = await boot().then((b) => ({ ...b, jar: cookies.get(b.port)! }));
+    const a = await api("", "POST", {});
+    expect(a.set).toMatch(/HttpOnly/);
+    expect(a.set).toMatch(/SameSite=Lax/);
+    const secret = jar.cookie.split("=")[1];
+    const seen = JSON.stringify([(await api("")).data, (await api(`/${a.data.id}`)).data, (await api(`/${a.data.id}/export`)).data, mgr.get(a.data.id).fullState()]);
+    expect(seen).not.toContain(secret);
+    expect(seen).not.toContain('"owner"');
+    expect(JSON.stringify(mgr.get(a.data.id).save())).not.toContain(secret); // only a hash on disk
+  });
+
+  it("a kept session outlives 24 hours, also over a restart; letting go starts a new 24 hours", async () => {
+    const a = await boot({ ttlMs: 300 });
+    const keep = (await a.api("", "POST", {})).data.id;
+    const temp = (await a.api("", "POST", {})).data.id;
+    expect((await a.api(`/${keep}`, "PATCH", { saved: true })).data.saved).toBe(true);
+    await new Promise((r) => setTimeout(r, 350));
+    a.mgr.sweep();
+    expect((await a.api(`/${keep}`)).status).toBe(200);
+    expect((await a.api(`/${temp}`)).status).toBe(404);
+    a.mgr.flush();
+    const b = await boot({ ttlMs: 300 }, a.dir);
+    cookies.get(b.port)!.cookie = cookies.get(a.port)!.cookie;
+    expect((await b.api("")).data.sessions.map((s: { id: string }) => s.id)).toEqual([keep]);
+    const m = (await b.api(`/${keep}`, "PATCH", { saved: false })).data;
+    expect(m.saved).toBe(false);
+    expect(m.expiresAt).toBeGreaterThan(Date.now());
+    await new Promise((r) => setTimeout(r, 350));
+    expect((await b.api(`/${keep}`)).status).toBe(410);
+  });
+
+  it("limits how many sessions one visitor can keep", async () => {
+    const { api } = await boot({ maxSaved: 1 });
+    const [a, b] = [(await api("", "POST", {})).data.id, (await api("", "POST", {})).data.id];
+    expect((await api(`/${a}`, "PATCH", { saved: true })).status).toBe(200);
+    expect((await api(`/${b}`, "PATCH", { saved: true })).status).toBe(429);
   });
 });

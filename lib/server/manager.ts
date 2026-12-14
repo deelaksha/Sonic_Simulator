@@ -1,22 +1,28 @@
 /**
  * Owns every simulation session: creation, lookup, persistence to disk,
- * WebSocket fan-out, hard expiry (default 24 h after creation), idle unloading
- * and resource limits.
+ * WebSocket fan-out, expiry (default 24 h after creation, unless the owner keeps
+ * the session), idle unloading and resource limits.
+ *
+ * Access: every browser has a random cookie; a session belongs to the one that made
+ * it. Its ID alone opens nothing unless the owner shares it. Sessions from before
+ * this rule have no owner and stay open to whoever has the ID, until they expire.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { WebSocket } from "ws";
 import type { ClientMsg, ServerMsg, SessionMeta } from "../archsim/protocol";
-import { SESSION_ID_RE } from "../archsim/protocol";
+import { expired, SESSION_ID_RE } from "../archsim/protocol";
 import type { VendorProfile } from "../archsim/vendors";
 import { DEFAULT_LIMITS, SavedSession, Session, SessionLimits } from "./session";
 
 export interface ManagerOptions {
   dir: string;
-  /** hard lifetime of a session (ms); default 24 h */
+  /** lifetime of a session that is not kept (ms); default 24 h */
   ttlMs: number;
+  /** sessions one visitor can keep */
+  maxSaved: number;
   /** unload an idle session (no tabs, no running traffic) from memory after this long */
   idleMs: number;
   maxSessions: number;
@@ -29,6 +35,7 @@ export interface ManagerOptions {
 export const DEFAULT_OPTIONS: ManagerOptions = {
   dir: join(process.cwd(), ".data", "sessions"),
   ttlMs: 24 * 3600_000,
+  maxSaved: 20,
   idleMs: 15 * 60_000,
   maxSessions: 200,
   maxLoaded: 30,
@@ -46,6 +53,19 @@ export class HttpError extends Error {
   }
 }
 
+const COOKIE = "sonic_owner";
+const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
+
+/** Who is asking, from the cookie. With `res`, a visitor without one gets it. */
+export function visitor(req: IncomingMessage, res?: ServerResponse): string | undefined {
+  const has = new RegExp(`(?:^|;\\s*)${COOKIE}=([a-f0-9]{32})(?:;|$)`).exec(req.headers.cookie ?? "")?.[1];
+  if (has || !res) return has && hash(has);
+  const secret = randomBytes(16).toString("hex");
+  const https = req.headers["x-forwarded-proto"] === "https";
+  res.setHeader("set-cookie", `${COOKIE}=${secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${400 * 24 * 3600}${https ? "; Secure" : ""}`);
+  return hash(secret);
+}
+
 const newId = () => {
   let s = "";
   while (s.length < 10) s += randomBytes(8).toString("base64").replace(/[^a-z0-9]/g, "");
@@ -56,6 +76,7 @@ export class SessionManager {
   readonly opts: ManagerOptions;
   private loaded = new Map<string, Session>();
   private index = new Map<string, SessionMeta>();
+  private owners = new Map<string, string | undefined>();
   private saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private sweeper?: ReturnType<typeof setInterval>;
 
@@ -67,8 +88,9 @@ export class SessionManager {
       try {
         const saved = JSON.parse(readFileSync(join(this.opts.dir, f), "utf8")) as SavedSession;
         this.index.set(saved.meta.id, saved.meta);
+        this.owners.set(saved.meta.id, saved.owner);
         // traffic that was running when the server stopped resumes on startup
-        if (saved.streams?.some((s) => s.running) && saved.meta.expiresAt > Date.now()) this.load(saved.meta.id, saved);
+        if (saved.streams?.some((s) => s.running) && !expired(saved.meta)) this.load(saved.meta.id, saved);
       } catch {
         /* ignore unreadable files */
       }
@@ -82,22 +104,43 @@ export class SessionManager {
     return join(this.opts.dir, `${id}.json`);
   }
 
-  list(): SessionMeta[] {
-    const now = Date.now();
-    return [...this.index.values()].filter((m) => m.expiresAt > now).sort((a, b) => b.updatedAt - a.updatedAt);
+  /** The sessions of one visitor, or all of them. */
+  list(owner?: string): SessionMeta[] {
+    return [...this.index.values()].filter((m) => !expired(m) && (!owner || this.owners.get(m.id) === owner)).sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  create(name?: string, vendor: VendorProfile["id"] = "broadcom", from?: SavedSession): Session {
+  isOwner = (id: string, who?: string) => !this.owners.get(id) || this.owners.get(id) === who;
+
+  /** What the API answers about a session. */
+  describe = (s: Session, who?: string) => ({ ...s.meta, mine: this.isOwner(s.meta.id, who) });
+
+  /** A session this visitor may use. Throws 403 when it is somebody else's and not shared. */
+  open(id: string, who?: string): Session {
+    const s = this.get(id);
+    if (!s.meta.shared && !this.isOwner(id, who)) throw new HttpError(403, "this session is private; ask its owner to share it");
+    return s;
+  }
+
+  /** A session this visitor may rename, keep, share and delete. */
+  own(id: string, who?: string): Session {
+    const s = this.open(id, who);
+    if (!this.isOwner(id, who)) throw new HttpError(403, "only the owner of this session can do that");
+    return s;
+  }
+
+  create(name?: string, vendor: VendorProfile["id"] = "broadcom", from?: SavedSession, owner?: string): Session {
     if (this.list().length >= this.opts.maxSessions) throw new HttpError(429, `session limit reached (${this.opts.maxSessions}); delete old sessions or wait for them to expire`);
     this.makeRoom();
     let id = newId();
     while (this.index.has(id)) id = newId();
     const now = Date.now();
     const meta: SessionMeta = { id, name: (name ?? "").trim().slice(0, 80) || `Lab ${new Date(now).toISOString().slice(0, 16).replace("T", " ")}`, createdAt: now, updatedAt: now, expiresAt: now + this.opts.ttlMs, vendor: from?.sim.vendor ?? vendor };
-    const saved = from ? { ...from, meta, seq: 0, recent: [], streams: from.streams.map((s) => ({ ...s, running: false })), captures: [] } : undefined;
+    const saved = from ? { ...from, meta, owner, seq: 0, recent: [], streams: from.streams.map((s) => ({ ...s, running: false })), captures: [] } : undefined;
     const s = new Session(meta, this.opts.limits, saved);
+    s.owner = owner;
     this.attach(s);
     this.index.set(id, meta);
+    this.owners.set(id, owner);
     this.saveNow(s);
     return s;
   }
@@ -120,29 +163,46 @@ export class SessionManager {
     if (!SESSION_ID_RE.test(id)) throw new HttpError(400, "malformed session id");
     const meta = this.index.get(id);
     if (!meta) throw new HttpError(404, "session not found");
-    if (meta.expiresAt <= Date.now()) {
+    if (expired(meta)) {
       this.remove(id, "expired");
       throw new HttpError(410, "session expired");
     }
     return this.loaded.get(id) ?? this.load(id);
   }
 
-  rename(id: string, name: string): SessionMeta {
-    const s = this.get(id);
-    s.meta.name = name.trim().slice(0, 80) || s.meta.name;
+  /** Rename, keep (no expiry) or share. Letting go of a kept session starts a new lifetime. */
+  update(id: string, p: { name?: unknown; saved?: unknown; shared?: unknown }, who?: string): Session {
+    const s = this.own(id, who);
+    if (!s.owner && who) {
+      // made before sessions had owners: it becomes the visitor's, and stays open to whoever else has the link
+      s.owner = who;
+      this.owners.set(id, who);
+      s.meta.shared = true;
+    }
+    if (typeof p.name === "string") s.meta.name = p.name.trim().slice(0, 80) || s.meta.name;
+    if (typeof p.saved === "boolean" && p.saved !== !!s.meta.saved) {
+      if (p.saved && this.list(who).filter((m) => m.saved).length >= this.opts.maxSaved) throw new HttpError(429, `you can keep ${this.opts.maxSaved} sessions; let go of one first`);
+      s.meta.saved = p.saved;
+      if (!p.saved) s.meta.expiresAt = Date.now() + this.opts.ttlMs;
+    }
+    if (typeof p.shared === "boolean") s.meta.shared = p.shared;
     s.emit({ type: "meta", meta: s.meta, source: "session", destination: "all", status: "info" });
-    return s.meta;
+    if (!s.meta.shared)
+      for (const c of [...s.clients].filter((c) => !this.isOwner(id, this.who.get(c)))) {
+        s.send({ type: "gone", reason: "private" }, c);
+        c.close(4403, "private");
+      }
+    return s;
   }
 
-  duplicate(id: string, name?: string): Session {
-    const src = this.get(id);
-    return this.create(name ?? `Copy of ${src.meta.name}`, src.meta.vendor, src.save());
+  duplicate(src: Session, name?: string, owner?: string): Session {
+    return this.create(name ?? `Copy of ${src.meta.name}`, src.meta.vendor, src.save(), owner);
   }
 
-  import(data: unknown, name?: string): Session {
+  import(data: unknown, name?: string, owner?: string): Session {
     const d = data as SavedSession;
     if (!d || d.format !== "sonic-sim-session" || d.version !== 1 || !d.sim?.st?.dbs) throw new HttpError(400, "not a sonic-sim-session export (format/version mismatch)");
-    return this.create(name ?? `${d.meta?.name ?? "Imported"} (imported)`, d.sim.vendor, d);
+    return this.create(name ?? `${d.meta?.name ?? "Imported"} (imported)`, d.sim.vendor, d, owner);
   }
 
   remove(id: string, reason: "expired" | "deleted" = "deleted"): void {
@@ -156,6 +216,7 @@ export class SessionManager {
     if (t) clearTimeout(t);
     this.saveTimers.delete(id);
     this.index.delete(id);
+    this.owners.delete(id);
     rmSync(this.file(id), { force: true });
   }
 
@@ -223,7 +284,11 @@ export class SessionManager {
 
   sweep() {
     const now = Date.now();
-    for (const m of [...this.index.values()]) if (m.expiresAt <= now) this.remove(m.id, "expired");
+    for (const m of [...this.index.values()]) if (expired(m, now)) this.remove(m.id, "expired");
+    for (const s of this.loaded.values()) {
+      if (s.clients.size) s.lastSeen = now;
+      else if (s.busy && now - s.lastSeen > this.opts.ttlMs) s.stopAllStreams(); // a kept session nobody looks at must not send for ever
+    }
     for (const s of [...this.loaded.values()])
       if (!s.clients.size && !s.busy && now - s.lastActive > this.opts.idleMs) this.unload(s);
     for (const f of existsSync(this.opts.dir) ? readdirSync(this.opts.dir) : [])
@@ -245,10 +310,12 @@ export class SessionManager {
   }
 
   stats() {
-    return { onDisk: this.index.size, loaded: this.loaded.size, ttlHours: this.opts.ttlMs / 3600_000, clients: [...this.loaded.values()].reduce((a, s) => a + s.clients.size, 0) };
+    return { onDisk: this.index.size, loaded: this.loaded.size, maxSaved: this.opts.maxSaved, ttlHours: this.opts.ttlMs / 3600_000, clients: [...this.loaded.values()].reduce((a, s) => a + s.clients.size, 0) };
   }
 
   /* ------------------------------------------------------------ websocket */
+
+  private who = new WeakMap<WebSocket, string | undefined>();
 
   connect(ws: WebSocket, req: IncomingMessage) {
     const url = new URL(req.url ?? "/", "http://x");
@@ -257,18 +324,19 @@ export class SessionManager {
     const send = (m: ServerMsg) => ws.send(JSON.stringify(m));
     let s: Session;
     try {
-      s = this.get(id);
+      s = this.open(id, visitor(req));
     } catch (e) {
       const st = e instanceof HttpError ? e.status : 500;
-      send({ type: "gone", reason: st === 410 ? "expired" : "not-found" });
+      send({ type: "gone", reason: st === 410 ? "expired" : st === 403 ? "private" : "not-found" });
       ws.close(4404, "no session");
       return;
     }
     s.clients.add(ws);
+    this.who.set(ws, visitor(req));
     s.lastActive = Date.now();
     const missed = lastSeq >= 0 ? s.since(lastSeq) : undefined;
     if (missed) send({ type: "replay", events: missed });
-    else send({ type: "welcome", state: s.fullState() });
+    else send({ type: "welcome", state: { ...s.fullState(), mine: this.isOwner(id, visitor(req)) } });
     let alive = true;
     ws.on("pong", () => (alive = true));
     const hb = setInterval(() => {
@@ -284,6 +352,7 @@ export class SessionManager {
         return send({ type: "error", message: "malformed message" });
       }
       const live = this.loaded.get(id);
+      if (live && !live.clients.has(ws)) return; // put out when the owner stopped sharing
       if (!live) return send({ type: "gone", reason: "expired" });
       try {
         live.handle(msg, ws);

@@ -24,40 +24,43 @@ export function PlayerClock() {
 
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
 
-export function PlayerBar() {
+export function PlayerBar({ onExplain }: { onExplain(): void }) {
   const { playing, index, log, speed, play, pause, stepBy, restart, seek, setSpeed, goLive } = useArch();
   const inTrace = useInTrace();
-  const btn = "flex h-8 min-w-8 items-center justify-center rounded border border-edge bg-panel-2 px-2 text-sm text-fg2 hover:border-accent-2 hover:text-accent-2 disabled:opacity-40";
+  const btn = "flex h-7 min-w-7 items-center justify-center rounded border border-edge bg-panel-2 px-2 text-sm text-fg2 hover:border-accent-2 hover:text-accent-2 ";
   const n = log.length;
+  if (!n) return null;
   return (
-    <div className="flex flex-wrap items-center gap-1.5 border-t border-edge bg-panel px-2 py-1.5">
-      <button className={btn} onClick={restart} disabled={!n} title="Restart" aria-label="Restart">
+    <div className="flex h-10 shrink-0 items-center gap-1.5 border-t border-edge bg-panel px-2">
+      <button className={btn} onClick={restart} title="Restart" aria-label="Restart">
         ⏮
       </button>
-      <button className={btn} onClick={() => stepBy(-1)} disabled={!n} title="Previous step" aria-label="Previous step">
+      <button className={btn} onClick={() => stepBy(-1)} title="Previous step" aria-label="Previous step">
         ◀
       </button>
-      <button className={`${btn} w-14 font-semibold`} onClick={playing ? pause : play} disabled={!n} title={playing ? "Pause" : "Play"} aria-label={playing ? "Pause" : "Play"}>
+      <button className={`${btn} w-14 font-semibold`} onClick={playing ? pause : play} title={playing ? "Pause" : "Play"} aria-label={playing ? "Pause" : "Play"}>
         {playing ? "⏸" : "▶"}
       </button>
-      <button className={btn} onClick={() => stepBy(1)} disabled={!n} title="Next step" aria-label="Next step">
+      <button className={btn} onClick={() => stepBy(1)} title="Next step" aria-label="Next step">
         ▶|
       </button>
-      <label className="ml-1 flex items-center gap-1 text-[11px] text-muted">
-        speed
-        <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))} className="rounded border border-edge bg-panel-2 px-1 py-1 text-[11px] text-fg">
+        <select title="Playback speed" aria-label="Playback speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} className="rounded border border-edge bg-panel-2 px-1 py-1 text-[11px] text-fg">
           {SPEEDS.map((s) => (
             <option key={s} value={s}>
               {s}×
             </option>
           ))}
         </select>
-      </label>
-      <input type="range" min={0} max={Math.max(0, n - 1)} value={Math.min(index, Math.max(0, n - 1))} onChange={(e) => seek(Number(e.target.value))} disabled={!n} className="mx-2 min-w-[120px] flex-1 accent-cyan-400" aria-label="Seek step" />
-      <span className="w-24 text-right text-[11px] tabular-nums text-muted">{n ? `step ${index + 1} / ${n}` : "no steps yet"}</span>
+      <input type="range" min={0} max={Math.max(0, n - 1)} value={Math.min(index, Math.max(0, n - 1))} onChange={(e) => seek(Number(e.target.value))} className="mx-2 min-w-[80px] flex-1 accent-cyan-400" aria-label="Seek step" />
+      <button onClick={onExplain} title="Explain this step" className="flex min-w-0 max-w-[45%] items-center gap-1.5 text-[11px] text-fg2 hover:text-accent-2">
+        <span className="shrink-0 tabular-nums text-muted">
+          {index + 1} / {n}
+        </span>
+        <span className="truncate">{log[index]?.title}</span>
+      </button>
       {inTrace ? (
-        <button onClick={goLive} className="rounded border border-amber-500/60 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-500" title="Views currently show the state at this step. Return to the live switch.">
-          viewing step · back to LIVE
+        <button onClick={goLive} className="shrink-0 rounded border border-amber-500/60 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-500" title="Views currently show the state at this step. Return to the live switch.">
+          Back to live
         </button>
       ) : (
         <span className="flex items-center gap-1 px-1 text-[11px] text-emerald-500" title="Tables and counters show the live switch; the animation highlights each step's changes">
@@ -72,12 +75,7 @@ export function StepCard() {
   const step = useStep();
   const select = useArch((s) => s.select);
   const v = useArch((s) => s.vendor);
-  if (!step)
-    return (
-      <div className="p-3 text-xs text-muted">
-        Pick a <b className="text-fg">scenario</b>, type a command in the <b className="text-fg">simulated terminal</b>, or send a packet from the <b className="text-fg">packet generator</b>. Each one produces a sequence of steps that animate here.
-      </div>
-    );
+  if (!step) return null;
   const f = step.fault ? FAULT_BY_ID[step.fault] : undefined;
   const c = FLOW_COLOR[step.kind];
   return (

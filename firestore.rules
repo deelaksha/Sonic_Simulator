@@ -1,17 +1,30 @@
 rules_version = '2';
 
-// Labs have no login: whoever knows a lab's random session ID may use it.
+// A lab belongs to the anonymous account of the browser that saved it. Its ID opens it for somebody
+// else only when it is shared, and then only to read: the app makes them an own copy.
+// Labs from before there were accounts have no owner and stay open to whoever has their ID.
 // Nobody may list the labs, so an ID cannot be found by looking.
+// Needs: Firebase console, Authentication, Sign-in method, Anonymous = enabled.
 // Deploy with: firebase deploy --only firestore:rules
 service cloud.firestore {
   match /databases/{database}/documents {
     match /sonic_sessions/{id} {
-      allow get, delete: if true;
+      function unowned() { return resource == null || !('owner' in resource.data); }
+      function mine() { return request.auth != null && resource.data.owner == request.auth.uid; }
+      function valid() {
+        return id.matches('^session_[A-Za-z0-9_-]{1,80}$')
+          && request.resource.data.id == id
+          && request.resource.data.name is string
+          && request.resource.data.name.size() <= 200
+          // nobody can save in another account's name
+          && (!('owner' in request.resource.data) || (request.auth != null && request.resource.data.owner == request.auth.uid));
+      }
+      allow get: if unowned() || resource.data.shared == true || mine();
       allow list: if false;
-      allow create, update: if id.matches('^session_[A-Za-z0-9_-]{1,80}$')
-        && request.resource.data.id == id
-        && request.resource.data.name is string
-        && request.resource.data.name.size() <= 200;
+      allow create: if valid() && request.auth != null && 'owner' in request.resource.data;
+      // an owned lab keeps its owner
+      allow update: if valid() && (unowned() || (mine() && request.resource.data.owner == resource.data.owner));
+      allow delete: if unowned() || mine();
     }
     // Everything else, also the old shared collection of switch configurations, is closed.
     match /{document=**} {

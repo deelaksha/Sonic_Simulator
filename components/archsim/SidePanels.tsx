@@ -4,6 +4,7 @@ import { COMPONENTS, CompKind, compName } from "@/lib/archsim/catalog";
 import { FAULTS } from "@/lib/archsim/faults";
 import { SCENARIOS } from "@/lib/archsim/scenarios";
 import { useArch } from "@/lib/archsim/store";
+import { ask } from "@/components/ui/kit";
 import { KIND_STYLE } from "./theme";
 
 export function ScenarioPanel() {
@@ -20,7 +21,7 @@ export function ScenarioPanel() {
             {SCENARIOS.filter((s) => s.category === cat).map((s) => (
               <button
                 key={s.id}
-                onClick={() => confirm(`Run "${s.title}"? This resets the session's switch for every connected tab.`) && run(s.id)}
+                onClick={async () => (await ask({ title: `Run “${s.title}”?`, body: "It starts from a freshly reset switch, for every connected tab. Save a snapshot first if you want to keep the present state.", actions: [{ id: "yes", label: "Reset and run", tone: "primary" }] })) && run(s.id)}
                 className={`mb-1 flex w-full items-start gap-2 rounded border px-2 py-1.5 text-left text-xs transition-colors ${current === s.id ? "border-accent-2/70 bg-accent-2/10 text-accent-2" : "border-edge bg-panel-2 text-fg2 hover:border-accent-2/60"}`}
               >
                 <span className="mt-px w-5 shrink-0 text-right tabular-nums text-faint">{s.n}</span>
@@ -61,7 +62,7 @@ export function ExplorerPanel() {
   return (
     <div className="flex h-full flex-col">
       <div className="p-2">
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search components…" className="w-full rounded border border-edge bg-panel-2 px-2 py-1 text-xs text-fg outline-none focus:border-accent-2" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search components…" aria-label="Search components" className="w-full rounded border border-edge bg-panel-2 px-2 py-1 text-xs text-fg outline-none focus:border-accent-2" />
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
         {KIND_ORDER.map((k) => {
@@ -109,7 +110,7 @@ export function FaultPanel() {
                 <input type="checkbox" checked={on} onChange={() => toggle(f.id)} className="accent-red-500" />
                 <span className={`font-semibold ${on ? "text-red-300" : "text-fg"}`}>{f.name}</span>
               </label>
-              <button onClick={() => confirm(`Reproduce "${f.name}"? This resets the session's switch (all tabs) and replays a short setup.`) && reproduce(f.id)} className="rounded border border-red-500/50 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-red-500/20">
+              <button onClick={async () => (await ask({ title: `Reproduce “${f.name}”?`, body: "The switch is reset, for every connected tab, and a short setup is replayed.", actions: [{ id: "yes", label: "Reset and reproduce", tone: "primary" }] })) && reproduce(f.id)} className="rounded border border-red-500/50 px-1.5 py-0.5 text-[10px] text-red-300 hover:bg-red-500/20">
                 Reproduce
               </button>
             </div>

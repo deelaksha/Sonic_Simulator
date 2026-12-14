@@ -2,6 +2,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { Trash2 } from "lucide-react";
+import { ask, IconButton } from "@/components/ui/kit";
 import { PORT_NAMES } from "@/lib/archsim/catalog";
 import { downloadJson, sessionsApi } from "@/lib/archsim/api";
 import { sessionPath } from "@/lib/archsim/nav";
@@ -11,6 +13,12 @@ import { VENDORS } from "@/lib/archsim/vendors";
 import { Empty, Page, Section, Stat } from "../ui";
 
 const fmt = (t: number) => new Date(t).toLocaleString();
+const left = (t: number) => {
+  const min = Math.max(0, Math.round((t - Date.now()) / 60_000));
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+};
+const sure = (title: string, body: string, label: string) => ask({ title, body, actions: [{ id: "yes", label, tone: "danger" }] });
+const removeSession = async (m: SessionMeta) => (await sure(`Delete “${m.name}”?`, "Its configuration, tables and snapshots are removed, and every tab using it is disconnected. This cannot be undone.", "Delete")) && (await sessionsApi.remove(m.id));
 
 /** Session list + create / join / import — shared by /lab and the in-session Session Manager. */
 export function SessionDirectory({ currentId }: { currentId?: string }) {
@@ -19,29 +27,35 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
   const [ttl, setTtl] = useState(24);
   const [local, setLocal] = useState(false);
   const [err, setErr] = useState<string>();
+  const [listErr, setListErr] = useState<string>();
+  const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [vendor, setVendor] = useState("broadcom");
   const [join, setJoin] = useState("");
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => {
+    setLoading(true);
     sessionsApi
       .list()
       .then((r) => {
+        setListErr(undefined);
         setList(r.sessions);
         setTtl(r.server.ttlHours);
         setLocal(r.server.mode === "local");
       })
-      .catch((e) => setErr(String(e.message ?? e)));
+      .catch((e) => setListErr(String(e.message ?? e)))
+      .finally(() => setLoading(false));
   }, []);
+  const change = (f: Promise<unknown>) => void f.then(load, (e: Error) => setErr(e.message));
   useEffect(() => {
     load();
-    const t = setInterval(load, 15_000);
+    const t = setInterval(() => !document.hidden && load(), 15_000);
     return () => clearInterval(t);
   }, [load]);
   const create = async () => {
     setBusy(true);
     try {
-      const m = await sessionsApi.create(name || undefined, vendor);
+      const m = await sessionsApi.create(name || `Lab ${new Date().toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`, vendor);
       router.push(sessionPath(m.id));
     } catch (e) {
       setErr(String((e as Error).message));
@@ -82,27 +96,27 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
                 </option>
               ))}
             </select>
-            <button disabled={busy} onClick={create} className="btn-primary w-full text-center" data-testid="create-session">
-              {busy ? "Creating…" : "＋ Create session"}
+            <button disabled={busy} onClick={create} className="btn-primary w-full text-xs text-center" data-testid="create-session">
+              {busy ? "Creating…" : "Create session"}
             </button>
-            <p className="text-[11px] text-muted">A fresh, booted switch with its own ID. It is deleted automatically {ttl} hours after creation.</p>
+            <p className="text-[11px] text-muted">A fresh, booted switch. It is temporary: deleted after {ttl} hours unless you press Keep.</p>
           </div>
         </Section>
         <Section title="Join by ID or link">
           <div className="space-y-2 text-xs">
             <input value={join} onChange={(e) => setJoin(e.target.value)} onKeyDown={(e) => e.key === "Enter" && doJoin()} placeholder="e.g. k3m9q2x7ab" className="w-full rounded border border-edge bg-panel-2 px-2 py-1 font-mono text-fg outline-none focus:border-accent-2" aria-label="Session ID" />
-            <button onClick={doJoin} className="btn w-full text-center">
+            <button onClick={doJoin} className="btn w-full text-xs text-center">
               Join
             </button>
-            <p className="text-[11px] text-muted">{local ? "Any tab of this browser that opens the same ID connects to the same virtual switch." : "Any tab or browser that opens the same ID connects to the same virtual switch."}</p>
+            <p className="text-[11px] text-muted">{local ? "Works for sessions made in this browser." : "Works for your own sessions and for the ones their owner shared."}</p>
           </div>
         </Section>
         <Section title="Import">
           <label className="btn block cursor-pointer text-center text-xs">
-            ⇪ Import session file (.json)
+            Import session file (.json)
             <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
           </label>
-          <p className="mt-2 text-[11px] text-muted">Restores a previously exported session as a new session with a new ID and a fresh {ttl}-hour lifetime.</p>
+          <p className="mt-2 text-[11px] text-muted">Opens an exported session as a new one, with a new ID.</p>
         </Section>
       </div>
       {local && (
@@ -110,13 +124,27 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
           <b>Browser mode:</b> this site has no session server (for example it is hosted on Vercel), so each switch runs inside your browser and is saved there. Tabs of this browser share a session; other browsers and devices don&apos;t see it, and traffic streams run only while one of its tabs is open. Deploy with the Dockerfile / render.yaml for shared server-side sessions.
         </div>
       )}
-      <Section title={`Sessions ${local ? "in this browser" : "on this server"} (${list?.length ?? "…"})`} actions={<button className="text-[11px] text-muted hover:text-accent-2" onClick={load}>refresh</button>}>
+      <Section title={`Your sessions${list ? ` (${list.length})` : ""}`} actions={<button className="text-[11px] text-muted hover:text-accent-2" onClick={load}>{loading && list ? "Refreshing…" : "Refresh"}</button>}>
+        {listErr && (
+          <div className="mb-2 flex items-center gap-2 text-xs text-red-400" role="alert">
+            <span>
+              {list ? "The list could not be refreshed, so it may be out of date" : "The sessions could not be loaded"}: {listErr}
+            </span>
+            <button className="btn ml-auto shrink-0 text-xs" onClick={load} disabled={loading}>
+              {loading ? "Trying…" : "Try again"}
+            </button>
+          </div>
+        )}
         {!list ? (
-          <div className="text-xs text-muted">Loading…</div>
+          !listErr && (
+            <div className="text-xs text-muted" role="status">
+              Loading…
+            </div>
+          )
         ) : !list.length ? (
           <Empty>No sessions yet — create one above.</Empty>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-edge text-left text-[11px] text-faint">
@@ -124,8 +152,10 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
                   <th className="px-2 py-1 font-medium">ID</th>
                   <th className="px-2 py-1 font-medium">Silicon</th>
                   <th className="px-2 py-1 font-medium">Last activity</th>
-                  <th className="px-2 py-1 font-medium">Expires</th>
-                  <th />
+                  <th className="px-2 py-1 font-medium">Deleted in</th>
+                  <th>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -135,15 +165,27 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
                     <td className="px-2 py-1 font-mono text-code">{m.id}</td>
                     <td className="px-2 py-1 text-fg2">{VENDORS[m.vendor]?.asicShort}</td>
                     <td className="px-2 py-1 text-muted">{fmt(m.updatedAt)}</td>
-                    <td className="px-2 py-1 text-muted">{fmt(m.expiresAt)}</td>
-                    <td className="px-2 py-1 text-right">
-                      {m.id === currentId ? (
-                        <span className="text-[11px] text-accent-2">current</span>
-                      ) : (
-                        <Link className="btn inline-block px-2 py-0.5 text-[11px]" href={sessionPath(m.id)}>
-                          Resume
-                        </Link>
-                      )}
+                    <td className="whitespace-nowrap px-2 py-1 text-muted" title={m.saved ? "Kept: stays until you delete it" : fmt(m.expiresAt)}>
+                      {m.saved ? <span className="text-emerald-500">Never, kept</span> : left(m.expiresAt)}
+                    </td>
+                    <td className="px-2 py-1">
+                      <div className="flex items-center justify-end gap-1">
+                        <button className="btn px-2 py-0.5 text-[11px]" onClick={() => change(sessionsApi.update(m.id, { saved: !m.saved }))}>
+                          {m.saved ? "Make temporary" : "Keep"}
+                        </button>
+                        {m.id === currentId ? (
+                          <span className="px-2 text-[11px] text-accent-2">open now</span>
+                        ) : (
+                          <>
+                            <Link className="btn inline-block px-2 py-0.5 text-[11px]" href={sessionPath(m.id)}>
+                              Open
+                            </Link>
+                            <IconButton label={`Delete ${m.name}`} onClick={() => change(removeSession(m))} className="!h-7">
+                              <Trash2 size={14} />
+                            </IconButton>
+                          </>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -158,6 +200,8 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
 
 export function SessionsPage() {
   const meta = useArch((s) => s.meta);
+  const mine = useArch((s) => s.mine);
+  const mode = useArch((s) => s.mode);
   const setVendor = useArch((s) => s.setVendor);
   const reset = useArch((s) => s.resetSwitch);
   const router = useRouter();
@@ -167,7 +211,7 @@ export function SessionsPage() {
   const [msg, setMsg] = useState<string>();
   const id = meta?.id;
   const loadSnaps = useCallback(() => {
-    if (id) sessionsApi.snapshots(id).then(setSnaps).catch(() => {});
+    if (id) sessionsApi.snapshots(id).then(setSnaps, (e: Error) => setMsg(`The snapshots could not be read: ${e.message}`));
   }, [id]);
   useEffect(() => setName(meta?.name ?? ""), [meta?.name]);
   useEffect(loadSnaps, [loadSnaps]);
@@ -191,9 +235,10 @@ export function SessionsPage() {
       <div className="grid gap-3 lg:grid-cols-2">
         <Section title="This session">
           <div className="space-y-2 text-xs">
+            {!mine && <p className="text-muted">You are using a shared session. Only its owner can rename, keep, share or delete it.</p>}
             <div className="flex gap-2">
-              <input value={name} onChange={(e) => setName(e.target.value)} className="flex-1 rounded border border-edge bg-panel-2 px-2 py-1 text-fg outline-none focus:border-accent-2" aria-label="Rename session" />
-              <button className="btn" onClick={() => act(() => sessionsApi.rename(id, name), "Renamed.")}>
+              <input value={name} disabled={!mine} onChange={(e) => setName(e.target.value)} className="min-w-0 flex-1 rounded border border-edge bg-panel-2 px-2 py-1 text-fg outline-none focus:border-accent-2" aria-label="Rename session" />
+              <button className="btn text-xs" disabled={!mine || !name.trim() || name === meta.name} onClick={() => act(() => sessionsApi.update(id, { name }), "Renamed.")}>
                 Rename
               </button>
             </div>
@@ -202,10 +247,22 @@ export function SessionsPage() {
               <code className="text-code">{id}</code>
               <span>Created</span>
               <span>{fmt(meta.createdAt)}</span>
-              <span>Auto-expires</span>
-              <span>{fmt(meta.expiresAt)} (24 h after creation)</span>
-              <span>Silicon profile</span>
-              <select value={meta.vendor} onChange={(e) => confirm("Changing the silicon profile reboots the switch with a factory config (all tabs). Continue?") && setVendor(e.target.value as "broadcom" | "marvell")} className="rounded border border-edge bg-panel-2 px-1 py-0.5 text-fg">
+              <span>Lifetime</span>
+              <span>{meta.saved ? "Kept until you delete it" : `Temporary, deleted ${fmt(meta.expiresAt)}`}</span>
+              {mode === "server" && (
+                <>
+                  <label htmlFor="shared">Access</label>
+                  <select id="shared" disabled={!mine} value={meta.shared ? "link" : "private"} onChange={(e) => act(() => sessionsApi.update(id, { shared: e.target.value === "link" }), e.target.value === "link" ? "Anybody with the link can now use this switch." : "Only this browser can open the session now. Others were disconnected.")} className="rounded border border-edge bg-panel-2 px-1 py-0.5 text-fg">
+                    <option value="private">Private: only this browser</option>
+                    <option value="link">Anybody with the link</option>
+                  </select>
+                </>
+              )}
+              <label htmlFor="silicon">Silicon profile</label>
+              <select id="silicon" value={meta.vendor} onChange={async (e) => {
+                const v = e.target.value as "broadcom" | "marvell";
+                if (await sure("Change the silicon profile?", "The switch restarts with a factory configuration, for every connected tab.", "Change and restart")) setVendor(v);
+              }} className="rounded border border-edge bg-panel-2 px-1 py-0.5 text-fg">
                 {Object.values(VENDORS).map((v) => (
                   <option key={v.id} value={v.id}>
                     {v.label}
@@ -214,17 +271,17 @@ export function SessionsPage() {
               </select>
             </div>
             <div className="flex flex-wrap gap-1.5 pt-1">
-              <button className="btn" onClick={() => act(async () => router.push(sessionPath((await sessionsApi.duplicate(id)).id)), "Duplicated.")}>
-                ⧉ Duplicate
+              <button className="btn text-xs" onClick={() => act(async () => router.push(sessionPath((await sessionsApi.duplicate(id)).id)), "Duplicated.")}>
+                Duplicate
               </button>
-              <button className="btn" onClick={() => act(async () => downloadJson(`sonic-session-${id}.json`, await sessionsApi.exportJson(id)), "Exported.")}>
-                ⇩ Export
+              <button className="btn text-xs" onClick={() => act(async () => downloadJson(`sonic-session-${id}.json`, await sessionsApi.exportJson(id)), "Exported.")}>
+                Export
               </button>
-              <button className="btn" onClick={() => confirm("Reset this switch to factory defaults? Configuration, tables and counters are cleared for every connected tab.") && reset()}>
-                ↺ Reset switch
+              <button className="btn text-xs" onClick={async () => (await sure("Reset this switch?", "Configuration, tables and counters go back to factory defaults, for every connected tab.", "Reset")) && reset()}>
+                Reset switch
               </button>
-              <button className="btn border-red-500/50 text-red-400" onClick={() => confirm(`Delete session ${id} permanently? Every tab using it will be disconnected.`) && act(async () => (await sessionsApi.remove(id), router.push("/lab")), "Deleted.")}>
-                🗑 Delete
+              <button disabled={!mine} className="btn text-xs border-red-500/50 text-red-400" onClick={() => removeSession(meta).then((r) => r && router.push("/lab"), (e: Error) => setMsg(`Failed: ${e.message}`))}>
+                Delete
               </button>
             </div>
           </div>
@@ -233,7 +290,7 @@ export function SessionsPage() {
           <div className="space-y-2 text-xs">
             <div className="flex gap-2">
               <input value={snapName} onChange={(e) => setSnapName(e.target.value)} placeholder="Snapshot name" className="flex-1 rounded border border-edge bg-panel-2 px-2 py-1 text-fg outline-none focus:border-accent-2" aria-label="Snapshot name" />
-              <button className="btn" onClick={() => act(() => sessionsApi.snapshot(id, snapName), "Snapshot saved.").then(() => setSnapName(""))}>
+              <button className="btn text-xs" onClick={() => act(() => sessionsApi.snapshot(id, snapName), "Snapshot saved.").then(() => setSnapName(""))}>
                 Save snapshot
               </button>
             </div>
@@ -244,10 +301,10 @@ export function SessionsPage() {
                 <div key={s.id} className="flex items-center gap-2 rounded border border-edge bg-panel-2 px-2 py-1">
                   <span className="flex-1 text-fg">{s.name}</span>
                   <span className="text-[10px] text-faint">{fmt(s.createdAt)}</span>
-                  <button className="text-accent-2 hover:underline" onClick={() => confirm(`Restore "${s.name}"? The current switch state is replaced for every tab.`) && act(() => sessionsApi.restore(id, s.id), `Restored "${s.name}".`)}>
+                  <button className="text-accent-2 hover:underline" onClick={async () => (await sure(`Restore “${s.name}”?`, "The switch as it is now is replaced, for every tab. Save a snapshot first if you want to come back to it.", "Restore")) && act(() => sessionsApi.restore(id, s.id), `Restored "${s.name}".`)}>
                     restore
                   </button>
-                  <button className="text-red-400 hover:underline" onClick={() => act(() => sessionsApi.deleteSnapshot(id, s.id), "Snapshot deleted.")}>
+                  <button className="text-red-400 hover:underline" onClick={async () => (await sure(`Delete the snapshot “${s.name}”?`, "The switch itself is not changed.", "Delete")) && act(() => sessionsApi.deleteSnapshot(id, s.id), "Snapshot deleted.")}>
                     delete
                   </button>
                 </div>
@@ -294,7 +351,7 @@ export function OverviewPage() {
               const c = live.counters.ports[p];
               const busy = (c?.rxPkts ?? 0) + (c?.txPkts ?? 0) > 0;
               return (
-                <button key={p} onClick={() => select(`port:${p}`)} title={`${p}: ${hw?.oper ?? "down"}${busy ? ` · RX ${c.rxPkts} TX ${c.txPkts}` : ""}`} className={`flex flex-col items-center rounded border px-0.5 py-1 text-[9px] ${hw?.oper === "up" ? "border-emerald-500/60 text-emerald-500" : hw?.admin === "down" ? "border-amber-500/60 text-amber-500" : "border-edge text-faint"}`} style={{ order: (i % 2) * 16 + Math.floor(i / 2) }}>
+                <button key={p} onClick={() => select(`port:${p}`)} title={`${p}: ${hw?.oper ?? "down"}${busy ? ` · RX ${c.rxPkts} TX ${c.txPkts}` : ""}`} className={`flex flex-col items-center rounded border px-0.5 py-1 text-[10px] ${hw?.oper === "up" ? "border-emerald-500/60 text-emerald-500" : hw?.admin === "down" ? "border-amber-500/60 text-amber-500" : "border-edge text-faint"}`} style={{ order: (i % 2) * 16 + Math.floor(i / 2) }}>
                   <span className={`mb-0.5 h-1.5 w-3 rounded-sm ${hw?.oper === "up" ? (busy ? "animate-pulse bg-emerald-400" : "bg-emerald-500") : "bg-edge"}`} />
                   {i + 1}
                 </button>

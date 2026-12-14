@@ -45,13 +45,15 @@ UNDERSTAND WHY → MODIFY → EXPERIMENT AGAIN
 `npm run dev` / `npm start` run `server.ts`: Next.js **plus** the simulation
 backend on the same port. Open `/lab`, create a session, and share its URL
 (`/lab/session/{id}/{page}`) — every tab or browser on that ID drives the same
-simulated switch over a WebSocket; different IDs are fully isolated.
+simulated switch over a WebSocket; different IDs are fully isolated. A session is
+private to the browser that made it until its owner shares it. It is temporary (24
+hours) until its owner presses **Keep**.
 
 | Env var | Default | Meaning |
 |---------|---------|---------|
 | `PORT` | 3000 | HTTP + WebSocket port |
 | `SESSION_DIR` | `.data/sessions` | where sessions are persisted (JSON, atomic writes) |
-| `SESSION_TTL_HOURS` | 24 | sessions are deleted this long after **creation** |
+| `SESSION_TTL_HOURS` | 24 | a session that its owner did not **keep** is deleted this long after creation |
 | `SESSION_IDLE_MINUTES` | 15 | idle sessions (no tabs, no running traffic) are unloaded from memory |
 | `MAX_SESSIONS` / `MAX_LOADED_SESSIONS` | 200 / 30 | resource limits |
 
@@ -73,8 +75,9 @@ returns 404 and the lab shows "No session server behind this site".
 - **Any Docker host** — `docker build -t sonic-lab . && docker run -p 3000:3000 -v sonic-data:/data sonic-lab`.
 
 Code: `lib/archsim/` (engine, protocol, client store), `lib/server/` (session
-manager, REST API), `components/lab/` (application shell and pages). The older
-multi-device topology lab is still available at `/topology-lab`.
+manager, REST API), `components/lab/` (application shell and pages). This lab shows
+the inside of one SONiC switch. Networks of several devices, each with its own
+hardware view, are in the topology lab at `/topology-lab`.
 
 ## Quick start
 
@@ -104,6 +107,7 @@ npm test            # vitest engine tests (MAC learning, ARP, routing, ICMP, VLA
 npm run sim         # headless PC1—SW1—PC2 ping driver (see the full event stream)
 npx tsx scripts/e2e-commands.ts   # headless terminal-command driver
 node scripts/e2e-topology.mjs     # browser tests of /topology-lab (needs Chrome, starts its own server)
+npm run build && node scripts/e2e-lab.mjs   # browser tests of /lab, with and without the session server
 ```
 
 ## Documentation

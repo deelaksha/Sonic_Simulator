@@ -2,7 +2,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { SimEventType } from "@/lib/engine";
-import { packetHops } from "@/lib/switch3d/model";
 import { usePacketPlayer } from "@/components/switch3d/packetPlayer";
 import { Empty } from "@/components/ui/kit";
 
@@ -129,11 +128,7 @@ export function PacketTimeline() {
                 key={e.id}
                 title={e.message}
                 style={{ top: (from + n) * ROW_PX }}
-                onClick={() => {
-                  act().selectEvent(e.id);
-                  const i = own ? packetHops(commands).findIndex((h) => h.id === e.id) : -1;
-                  if (i >= 0) act().showPacketHop(i);
-                }}
+                onClick={() => act().selectEvent(e.id)}
                 className={`${ROW} ${now ? "bg-accent-2/15" : e.id === selectedEventId ? "bg-panel-3" : "hover:bg-panel-2"}`}
               >
                 {own && <span className="w-12 shrink-0 tabular-nums text-faint">{e.timeMs} ms</span>}

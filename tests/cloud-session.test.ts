@@ -159,7 +159,6 @@ describe("Cloud & Firebase Session Support for Switches", () => {
     const delRes = await store.deleteFromCloud(sessionId);
     expect(delRes.ok).toBe(true);
 
-    const check = await loadSession(sessionId);
-    expect(check).toBeNull();
+    await expect(loadSession(sessionId)).rejects.toMatchObject({ reason: "missing" });
   });
 });

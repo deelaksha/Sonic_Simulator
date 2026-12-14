@@ -28,6 +28,7 @@ vi.mock("../lib/firebase/config", async (orig) => ({
   ...(await orig<typeof import("../lib/firebase/config")>()),
   getFirestoreDb: () => (fsMock.on ? {} : null),
   isFirebaseConfigured: () => fsMock.on,
+  cloudUser: async () => "me",
 }));
 vi.mock("firebase/firestore", () => {
   const nested = (v: unknown, inArr = false): boolean =>

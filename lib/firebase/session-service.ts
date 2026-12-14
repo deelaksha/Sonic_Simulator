@@ -6,9 +6,11 @@
  * Includes an automatic local storage fallback so sessions are never lost
  * even before Firebase credentials are configured.
  */
-import { usesOwnProject, getFirestoreDb, isFirebaseConfigured } from "./config";
+import { cloudUser, usesOwnProject, getFirestoreDb, isFirebaseConfigured } from "./config";
 import { getAppStorage } from "./storage-fallback";
+import type { ConfigChange } from "../store/config-changes";
 import {
+  Access,
   CloudSessionData,
   CloudSessionListItem,
   SwitchConfigDetail,
@@ -27,7 +29,7 @@ const SWITCH_SNAPSHOTS_COLLECTION = "sonic_switch_configs";
 const MAX_DOC_BYTES = 950_000;
 const CLOUD_TIMEOUT_MS = 8000;
 
-/** The ID is the only key to a lab, so it must not be guessable. */
+/** For a shared lab the ID is the key, so it must not be guessable. */
 export function newSessionId(): string {
   // randomUUID needs HTTPS and Node 18 has no global crypto; getRandomValues works on plain http too.
   const bytes = globalThis.crypto?.getRandomValues(new Uint8Array(10)) ?? Uint8Array.from({ length: 10 }, () => Math.random() * 256);
@@ -66,7 +68,7 @@ function unpackFromFirestore<T>(data: Record<string, unknown>, keys: string[]): 
   return out as T;
 }
 
-const SESSION_JSON_KEYS = ["network", "switches"] as const;
+const SESSION_JSON_KEYS = ["network", "configChanges"] as const;
 const SNAPSHOT_JSON_KEYS = ["config", "interfaces", "features"] as const;
 
 function withTimeout<T>(promise: Promise<T>, ms = 1200): Promise<T> {
@@ -197,13 +199,15 @@ export async function saveSession(params: {
   terminalHistory: Record<string, string[]>;
   cliMode: Record<string, CliStack>;
   selectedDeviceId?: string;
+  configChanges?: ConfigChange[];
+  access?: Access;
   /** Keep it in this browser, do not upload. */
   browserOnly?: boolean;
 }): Promise<CloudSessionData> {
   const sessionId = params.id || newSessionId();
   const now = Date.now();
 
-  const { summaries, details } = extractSwitchesData(
+  const { summaries } = extractSwitchesData(
     params.network,
     params.terminals,
     params.terminalHistory,
@@ -227,27 +231,37 @@ export async function saveSession(params: {
     terminalHistory: params.terminalHistory,
     cliMode: params.cliMode,
     selectedDeviceId: params.selectedDeviceId,
-    switches: details,
+    configChanges: params.configChanges,
   };
 
-  // Always mirror to local storage
+  // Always mirror to local storage. A lab that is in the cloud stays marked as such, whatever happens to this save.
+  const before = getLocalSessions()[sessionId];
+  const was = before?.storage === "cloud" ? before : undefined;
+  sessionData.storage = was ? "cloud" : "browser";
+  sessionData.access = was?.access ?? "private";
+  let local = saveLocalSession(sessionData);
   sessionData.storage = "browser";
-  const local = saveLocalSession(sessionData);
 
   if (!params.browserOnly && isFirebaseConfigured()) {
+    let owner: string | null = null;
     try {
+      let access = params.access ?? "private";
+      owner = access === "open" ? null : await withTimeout(cloudUser(true), CLOUD_TIMEOUT_MS);
+      if (!owner && access === "private") throw new Error("this site cannot keep private labs in the cloud (Anonymous sign-in is off in its Firebase project). Use Share to put it there for anybody who has the link");
+      if (!owner) access = "open";
       const { doc, setDoc, serverTimestamp } = await import("firebase/firestore");
       const db = await getFirestoreDb();
       const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
-      const { storage: _local, ...doc1 } = sessionData;
-      const packed = cleanForFirestore(packForFirestore(doc1, [...SESSION_JSON_KEYS]));
-      // `switches` only repeats what `network` and `terminals` hold (it is rebuilt on load): drop it before the 1 MiB limit bites.
-      if (JSON.stringify(packed).length > MAX_DOC_BYTES) delete packed.switchesJson;
+      const { storage: _local, access: _access, ...doc1 } = sessionData;
+      const packed: Record<string, unknown> = cleanForFirestore({ ...packForFirestore(doc1, [...SESSION_JSON_KEYS]), shared: access !== "private", ...(owner ? { owner } : {}) });
+      if (JSON.stringify(packed).length > MAX_DOC_BYTES) delete packed.configChangesJson; // rather lose the list of changes than the lab
       if (JSON.stringify(packed).length > MAX_DOC_BYTES) throw new Error("the lab is larger than the cloud's 1 MB limit (clear long terminal output and save again)");
       await withTimeout(setDoc(docRef, { ...packed, firebaseUpdatedAt: serverTimestamp() }), CLOUD_TIMEOUT_MS);
       sessionData.storage = "cloud";
+      sessionData.access = access;
+      local = saveLocalSession(sessionData);
     } catch (err) {
-      sessionData.storageNote = `Saved in this browser only: ${(err as Error).message}`;
+      sessionData.storageNote = `Saved in this browser only: ${denied(err) ? (owner ? "the copy in the cloud belongs to somebody else" : "the cloud accepts labs only with Anonymous sign-in, which is off in the Firebase project of this site") : (err as Error).message}`;
     }
   }
   if (!local && sessionData.storage !== "cloud") throw new Error(`The lab was NOT saved: the browser storage is full${sessionData.storageNote ? " and the cloud refused it" : ""}. Export it to a file.`);
@@ -280,43 +294,75 @@ export async function listSessions(): Promise<CloudSessionListItem[]> {
   return list.sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export async function loadSession(sessionId: string): Promise<CloudSessionData | null> {
-  const local = getLocalSessions()[sessionId];
+const denied = (e: unknown) => (e as { code?: string }).code === "permission-denied";
 
-  if (isFirebaseConfigured()) {
-    try {
-      const { doc, getDoc } = await import("firebase/firestore");
-      const db = await getFirestoreDb();
-      const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
-      const snapshot = await withTimeout(getDoc(docRef), local ? 1200 : CLOUD_TIMEOUT_MS);
-      if (snapshot.exists()) {
-        const data = unpackFromFirestore<CloudSessionData>(snapshot.data(), [...SESSION_JSON_KEYS]);
-        if (local && local.updatedAt > data.updatedAt) return local; // saved here while the cloud was unreachable
-        data.switches ??= extractSwitchesData(data.network, data.terminals ?? {}, data.terminalHistory ?? {}, data.cliMode ?? {}).details;
-        saveLocalSession(data); // update local cache
-        return data;
-      }
-    } catch (err) {
-      console.warn("Failed to load from Firestore, checking local storage", err);
-    }
+/** Why a lab could not be opened: it is not there, it belongs to somebody else, or the cloud did not answer. */
+export class LoadError extends Error {
+  constructor(
+    readonly reason: "missing" | "private" | "failed",
+    message: string,
+  ) {
+    super(message);
   }
+}
 
-  return local ?? null;
+/** A saved lab. Throws a LoadError when there is none to give. */
+export async function loadSession(sessionId: string): Promise<CloudSessionData> {
+  const local = getLocalSessions()[sessionId];
+  const missing = () => new LoadError("missing", "There is no saved lab with this ID. If it was never put in the cloud, it exists only in the browser that made it");
+  if (!isFirebaseConfigured() || (local?.storage === "browser" && local.access)) {
+    if (!local) throw missing();
+    return local;
+  }
+  let data: CloudSessionData | undefined;
+  let owner: string | undefined;
+  let me: string | null;
+  try {
+    const { doc, getDoc } = await import("firebase/firestore");
+    const limit = local ? 2500 : CLOUD_TIMEOUT_MS;
+    me = await withTimeout(cloudUser(), limit);
+    const snapshot = await withTimeout(getDoc(doc(await getFirestoreDb(), SESSIONS_COLLECTION, sessionId)), limit);
+    if (snapshot.exists()) {
+      const { owner: o, shared, ...rest } = unpackFromFirestore<CloudSessionData & { owner?: string; shared?: boolean }>(snapshot.data(), [...SESSION_JSON_KEYS]);
+      owner = o;
+      data = { ...rest, access: !o ? "open" : shared ? "shared" : "private", storage: "cloud" };
+    }
+  } catch (err) {
+    if (denied(err)) throw new LoadError("private", "This lab is private. Its owner can share it with the Share button in the top bar");
+    if (local) return { ...local, storage: "cloud", storageNote: "The cloud did not answer, so this is the copy kept in this browser" };
+    throw new LoadError("failed", `The cloud did not answer (${(err as Error).message})`);
+  }
+  if (!data) {
+    if (!local) throw missing();
+    return { ...local, storage: "browser", access: "private" };
+  }
+  if (owner && owner !== me) {
+    if (data.access === "private") throw new LoadError("private", "This lab is private. Its owner can share it with the Share button in the top bar");
+    return { ...data, id: newSessionId(), access: "private", storage: "browser", copied: true };
+  }
+  if (local && local.updatedAt > data.updatedAt) return { ...local, access: data.access, storage: "cloud", storageNote: "The last changes are in this browser only. Press Save to put them in the cloud" };
+  saveLocalSession(data);
+  return data;
+}
+
+/** The configuration of every switch in a saved lab. */
+export async function loadSwitchConfigs(sessionId: string): Promise<Record<string, SwitchConfigDetail>> {
+  const s = await loadSession(sessionId);
+  return extractSwitchesData(s.network, s.terminals ?? {}, s.terminalHistory ?? {}, s.cliMode ?? {}).details;
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {
-  deleteLocalSession(sessionId);
-
-  if (isFirebaseConfigured()) {
+  const local = getLocalSessions()[sessionId];
+  if (isFirebaseConfigured() && !(local?.storage === "browser" && local.access)) {
     try {
       const { doc, deleteDoc } = await import("firebase/firestore");
-      const db = await getFirestoreDb();
-      const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
-      await withTimeout(deleteDoc(docRef), CLOUD_TIMEOUT_MS);
+      await withTimeout(cloudUser(), CLOUD_TIMEOUT_MS);
+      await withTimeout(deleteDoc(doc(await getFirestoreDb(), SESSIONS_COLLECTION, sessionId)), CLOUD_TIMEOUT_MS);
     } catch (err) {
-      throw new Error(`Deleted from this browser, but the cloud copy could not be deleted: ${(err as Error).message}`);
+      throw new Error(`Nothing was deleted, because the cloud copy could not be deleted: ${denied(err) ? "it belongs to somebody else" : (err as Error).message}`);
     }
   }
+  deleteLocalSession(sessionId);
   return true;
 }
 

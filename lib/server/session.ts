@@ -37,6 +37,8 @@ export interface SavedSession {
   format: "sonic-sim-session";
   version: 1;
   meta: SessionMeta;
+  /** hash of the owner's cookie; never leaves the server */
+  owner?: string;
   seq: number;
   sim: SavedSim;
   term: TermLine[];
@@ -69,6 +71,9 @@ export class Session {
   clients = new Set<WebSocket>();
   lastActive = Date.now();
   dirty = false;
+  owner?: string;
+  /** when a tab was last connected */
+  lastSeen = Date.now();
   onDirty?: () => void;
   private fg?: string;
   private obsSeen = 0;
@@ -82,6 +87,7 @@ export class Session {
     saved?: SavedSession,
   ) {
     if (saved) {
+      this.owner = saved.owner;
       this.sim = ArchSim.fromJSON(saved.sim, { snapshots: false });
       this.seq = saved.seq;
       this.term = saved.term;
@@ -171,6 +177,7 @@ export class Session {
       format: "sonic-sim-session",
       version: 1,
       meta: this.meta,
+      owner: this.owner,
       seq: this.seq,
       sim: this.sim.toJSON(),
       term: this.term.slice(-this.limits.maxTerm),
@@ -411,7 +418,7 @@ export class Session {
     this.tick();
   }
 
-  private stopAllStreams() {
+  stopAllStreams() {
     for (const s of this.streams.values())
       if (s.running) {
         s.running = false;

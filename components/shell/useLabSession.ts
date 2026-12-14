@@ -5,13 +5,19 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { getAppStorage } from "@/lib/firebase/storage-fallback";
-import { SESSION_ID } from "@/lib/diagnose/session-id";
 import { hasUnsavedChanges, useLabStore } from "@/lib/store/lab-store";
+import { labHash, parseLabHash } from "./lab-link";
 import { openLab } from "./open-lab";
 import { TabSync } from "@/lib/store/tab-sync";
 
 const AUTOSAVE_MS = 25_000;
-const NOT_OPENED = (error?: string) => `The lab in this link could not be opened: ${error}. If it was never saved to the cloud, it exists only in the browser that made it.`;
+/** Something the user should know about the lab that was asked for. `retry`: the ID to try again. */
+export interface Problem {
+  text: string;
+  retry?: string;
+}
+const about = (id: string, r: Awaited<ReturnType<ReturnType<typeof useLabStore.getState>["loadFromCloud"]>>): Problem | null =>
+  r.copied ? { text: "Somebody shared this lab with you. This is your own copy: what you change stays here." } : r.ok ? null : { text: `The lab could not be opened. ${r.error}.`, retry: r.reason === "failed" ? id : undefined };
 /** The lab a page closed with when nothing in it was worth saving: that it cannot be found again is no problem. */
 const UNTOUCHED = "sonic_simulator_untouched_session_id";
 /** How long another tab with the same lab gets to answer before the saved copy is loaded. */
@@ -22,7 +28,13 @@ export function useLabSession() {
   const sync = useRef<TabSync | null>(null);
   const [peers, setPeers] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const deviceId = useLabStore((s) => s.deviceViewId);
+  const open = (asked: string) =>
+    openLab(async () => {
+      const r = await useLabStore.getState().loadFromCloud(asked);
+      setProblem(about(asked, r));
+    });
 
   // Runs before the effect below writes this tab's own ID into the URL.
   const started = useRef(false);
@@ -33,17 +45,19 @@ export function useLabSession() {
       const store = useLabStore.getState;
       const hasLab = () => Object.keys(store().network.devices).length > 0;
       if (hasLab()) return setLoading(false); // back from another page of the app
-      const asked = location.hash.slice(1);
-      const wanted = asked && SESSION_ID.test(asked) ? asked : getAppStorage().getItem("sonic_simulator_active_session_id");
+      const { id: asked, deviceId: view } = parseLabHash(location.hash);
+      const wanted = asked ?? getAppStorage().getItem("sonic_simulator_active_session_id");
       if (wanted) {
         useLabStore.setState({ currentSessionId: wanted }); // joins the other tabs of this lab
         await new Promise((r) => setTimeout(r, PEER_WAIT_MS));
         if (!hasLab()) {
           const r = await store().loadFromCloud(wanted);
-          if (!r.ok && asked && asked !== getAppStorage().getItem(UNTOUCHED)) setProblem(NOT_OPENED(r.error));
+          const silent = r.reason === "missing" && (!asked || asked === getAppStorage().getItem(UNTOUCHED));
+          if (!silent) setProblem(about(wanted, r));
         }
       }
       if (!hasLab() && !sync.current?.peers.size) store().loadSample();
+      if (view && store().network.devices[view]) store().openDeviceView(view);
       setLoading(false);
     })();
   }, []);
@@ -53,20 +67,21 @@ export function useLabSession() {
     const s: TabSync = new TabSync(id, useLabStore, () => setPeers(s.peers.size));
     sync.current = s;
     setPeers(0);
-    // After the "#": browsers do not send that part to servers, other sites or analytics.
-    history.replaceState(history.state, "", `${location.pathname}#${id}`);
     return () => s.close();
   }, [id]);
+  useEffect(() => {
+    // After the "#": browsers do not send that part to servers, other sites or analytics.
+    if (id && !loading) history.replaceState(history.state, "", `${location.pathname}${labHash(id, deviceId)}`);
+  }, [id, deviceId, loading]);
 
   // A link to another lab pasted into this tab changes only the part after "#": the page does not reload.
   useEffect(() => {
     const follow = () => {
-      const asked = location.hash.slice(1);
-      if (!SESSION_ID.test(asked) || asked === useLabStore.getState().currentSessionId) return;
-      void openLab(async () => {
-        const r = await useLabStore.getState().loadFromCloud(asked);
-        setProblem(r.ok ? null : NOT_OPENED(r.error));
-      });
+      const { id: asked, deviceId: view } = parseLabHash(location.hash);
+      const s = useLabStore.getState();
+      if (!asked) return;
+      if (asked !== s.currentSessionId) void open(asked);
+      else if (view && s.network.devices[view]) s.openDeviceView(view);
     };
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
@@ -107,5 +122,5 @@ export function useLabSession() {
     };
   }, []);
 
-  return { peers, loading, problem, setProblem };
+  return { peers, loading, problem, setProblem, open };
 }

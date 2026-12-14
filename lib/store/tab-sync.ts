@@ -14,7 +14,7 @@ import { idCounters, raiseIds } from "../engine/ids";
 import type { CaptureRecord } from "../engine";
 import { background, CAPTURE_LIMIT, useLabStore } from "./lab-store";
 
-const SHARED = ["network", "labName", "terminals", "terminalHistory", "cliMode", "liveCaptures", "traffic", "events", "controlEvents", "configChanges", "mission", "lineSeq", "deviceSeq", "inCloud", "cloudSyncStatus", "cloudError", "lastSavedAt"] as const;
+const SHARED = ["network", "labName", "terminals", "terminalHistory", "cliMode", "liveCaptures", "traffic", "events", "controlEvents", "configChanges", "mission", "lineSeq", "deviceSeq", "inCloud", "access", "cloudSyncStatus", "cloudError", "lastSavedAt"] as const;
 type Shared = (typeof SHARED)[number];
 type State = ReturnType<typeof useLabStore.getState>;
 /** [user changes, background ticks, tab] compared in that order. */

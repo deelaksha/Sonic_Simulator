@@ -79,7 +79,7 @@ export function TopologyPage() {
       </Section>
       <Section title="Multi-device topology lab">
         <p className="text-xs text-fg2">
-          Building whole networks of PCs, routers and switches lives in the separate <Link href="/topology-lab" className="text-accent-2 underline">multi-device topology lab</Link>. It is an older, browser-side simulator with its own engine and its own saved labs — it is not connected to this session&apos;s switch.
+          Building whole networks of PCs, routers and switches lives in the separate <Link href="/topology-lab" className="text-accent-2 underline">multi-device topology lab</Link>. Every switch there has its own hardware view. This lab is for something else: the inside of one SONiC switch, process by process, so its switch is not one of that network.
         </p>
       </Section>
     </Page>
@@ -102,7 +102,7 @@ export function TrafficPage() {
       </div>
       <div className="p-3">
         <Section
-          title="Continuous streams (run on the server)"
+          title="Continuous streams"
           actions={
             <>
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="stream name" className="w-32 rounded border border-edge bg-panel-2 px-1.5 py-0.5 text-[11px] text-fg" aria-label="Stream name" />
@@ -332,7 +332,7 @@ export function CapturePage() {
           </div>
         )}
         <div ref={outRef} className="min-h-0 flex-1 overflow-auto bg-sunken p-2 font-mono text-[11.5px] leading-snug text-fg2" data-testid="capture-output">
-          {current ? (lines[current] ?? []).map((l, i) => <div key={i} className="whitespace-pre-wrap break-all">{l}</div>) : <Empty>Start a capture on the left. Captures keep running on the server while you use other pages.</Empty>}
+          {current ? (lines[current] ?? []).map((l, i) => <div key={i} className="whitespace-pre-wrap break-all">{l}</div>) : <Empty>Start a capture on the left. Captures keep running while you use other pages.</Empty>}
         </div>
       </div>
     </div>

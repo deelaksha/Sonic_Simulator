@@ -537,6 +537,77 @@ await test("E. save and reload brings back the same lab and terminal", async (ct
   await shot(p, "saved-labs");
 });
 
+await test("hardware in a tab of its own is the same switch, not another one", async (ctx) => {
+  const p = await open(ctx);
+  await select(p, "SW1");
+  await wait(300);
+  await p.evaluate(() => [...document.querySelectorAll(".react-flow__node")].find((n) => n.innerText.startsWith("SW1")).dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  await until(p, () => /#session_\w+\/dev\d+$/.test(location.hash));
+  await until(p, () => !!document.querySelector('[aria-label^="Open in a new tab"]'));
+  const opened = new Promise((r) => ctx.once("targetcreated", r));
+  await button(p, "Open in a new tab (same lab, kept in step)");
+  const q = await (await opened).page();
+  await q.setViewport({ width: 1440, height: 900 });
+  q.on("pageerror", (e) => problems.push(`page error: ${e.message}`));
+  await until(q, () => document.title.startsWith("SW1 hardware"));
+  eq(await q.evaluate(() => location.hash), await p.evaluate(() => location.hash), "same session and device");
+  await p.bringToFront();
+  await type(p, "exit", "sudo config vlan add 77", "sudo config interface shutdown Ethernet3");
+  await q.bringToFront();
+  await q.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.ariaLabel?.startsWith("Configuration changes")).click());
+  await until(q, () => /VLAN\|Vlan77/.test(document.body.innerText));
+  await until(q, () => /PORT\|Ethernet3/.test(document.body.innerText));
+  ok(/CONFIG_DB\s*VLAN\|Vlan77/.test(await text(q)), "the changes say which database they are in");
+  ok((await text(q)).includes("sudo config vlan add 77"), "the terminal is the same one");
+  await shot(q, "hardware-tab");
+  await button(q, "Back");
+  await until(q, () => /#session_\w+$/.test(location.hash));
+  ok(/\/dev\d+$/.test(await p.evaluate(() => location.hash)), "the other tab still shows the hardware");
+  await q.close();
+  await p.reload({ waitUntil: "load" });
+  await until(p, () => document.title.startsWith("SW1 hardware"));
+});
+
+await test("inspector: closed with nothing selected, stays when pinned, also after a reload", async (ctx) => {
+  const p = await open(ctx);
+  await p.mouse.click(700, 140); // the sample lab starts with PC1 selected
+  await until(p, () => !document.querySelector("aside[aria-label=Inspector]"));
+  await select(p, "PC1");
+  await wait(300);
+  ok(await p.$("aside[aria-label=Inspector]"), "closed with a device selected");
+  await button(p, "Keep the inspector open");
+  await p.mouse.click(700, 140);
+  await until(p, () => document.querySelector("aside[aria-label=Inspector]")?.innerText.includes("Nothing selected"));
+  await p.reload({ waitUntil: "load" });
+  await until(p, () => !!document.querySelector("aside[aria-label=Inspector]"));
+  await button(p, "Unpin: hide the inspector when nothing is selected");
+  await until(p, () => !document.querySelector("aside[aria-label=Inspector]"));
+});
+
+await test("share: says who can open the lab and that it does not expire", async (ctx) => {
+  const p = await open(ctx);
+  await button(p, "Share");
+  await until(p, () => /Private\. Only this browser/.test(document.querySelector("[role=dialog] [data-testid=access]")?.innerText ?? ""));
+  ok((await p.$eval("[role=dialog]", (e) => e.innerText)).includes("does not expire"), "lifetime");
+  await shot(p, "share");
+});
+
+await test("packet summary: who, what, and how it ended", async (ctx) => {
+  const p = await open(ctx);
+  await select(p, "PC1");
+  await wait(300);
+  await type(p, "ping -c 1 192.168.100.101");
+  await until(p, () => /1 received, 0% packet loss/.test(document.body.innerText));
+  await button(p, "Events");
+  await until(p, () => !!document.querySelector("[data-testid=timeline] button"));
+  await p.$eval("[data-testid=timeline] button", (b) => b.click());
+  await until(p, () => !!document.querySelector("select[aria-label=Packet]"));
+  const key = await p.$eval("select[aria-label=Packet]", (s) => [...s.options].find((o) => /echo request/.test(o.text)).value);
+  await p.select("select[aria-label=Packet]", key);
+  await until(p, () => /ICMP · ID 0x[0-9a-f]{4}[\s\S]*192\.168\.100\.100 → 192\.168\.100\.101[\s\S]*reached PC2/.test(document.querySelector("[data-testid=packet-summary]")?.innerText ?? ""));
+  await shot(p, "packet-summary");
+});
+
 await test("every panel and dialog opens; light theme is remembered", async (ctx) => {
   const p = await open(ctx);
   for (const l of ["Learning", "Settings", "Devices"]) (await button(p, l), await wait(500));

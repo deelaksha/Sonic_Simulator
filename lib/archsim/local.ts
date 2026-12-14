@@ -8,18 +8,19 @@
  *    Session in memory; when it closes, another open tab takes over;
  *  - every tab (host included) is a client talking to the host over a
  *    BroadcastChannel with the normal ServerMsg / ClientMsg protocol;
- *  - sessions are stored in IndexedDB and expire 24 h after creation.
+ *  - sessions are stored in IndexedDB and expire 24 h after creation, unless kept.
  * Limits compared to server mode: tabs of ONE browser share a session (no
  * cross-browser / cross-device sharing), and traffic streams only run while at
  * least one tab of the session is open.
  */
 import { DEFAULT_LIMITS, SavedSession, Session } from "../server/session";
-import type { ClientMsg, ServerMsg, SessionEvent, SessionMeta, FullState } from "./protocol";
-import { SESSION_ID_RE } from "./protocol";
+import type { ClientMsg, ServerMsg, SessionEvent, SessionMeta, SessionPatch, FullState } from "./protocol";
+import { expired, SESSION_ID_RE } from "./protocol";
 import type { ConnHandlers, ConnStatus } from "./client";
 
 export const LOCAL_TTL_MS = 24 * 3600_000;
 const MAX_LOCAL_SESSIONS = 50;
+const MAX_LOCAL_SAVED = 20;
 
 /* ---------------------------------------------------------- backend mode */
 
@@ -27,10 +28,11 @@ let modeP: Promise<"server" | "local"> | null = null;
 
 /** "server" if this site has the session backend (/api/sessions answers JSON), else "local". */
 export function backendMode(): Promise<"server" | "local"> {
+  if (process.env.NEXT_PUBLIC_BROWSER_MODE) return Promise.resolve("local"); // built for a host that has no session server
   modeP ??= fetch("/api/sessions", { cache: "no-store" })
     .then((r) => (r.headers.get("content-type")?.includes("application/json") ? "server" : "local"))
     // a network error means a server that is restarting, not a static host
-    .catch(() => "server" as const);
+    .catch(() => ((modeP = null), "server" as const));
   return modeP;
 }
 
@@ -70,13 +72,22 @@ const idb = {
 
 /* ------------------------------------------------------------- the host */
 
+function applyPatch(m: SessionMeta, p: SessionPatch) {
+  if (p.name !== undefined) m.name = p.name.trim().slice(0, 80) || m.name;
+  if (p.saved !== undefined && p.saved !== !!m.saved) {
+    m.saved = p.saved;
+    if (!p.saved) m.expiresAt = Date.now() + LOCAL_TTL_MS;
+  }
+}
+
+type RpcArgs = { name?: string; sid?: string; patch?: SessionPatch };
 type Wire =
   | { kind: "hello"; from: string; lastSeq: number }
   | { kind: "msg"; from: string; msg: ClientMsg }
   | { kind: "bye"; from: string }
   | { kind: "srv"; to: string; data: string }
   | { kind: "host-up" }
-  | { kind: "rpc"; reqId: string; op: string; args: Record<string, string> }
+  | { kind: "rpc"; reqId: string; op: string; args: RpcArgs }
   | { kind: "rpc-res"; reqId: string; ok: boolean; result?: unknown; error?: string };
 
 const channelName = (id: string) => `sonic-sim:${id}`;
@@ -98,7 +109,7 @@ class LocalHost {
     s.onDirty = () => this.scheduleSave();
     s.ensureTimer();
     this.expiryTimer = setInterval(() => {
-      if (Date.now() >= this.s.meta.expiresAt) void this.remove("expired");
+      if (expired(this.s.meta)) void this.remove("expired");
     }, 30_000);
     addEventListener("pagehide", () => void this.saveNow());
     this.ch.postMessage({ kind: "host-up" } satisfies Wire);
@@ -106,7 +117,7 @@ class LocalHost {
 
   static async start(id: string): Promise<LocalHost | null> {
     const saved = await idb.get(id);
-    if (!saved || saved.meta.expiresAt <= Date.now()) {
+    if (!saved || expired(saved.meta)) {
       if (saved) await idb.del(id);
       const ch = new BroadcastChannel(channelName(id));
       // tell every waiting tab (including ours) that there is nothing to connect to
@@ -132,7 +143,7 @@ class LocalHost {
     if (w.kind === "hello") {
       const c = this.client(w.from);
       const missed = w.lastSeq >= 0 ? this.s.since(w.lastSeq) : undefined;
-      c.send(JSON.stringify((missed ? { type: "replay", events: missed } : { type: "welcome", state: this.s.fullState() }) satisfies ServerMsg));
+      c.send(JSON.stringify((missed ? { type: "replay", events: missed } : { type: "welcome", state: { ...this.s.fullState(), mine: true } }) satisfies ServerMsg));
     } else if (w.kind === "msg") {
       try {
         this.s.handle(w.msg, this.client(w.from) as never);
@@ -146,21 +157,21 @@ class LocalHost {
     } else if (w.kind === "rpc") void this.rpc(w.reqId, w.op, w.args);
   }
 
-  private async rpc(reqId: string, op: string, args: Record<string, string>) {
+  private async rpc(reqId: string, op: string, args: RpcArgs) {
     const reply = (ok: boolean, result?: unknown, error?: string) => this.ch.postMessage({ kind: "rpc-res", reqId, ok, result, error } satisfies Wire);
     try {
       switch (op) {
         case "flush":
           await this.saveNow();
           return reply(true);
-        case "rename":
-          this.s.meta.name = args.name.trim().slice(0, 80) || this.s.meta.name;
+        case "update":
+          applyPatch(this.s.meta, args.patch!);
           this.s.emit({ type: "meta", meta: this.s.meta, source: "session", destination: "all", status: "info" });
           await this.saveNow();
           return reply(true, this.s.meta);
         case "snapshot": {
           if (this.s.snapshots.length >= 20) throw new Error("at most 20 snapshots per session");
-          const rec = { id: `snap${Date.now().toString(36)}`, name: args.name.trim().slice(0, 80) || `Snapshot ${this.s.snapshots.length + 1}`, createdAt: Date.now(), sim: this.s.sim.toJSON() };
+          const rec = { id: `snap${Date.now().toString(36)}`, name: args.name!.trim().slice(0, 80) || `Snapshot ${this.s.snapshots.length + 1}`, createdAt: Date.now(), sim: this.s.sim.toJSON() };
           this.s.snapshots.push(rec);
           await this.saveNow();
           return reply(true, { id: rec.id, name: rec.name, createdAt: rec.createdAt });
@@ -177,8 +188,7 @@ class LocalHost {
           await this.saveNow();
           return reply(true);
         case "remove":
-          await this.remove("deleted");
-          return reply(true);
+          return await this.remove("deleted", () => reply(true));
       }
       reply(false, undefined, `unknown operation ${op}`);
     } catch (e) {
@@ -197,12 +207,13 @@ class LocalHost {
     await idb.put(this.s.save());
   }
 
-  private async remove(reason: "expired" | "deleted") {
+  private async remove(reason: "expired" | "deleted", removed?: () => void) {
     this.s.send({ type: "gone", reason });
     this.s.dispose();
     clearInterval(this.expiryTimer);
     if (this.saveTimer) clearTimeout(this.saveTimer);
     await idb.del(this.s.meta.id);
+    removed?.(); // the answer needs the channel
     this.ch.close();
     this.done();
   }
@@ -230,13 +241,20 @@ export class LocalConnection {
     if (navigator.locks)
       void navigator.locks.request(lockName(sessionId), async () => {
         if (this.closed) return;
-        const host = await LocalHost.start(sessionId);
+        const host = await LocalHost.start(sessionId).catch((e) => void this.fail(e));
         if (host) await host.closed;
       });
-    else void LocalHost.start(sessionId); // very old browsers: this tab hosts
+    else void LocalHost.start(sessionId).catch((e) => this.fail(e)); // very old browsers: this tab hosts
     this.hello();
     // until a host answers (it may still be loading), keep saying hello
     this.helloTimer = setInterval(() => !this.gotState && this.hello(), 700);
+  }
+
+  /** The browser refuses to store anything (private window, full disk): say so instead of waiting for ever. */
+  private fail(e: unknown) {
+    this.close();
+    this.h.status("gone", "storage");
+    this.h.error(e instanceof Error ? e.message : String(e));
   }
 
   private hello() {
@@ -305,7 +323,9 @@ export class LocalConnection {
 
 /* ------------------------------------------------- session management */
 
-function rpc<T>(id: string, op: string, args: Record<string, string> = {}, timeout = 4000): Promise<T> {
+async function rpc<T>(id: string, op: string, args: RpcArgs = {}, timeout = 4000): Promise<T> {
+  // no tab holds the session: nobody would answer
+  if (navigator.locks && !(await navigator.locks.query()).held?.some((l) => l.name === lockName(id))) throw new Error("this session is not open in any tab of this browser");
   return new Promise((resolve, reject) => {
     const ch = new BroadcastChannel(channelName(id));
     const reqId = rid(8);
@@ -322,10 +342,9 @@ function rpc<T>(id: string, op: string, args: Record<string, string> = {}, timeo
 }
 
 async function liveMetas(): Promise<SessionMeta[]> {
-  const now = Date.now();
   const all = await idb.all();
-  for (const s of all) if (s.meta.expiresAt <= now) await idb.del(s.meta.id);
-  return all.filter((s) => s.meta.expiresAt > now).map((s) => s.meta).sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const s of all) if (expired(s.meta)) await idb.del(s.meta.id);
+  return all.filter((s) => !expired(s.meta)).map((s) => s.meta).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 async function createLocal(name?: string, vendor: "broadcom" | "marvell" = "broadcom", from?: SavedSession): Promise<SessionMeta> {
@@ -343,16 +362,25 @@ async function createLocal(name?: string, vendor: "broadcom" | "marvell" = "broa
 export const localApi = {
   async list() {
     const sessions = await liveMetas();
-    return { sessions, server: { onDisk: sessions.length, loaded: 0, ttlHours: LOCAL_TTL_MS / 3600_000, clients: 0, mode: "local" as const } };
+    return { sessions, server: { onDisk: sessions.length, loaded: 0, ttlHours: LOCAL_TTL_MS / 3600_000, maxSaved: MAX_LOCAL_SAVED, clients: 0, mode: "local" as const } };
   },
   create: (name?: string, vendor?: string) => createLocal(name, vendor === "marvell" ? "marvell" : "broadcom"),
   async get(id: string) {
     if (!SESSION_ID_RE.test(id)) throw new Error("malformed session id");
     const s = await idb.get(id);
     if (!s) throw new Error("session not found");
-    return s.meta;
+    return { ...s.meta, mine: true };
   },
-  rename: (id: string, name: string) => rpc<SessionMeta>(id, "rename", { name }),
+  async update(id: string, patch: SessionPatch) {
+    if (patch.saved && (await liveMetas()).filter((m) => m.saved && m.id !== id).length >= MAX_LOCAL_SAVED) throw new Error(`you can keep ${MAX_LOCAL_SAVED} sessions; let go of one first`);
+    return rpc<SessionMeta>(id, "update", { patch }).catch(async () => {
+      const s = await idb.get(id);
+      if (!s) throw new Error("session not found");
+      applyPatch(s.meta, patch);
+      await idb.put(s);
+      return s.meta;
+    });
+  },
   async remove(id: string) {
     await rpc(id, "remove").catch(() => idb.del(id));
     return { ok: true as const };

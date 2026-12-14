@@ -6,7 +6,7 @@ whether the cause is **your configuration** or **the simulator**.
 ## From the app
 
 1. Open the lab and press **Diagnose** in the top bar. The result is shown there.
-2. Press **Save and make a link**. The lab is saved in the cloud and you get:
+2. Press **Share and make a link**. The lab is saved in the cloud, shared, and you get:
 
    `https://<your-site>/api/diagnose/session_…`
 
@@ -15,12 +15,13 @@ whether the cause is **your configuration** or **the simulator**.
 4. If the simulator may be at fault, the button **Copy prompt to fix the
    simulator** appears. Paste that into Claude Code in this repository.
 
-Anyone with the link can read the lab. Passwords, keys and SNMP communities are
+Anyone with the link can read the report and open a copy of the lab. **Share**,
+**Make it private** ends that. Passwords, keys and SNMP communities are
 removed from the report, but not from the saved lab itself.
 
 ## From a script
 
-Saved lab, by session ID (the `#…` chip in the top bar copies it):
+Shared lab, by session ID (press **Share** in the top bar to share the lab and copy the ID):
 
 ```bash
 curl https://<your-site>/api/diagnose/session_1794929513378_v3ypy
@@ -50,6 +51,7 @@ Markdown by default, JSON with `?format=json`:
 | Status | Meaning |
 |---|---|
 | 400 | Not a session ID, or not a lab file |
+| 403 | The lab is private. Share it first, or use `POST` |
 | 404 | No lab saved under this ID. Press **Save** first |
 | 413 | The lab is larger than 4 MB |
 | 502 | The database could not be reached. Use `POST` instead |

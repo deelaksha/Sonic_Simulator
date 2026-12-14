@@ -5,6 +5,7 @@
  * CLI snippets that run on the shared console, show commands and the matching
  * guided demo. Nothing here talks to the switch except through the CLI.
  */
+import { ask } from "@/components/ui/kit";
 import { useArch, useSnapshot } from "@/lib/archsim/store";
 import { SCENARIOS } from "@/lib/archsim/scenarios";
 import type { DbName } from "@/lib/archsim/types";
@@ -131,7 +132,7 @@ function FeaturePage({ id }: { id: string }) {
       <div className="flex flex-wrap items-start gap-3">
         <p className="max-w-3xl flex-1 text-xs leading-relaxed text-fg2">{f.intro}</p>
         {sc && (
-          <button className="btn-primary text-xs" onClick={() => confirm(`Run the guided demo "${sc.title}"? It resets this session's switch.`) && runScenario(sc.id)}>
+          <button className="btn-primary text-xs" onClick={async () => (await ask({ title: `Run “${sc.title}”?`, body: "It starts from a freshly reset switch, for every connected tab. Save a snapshot first if you want to keep the present state.", actions: [{ id: "yes", label: "Reset and run", tone: "primary" }] })) && runScenario(sc.id)}>
             ▶ Demo: {sc.title}
           </button>
         )}
