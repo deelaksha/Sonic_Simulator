@@ -53,8 +53,6 @@ export const RTR_NT = 0x10;
 export const MAX_AGE = 3600; // OSPF_LSA_MAXAGE (lib/libospf.h:34)
 export const MAX_AGE_DIFF = 900;
 export const INITIAL_SEQ = 0x80000001 | 0; // OSPF_INITIAL_SEQUENCE_NUMBER (lib/libospf.h:39), signed
-export const MAX_SEQ = 0x7fffffff;
-
 const u16 = (n: number) => [(n >> 8) & 0xff, n & 0xff];
 const u32 = (n: number) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
 const ipb = (ip: string) => ip.split(".").map((o) => Number(o) & 0xff);

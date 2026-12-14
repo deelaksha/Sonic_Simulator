@@ -52,12 +52,6 @@ const usageErr = (usage: string, help: string, msg: string): CommandResult => ({
   output: [err(`Usage: ${usage}`), err(`Try "${help} -h" for help.`), err(""), err(`Error: ${msg}`)],
 });
 
-/** The device's syslog as text lines (oldest first). */
-export function syslogText(ctx: CommandContext): string[] {
-  const st = peekSyslog(ctx.device);
-  return (st?.lines ?? []).map((l) => formatSyslog(ctx.device, l));
-}
-
 function showLogging(args: string[], ctx: CommandContext): CommandResult {
   const usage = "show logging [OPTIONS] [PROCESS]";
   const linesOpt = opt(args, "-l", "--lines");

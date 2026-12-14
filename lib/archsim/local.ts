@@ -220,7 +220,7 @@ export class LocalConnection {
   private gotState = false;
 
   constructor(
-    private sessionId: string,
+    sessionId: string,
     private h: ConnHandlers,
   ) {
     this.ch = new BroadcastChannel(channelName(sessionId));

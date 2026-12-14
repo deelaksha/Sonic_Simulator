@@ -8,10 +8,6 @@ import { runSonicCli, CliStack } from "../lib/commands/sonic-cli";
 import { Device } from "../lib/models/device";
 import { peekFeatureState } from "../lib/models/feature-state";
 
-interface DhcpRelayState {
-  relays: Record<string, string[]>;
-}
-
 function sw(): { state: NetworkState; device: Device } {
   resetMacCounter(1);
   resetIds();

@@ -503,10 +503,10 @@ export const useLabStore = create<LabState>((set, get) => {
           "sFlow lab — configure the agent, generate traffic, watch the collector",
           "1. configure terminal → sflow enable → sflow collector 192.168.200.16 6343",
           "   sflow polling-interval 5 → interface Ethernet 0 → sflow sampling-rate 256",
-          "   (or use the sFlow tab → 'Apply to switch')",
+          "   (or Traffic → sFlow monitoring → 'Apply to switch')",
           "2. exit to bash and run: sudo tcpdump -i any -nn port 6343   (Ctrl+C stops)",
-          "3. Traffic tab: H1 → 192.168.100.12, UDP, e.g. 2000 packets",
-          "4. sFlow tab: datagrams / FLOW / COUNTER samples decoded at COLLECTOR",
+          "3. Traffic → Generator: H1 → 192.168.100.12, UDP, e.g. 2000 packets",
+          "4. Traffic → sFlow monitoring: datagrams / FLOW / COUNTER samples decoded at COLLECTOR",
         ]);
         return;
       }
@@ -1409,7 +1409,7 @@ export const useLabStore = create<LabState>((set, get) => {
         { text: "Sample lab: PC1 (192.168.100.100) — SW1 — PC2 (192.168.100.101)", kind: "output", lineKind: "heading" },
         { text: "Try pinging the other PC:", kind: "output", lineKind: "muted" },
         { text: "  ping 192.168.100.101", kind: "output", lineKind: "normal" },
-        { text: "Watch the timeline: ARP Request → Broadcast Flood → ARP Reply → ICMP Echo.", kind: "output", lineKind: "muted" },
+        { text: "Watch Events: ARP Request → Broadcast Flood → ARP Reply → ICMP Echo.", kind: "output", lineKind: "muted" },
       ]);
     });
   },

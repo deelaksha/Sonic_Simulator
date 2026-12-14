@@ -6,7 +6,6 @@ import { portOid } from "@/lib/archsim/state";
 import type { DbName, Snapshot } from "@/lib/archsim/types";
 import { DIFF_STYLE, KIND_STYLE } from "./theme";
 
-type Tab = "component" | "db" | "hw" | "counters";
 
 export const DB_TABS: { id: DbName; label: string }[] = [
   { id: "CONFIG_DB", label: "CONFIG_DB" },

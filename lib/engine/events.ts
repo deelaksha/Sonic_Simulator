@@ -174,25 +174,3 @@ export interface SimEvent {
 
 /** Fields a caller provides; the log fills in id/seq/timeMs. */
 export type EmitInput = Omit<SimEvent, "id" | "seq" | "timeMs">;
-
-export const OSI_BY_TYPE: Partial<Record<SimEventType, number[]>> = {
-  FRAME_CREATED: [1, 2],
-  FRAME_SENT: [1, 2],
-  FRAME_RECEIVED: [1, 2],
-  FRAME_FORWARDED: [1, 2],
-  FRAME_FLOODED: [1, 2],
-  FRAME_DROPPED: [1, 2],
-  MAC_LEARNED: [2],
-  ARP_REQUEST: [2],
-  ARP_REPLY: [2],
-  ARP_RESOLVED: [2],
-  IP_PACKET_CREATED: [3],
-  ROUTE_LOOKUP: [3],
-  ROUTE_MATCH: [3],
-  TTL_DECREMENT: [3],
-  ICMP_ECHO_REQUEST: [3],
-  ICMP_ECHO_REPLY: [3],
-  ICMP_TIME_EXCEEDED: [3],
-  ICMP_UNREACHABLE: [3],
-  PING_RESULT: [3],
-};

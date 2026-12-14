@@ -27,7 +27,7 @@ curl https://<your-site>/api/diagnose/session_1794929513378_v3ypy
 curl https://<your-site>/api/diagnose/session_1794929513378_v3ypy?format=json
 ```
 
-A lab that is not saved in the cloud: **My labs › Export file**, then
+A lab that is not saved in the cloud: **File › Export to a file**, then
 
 ```bash
 curl -X POST --data-binary @lab.json https://<your-site>/api/diagnose

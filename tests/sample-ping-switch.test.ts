@@ -8,7 +8,6 @@ describe("Sample lab ping to switch and peer PC", () => {
     const net = useLabStore.getState().network;
     const pc1 = Object.values(net.devices).find((d) => d.name === "PC1")!;
     const pc2 = Object.values(net.devices).find((d) => d.name === "PC2")!;
-    const sw1 = Object.values(net.devices).find((d) => d.name === "SW1")!;
 
     // 1. PC1 -> PC2 (192.168.100.101)
     const sim1 = new Simulation(net);

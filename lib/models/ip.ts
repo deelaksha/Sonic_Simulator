@@ -88,7 +88,3 @@ export function sameSubnet(a: string, b: string, prefix: number): boolean {
 export function cidrContains(network: string, prefix: number, ip: string): boolean {
   return ((ipToInt(ip) & prefixToMaskInt(prefix)) >>> 0) === networkInt(network, prefix);
 }
-
-export function formatCidr(addr: Ipv4Addr): string {
-  return `${addr.address}/${addr.prefix}`;
-}

@@ -130,10 +130,6 @@ export function isLinkLocal6(addr: string): boolean {
   return (n >> 118n) === 0x3fan; // top 10 bits == 1111111010
 }
 
-export function formatCidr6(addr: Ipv6Addr): string {
-  return `${addr.address}/${addr.prefix}`;
-}
-
 /** ff00::/8 multicast. */
 export function isMulticast6(addr: string): boolean {
   const n = parseIpv6(addr);

@@ -25,10 +25,10 @@ import { dispatchL2, isLinkLocalControl } from "../control";
 import { egressMember, lagOf, rejectingEgress, rejectingIngress, trapToCpu } from "../control/hooks";
 import { hostReceive } from "../protocols/host";
 import { routerReceive } from "../protocols/router";
-import { echoPayload, ICMP_ECHO_TOTAL, ICMP_ECHO_DATA_BYTES, ICMP_HEADER_BYTES } from "../protocols/icmp";
+import { echoPayload, ICMP_ECHO_TOTAL, ICMP_HEADER_BYTES } from "../protocols/icmp";
 import { ipOutput, routeTableSnapshot } from "../protocols/ipv4";
 import { buildFrame, DOT1Q_BYTES } from "../protocols/ethernet";
-import { BROADCAST_MAC, normalizeMac, isBroadcast, isMulticast } from "../models/mac";
+import { BROADCAST_MAC, normalizeMac, isBroadcast } from "../models/mac";
 import { rebuildConnectedRoutes } from "../models/factory";
 import {
   NTP_PORT,

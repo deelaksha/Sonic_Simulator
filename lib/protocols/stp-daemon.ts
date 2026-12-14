@@ -13,7 +13,7 @@
 import { Device, isSwitch } from "../models/device";
 import { NetInterface } from "../models/interface";
 import { Frame } from "../models/packet";
-import { NetworkState, Connection } from "../models/topology";
+import { NetworkState } from "../models/topology";
 import { SimContext } from "../engine/context";
 import { ControlDaemon, registerDaemon } from "../control/daemon";
 import { normalizeMac } from "../models/mac";

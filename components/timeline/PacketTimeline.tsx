@@ -51,8 +51,9 @@ const TYPE_COLOR: Partial<Record<SimEventType, string>> = {
   PING_RESULT: "#64748b",
 };
 
-/** Skips layout and paint of rows that are scrolled away: long runs stay fast. */
-const ROW = "flex w-full items-start gap-2 rounded px-2 py-1 text-left text-[11.5px] leading-snug [content-visibility:auto] [contain-intrinsic-size:auto_24px]";
+/** Every row is this high, so only the ones in view have to exist: a long run has thousands. */
+const ROW_PX = 24;
+const ROW = "absolute inset-x-1 flex h-6 items-center gap-2 rounded px-2 text-left text-[11.5px]";
 
 /** What happened, in order. Playback is controlled on the canvas; the row of the hop being shown is marked here. */
 export function PacketTimeline() {
@@ -64,7 +65,8 @@ export function PacketTimeline() {
   const act = useLabStore.getState;
   const { hop } = usePacketPlayer();
   const [filter, setFilter] = useState<"all" | "packets" | "drops">("all");
-  const current = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: 600 });
   const own = source === "commands";
   const rows = useMemo(() => {
     const list = own ? commands : protocols.slice().reverse();
@@ -72,8 +74,21 @@ export function PacketTimeline() {
   }, [own, commands, protocols, filter]);
 
   useEffect(() => {
-    current.current?.scrollIntoView({ block: "nearest" }); // returns a promise in new browsers: not a clean-up function
-  }, [hop?.id]);
+    const at = hop ? rows.findIndex((e) => e.id === hop.id) * ROW_PX : -1;
+    const box = list.current;
+    if (!box || at < 0) return;
+    if (at < box.scrollTop) box.scrollTop = at;
+    else if (at + ROW_PX > box.scrollTop + box.clientHeight) box.scrollTop = at + ROW_PX - box.clientHeight;
+  }, [hop, rows]);
+  useEffect(() => {
+    const box = list.current;
+    if (!box) return;
+    const ro = new ResizeObserver(() => setView({ top: box.scrollTop, height: box.clientHeight }));
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [!rows.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const from = Math.max(0, Math.floor(view.top / ROW_PX) - 10);
+  const shown = rows.slice(from, Math.ceil((view.top + view.height) / ROW_PX) + 10);
 
   return (
     <div className="flex h-full flex-col">
@@ -105,13 +120,15 @@ export function PacketTimeline() {
           )}
         </Empty>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-1 py-1" data-testid="timeline">
-          {rows.map((e) => {
+        <div ref={list} onScroll={(e) => setView({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })} className="min-h-0 flex-1 overflow-y-auto" data-testid="timeline">
+          <div className="relative" style={{ height: rows.length * ROW_PX }}>
+          {shown.map((e, n) => {
             const now = e.id === hop?.id;
             return (
               <button
                 key={e.id}
-                ref={now ? current : undefined}
+                title={e.message}
+                style={{ top: (from + n) * ROW_PX }}
                 onClick={() => {
                   act().selectEvent(e.id);
                   const i = own ? packetHops(commands).findIndex((h) => h.id === e.id) : -1;
@@ -120,11 +137,12 @@ export function PacketTimeline() {
                 className={`${ROW} ${now ? "bg-accent-2/15" : e.id === selectedEventId ? "bg-panel-3" : "hover:bg-panel-2"}`}
               >
                 {own && <span className="w-12 shrink-0 tabular-nums text-faint">{e.timeMs} ms</span>}
-                <span className="mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: TYPE_COLOR[e.type] ?? "#64748b" }} />
-                <span className="text-fg2">{e.message}</span>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: TYPE_COLOR[e.type] ?? "#64748b" }} />
+                <span className="truncate text-fg2">{e.message}</span>
               </button>
             );
           })}
+          </div>
         </div>
       )}
     </div>

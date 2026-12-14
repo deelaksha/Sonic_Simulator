@@ -6,10 +6,6 @@ import { execute, CommandContext } from "../lib/commands";
 import { Device } from "../lib/models/device";
 import { peekFeatureState } from "../lib/models/feature-state";
 
-interface DhcpRelayState {
-  relays: Record<string, string[]>;
-}
-
 function build() {
   resetMacCounter(1);
   resetIds();

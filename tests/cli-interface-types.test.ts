@@ -74,7 +74,7 @@ describe("sonic-cli interface types (Ethernet / Vlan / Loopback / PortChannel)",
     const { state, device } = sw();
     session(state, device, ["configure terminal", "interface Loopback 5", "exit"]);
     expect(iface(device, "Loopback5")).toBeDefined();
-    const { last } = session(state, device, ["configure terminal", "no interface Loopback 5"]);
+    session(state, device, ["configure terminal", "no interface Loopback 5"]);
     expect(iface(device, "Loopback5")).toBeUndefined();
     const { last: physErr } = session(state, device, ["configure terminal", "no interface Ethernet 0"]);
     expect(physErr).toContain("Cannot delete physical interface");

@@ -261,14 +261,6 @@ const config: SonicCmd[] = [
   },
 ];
 
-/** Interfaces on which LLDP is effectively active given global + per-port state. */
-function activePorts(ctx: CommandContext, st: LldpState | undefined): string[] {
-  const names = ctx.device.interfaces.filter((i) => !i.management).map((i) => i.name);
-  // LLDP defaults ON: an unconfigured device (st undefined) is active on all ports.
-  if (st && !st.enabled) return [];
-  return names.filter((n) => st?.interfaces[n]?.enabled !== false);
-}
-
 function renderSummary(ctx: CommandContext): OutputLine[] {
   const st = peekFeatureState<LldpState>(ctx.device, "lldp");
   const mode = st === undefined || (st.transmit && st.receive)

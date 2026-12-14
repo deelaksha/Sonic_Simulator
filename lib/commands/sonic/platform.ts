@@ -28,7 +28,7 @@
  *
  * platform.txt has no `config platform ...` forms, so config is empty.
  */
-import { CommandContext, CommandResult, OutputLine, line, muted } from "../types";
+import { CommandContext, OutputLine, line, muted } from "../types";
 import { SonicCmd, SonicFeatureModule, clickGroupUsage } from "./types";
 import { clickGroup } from "./types";
 

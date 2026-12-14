@@ -11,7 +11,7 @@ import type { CaptureInfo, CaptureMode, ClientMsg, EventBody, FullState, LiveSta
 import { ppsFor } from "../archsim/protocol";
 import { defaultPacket } from "../archsim/scenarios";
 import { TcpdumpOpts, formatObs, matchObs, parseTcpdump } from "../archsim/tcpdump";
-import type { DbDiff, FaultId, FlowKind, ObsPoint, PacketSpec, Step } from "../archsim/types";
+import type { DbDiff, FlowKind, ObsPoint, PacketSpec, Step } from "../archsim/types";
 import { FAULT_BY_ID } from "../archsim/faults";
 
 export interface SessionLimits {

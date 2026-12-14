@@ -76,7 +76,7 @@ export function TerminalTabs({ right }: { right?: React.ReactNode }) {
           {!full && right}
         </div>
       </div>
-      <div className="min-h-0 flex-1" data-theme="dark">
+      <div className="min-h-0 flex-1 bg-sunken" data-theme="dark">
         <Terminal deviceId={shown} />
       </div>
     </div>

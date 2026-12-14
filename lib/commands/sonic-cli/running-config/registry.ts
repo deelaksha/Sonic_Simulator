@@ -63,8 +63,5 @@ export function vlanRanges(ids: number[]): string {
   return out.join(",");
 }
 
-/** description values with spaces are quoted (show_interface_running_config.j2:40-44). */
-export const quoteIfSpace = (s: string) => (s.includes(" ") ? `"${s}"` : s);
-
 /** Read a value only when it was set (not undefined/null/""). */
 export const isSet = (v: unknown) => v !== undefined && v !== null && v !== "";

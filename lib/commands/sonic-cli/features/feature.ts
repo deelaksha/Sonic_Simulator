@@ -15,7 +15,7 @@
  */
 import { line, err, muted } from "../../types";
 import { registerModal } from "../registry";
-import { cpUpsert, cpRemove, cpList } from "../config-plane";
+import { cpUpsert, cpRemove } from "../config-plane";
 import { featureRows } from "../../../protocols/cpu-features";
 
 type FeatureRow = { name: string; state?: string; autorestart?: string };

@@ -5,7 +5,7 @@
  * Every packet passes through route lookup, ARP resolution, switch forwarding,
  * interface byte counters, and switch sFlow packet sampling (1:rate).
  */
-import { CommandHandler, CommandContext, CommandResult, OutputLine, line, err, muted } from "./types";
+import { CommandHandler, CommandResult, OutputLine, line, err, muted } from "./types";
 import { takeFlag, takeFlagValue, firstPositional } from "./parser";
 import { isValidIpv4 } from "../models/ip";
 import { TrafficSpec, TrafficProtocol, sendTrafficPacket, SendFailure } from "../protocols/traffic";
@@ -247,7 +247,7 @@ export const trafficCommand: CommandHandler = {
     if (newSamples > 0) {
       out.push(line(""));
       out.push(line(`sFlow Telemetry: ${newSamples} flow samples captured by switch agent!`, "success"));
-      out.push(muted(`View detailed sampled packet headers in the sFlow tab or run 'show sflow' on the switch.`));
+      out.push(muted(`View detailed sampled packet headers under Traffic, sFlow monitoring, or run 'show sflow' on the switch.`));
     } else if (count >= 100) {
       out.push(line(""));
       out.push(muted(`Note: If sFlow is configured (e.g. rate 1:256), flow samples are exported to configured collectors.`));

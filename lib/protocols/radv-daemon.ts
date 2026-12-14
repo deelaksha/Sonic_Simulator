@@ -56,7 +56,6 @@ import { ALL_NODES, ALL_ROUTERS, ICMP6_RA, ICMP6_RS, INFINITY, encodeRa, encodeR
 
 // radvd.conf.j2 / radvd defaults.h / RFC 4861 10
 export const MAX_RTR_ADV_INTERVAL = 180;
-export const MIN_RTR_ADV_INTERVAL = 60;
 export const ADV_LINK_MTU = 9100;
 const MAX_INITIAL_RTR_ADVERTISEMENTS = 3;
 const MAX_INITIAL_RTR_ADVERT_INTERVAL = 16;

@@ -145,19 +145,8 @@ body {
   color: #b42318;
 }
 
-/* React Flow: zoom buttons and minimap follow the theme */
 .react-flow {
-  --xy-controls-button-background-color: rgb(var(--panel-2));
-  --xy-controls-button-background-color-hover: rgb(var(--panel-3));
-  --xy-controls-button-color: rgb(var(--fg2));
-  --xy-controls-button-color-hover: rgb(var(--accent-2));
-  --xy-controls-button-border-color: rgb(var(--edge));
   --xy-minimap-background-color: rgb(var(--panel));
-}
-.react-flow__controls {
-  border: 1px solid rgb(var(--edge));
-  border-radius: 6px;
-  overflow: hidden;
 }
 .react-flow__handle {
   border-color: rgb(var(--canvas));

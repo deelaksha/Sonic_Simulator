@@ -98,10 +98,6 @@ export function savedFile(d: Device, path = DEFAULT_CONFIG_FILE): SavedConfig | 
   return (d.config.features?.[FILES_KEY] as Record<string, SavedConfig> | undefined)?.[path];
 }
 
-export function savedFileNames(d: Device): string[] {
-  return Object.keys((d.config.features?.[FILES_KEY] as Record<string, SavedConfig> | undefined) ?? {});
-}
-
 /** `config save [file]`: snapshot the running configuration. */
 export function saveConfig(d: Device, path = DEFAULT_CONFIG_FILE, nowMs = Date.now()): SavedConfig {
   const features: Record<string, unknown> = {};

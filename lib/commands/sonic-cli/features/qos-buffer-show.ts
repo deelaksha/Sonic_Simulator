@@ -31,7 +31,7 @@
  * Ingress priority-group occupancy is not modelled (flows only queue at egress),
  * so PG watermarks read 0.
  */
-import { OutputLine, line, err } from "../../types";
+import { line, err } from "../../types";
 import { registerModal } from "../registry";
 import { cpList, cpRunningLines } from "../config-plane";
 import { Device } from "../../../models/device";

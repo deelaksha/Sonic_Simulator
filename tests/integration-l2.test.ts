@@ -12,7 +12,6 @@ import { resetAll } from "./helpers";
 import { S, advance, byName, out } from "./control-helpers";
 import { getStpBridgeOper, getStpPortState } from "../lib/protocols/stp-daemon";
 import { isErrdisabled, errdisabledPorts } from "../lib/protocols/errdisable";
-import { lacpRuntime } from "../lib/protocols/lacp-daemon";
 import { lldpRuntime } from "../lib/protocols/lldp-daemon";
 import { peekSnoopState } from "../lib/protocols/dhcp-snooping";
 import { mclagRuntime } from "../lib/protocols/mclag-daemon";

@@ -68,7 +68,6 @@ export const DEFAULT_TRAPS: Record<string, { action: "trap" | "copy"; queue: num
 };
 
 const DSCP_TC: Record<number, number> = { 46: 5, 48: 6, 56: 7, 34: 4, 32: 4, 26: 3, 24: 3, 18: 2, 16: 2, 10: 1, 8: 1 };
-const asicStage = (s: IngressStage) => `a_${s}`;
 
 export function describe(p: PacketSpec): string {
   const tag = p.tagged ? ` 802.1Q vid ${p.vlan}` : "";

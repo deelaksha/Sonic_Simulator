@@ -7,7 +7,7 @@ import "../lib/commands/sonic-cli/features/bgp";
 import { createDevice, resetMacCounter } from "../lib/models/factory";
 import { NetworkState } from "../lib/models/topology";
 import { Simulation, CaptureRecord, resetIds, SimEvent } from "../lib/engine";
-import { CommandContext, execute } from "../lib/commands";
+import { CommandContext } from "../lib/commands";
 import { runSonicCli, cliPrompt, CliStack } from "../lib/commands/sonic-cli";
 import { Device } from "../lib/models/device";
 

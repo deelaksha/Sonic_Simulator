@@ -4,7 +4,7 @@
 import { NetworkState } from "../models/topology";
 import { TerminalLine } from "../store/lab-store";
 import { CliStack } from "../commands/sonic-cli";
-import { Device, DeviceConfig } from "../models/device";
+import { DeviceConfig } from "../models/device";
 import { NetInterface } from "../models/interface";
 import { Route } from "../models/route";
 import { Vlan } from "../models/vlan";

@@ -88,7 +88,6 @@ export function RealisticScene({ onEdit }: { onEdit(): void }) {
   const sessionId = useLabStore((s) => s.currentSessionId);
   const item = useItemMenu(onEdit);
   const { active, sent } = useActivity();
-  const maximized = useLabStore((s) => s.mainMaximized);
 
   // Packet animation (shared with the topology view): replay the last command hop by hop.
   const player = usePacketPlayer();

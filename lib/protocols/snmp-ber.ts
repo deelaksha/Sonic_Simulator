@@ -388,5 +388,3 @@ export function oidCompare(a: Oid, b: Oid): number {
   for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
   return a.length - b.length;
 }
-
-export const oidStartsWith = (oid: Oid, prefix: Oid): boolean => prefix.length <= oid.length && prefix.every((x, i) => oid[i] === x);

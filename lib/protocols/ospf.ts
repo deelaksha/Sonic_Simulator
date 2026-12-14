@@ -18,8 +18,6 @@ import { SimContext } from "../engine/context";
 import { convergeOspf } from "./ospf-daemon";
 
 export { OSPF_ALL_SPF as OSPF_MULTICAST_IP } from "./ospf-wire";
-export const OSPF_MULTICAST_MAC = "01:00:5E:00:00:05";
-
 export interface OspfSummary {
   routers: number;
   adjacencies: number;

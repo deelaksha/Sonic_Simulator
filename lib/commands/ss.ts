@@ -192,7 +192,6 @@ export const ssCommand: CommandHandler = {
   run(args, ctx): CommandResult {
     let showTcp = true;
     let showUdp = true;
-    let showProcess = true;
 
     // Parse options (e.g. -tuln or -t -u -l)
     const flags = args.filter((a) => a.startsWith("-")).join("");

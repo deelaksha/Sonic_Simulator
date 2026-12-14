@@ -1,10 +1,8 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { useLabStore } from "../lib/store/lab-store";
 import {
-  saveSession,
   loadSession,
   listSessions,
-  deleteSession,
   saveSwitchSnapshot,
   listSwitchSnapshots,
 } from "../lib/firebase/session-service";

@@ -241,10 +241,6 @@ export function electMaster(state: NetworkState, vip: string): Contender | undef
   return masters[0];
 }
 
-export function isMasterForVip(state: NetworkState, device: Device, vip: string): boolean {
-  return ownsVipAsMaster(state, device, vip);
-}
-
 /** VRRP role of a device for a VIP (simulation.ts runVrrp / `vrrp` command). */
 export function vrrpRole(_state: NetworkState, device: Device, vip: string): "Master" | "Backup" | "Init" {
   const inst = instancesOf(device).find((i) => i.vip === vip);

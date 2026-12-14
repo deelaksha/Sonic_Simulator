@@ -9,7 +9,7 @@ import { receiveSflow } from "../sflow/collector";
 import { receiveTrafficUdp } from "./traffic";
 import { Device } from "../models/device";
 import { NetInterface, primaryIpv4 } from "../models/interface";
-import { Frame, NtpPayload, DhcpPayload, DhcpMessageType, DnsPayload } from "../models/packet";
+import { Frame, NtpPayload, DhcpPayload } from "../models/packet";
 import { BROADCAST_MAC } from "../models/mac";
 import { ipToInt, intToIp, networkInt } from "../models/ip";
 import { SimContext } from "../engine/context";

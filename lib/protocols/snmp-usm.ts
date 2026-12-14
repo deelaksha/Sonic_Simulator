@@ -208,16 +208,4 @@ export function userMaxLevel(u: UsmUser): SecLevel {
   return u.privProto ? "authPriv" : "authNoPriv";
 }
 
-/** net-snmp default engineID: enterprise 8072, format 128 (random) — 80 00 1f 88 80 + 8 bytes (snmpv3.c setup_engineID). */
-export function defaultEngineId(seed: string): number[] {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x2545f491;
-  for (const ch of seed) {
-    h1 = Math.imul(h1 ^ ch.charCodeAt(0), 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ ch.charCodeAt(0), 0x5bd1e995) >>> 0;
-  }
-  const u32 = (n: number) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
-  return [0x80, 0x00, 0x1f, 0x88, 0x80, ...u32(h1), ...u32(h2)];
-}
-
 export const hexOf = (b: number[]) => b.map((x) => x.toString(16).padStart(2, "0")).join("");

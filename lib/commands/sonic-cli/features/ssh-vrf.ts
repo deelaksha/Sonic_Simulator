@@ -18,7 +18,7 @@
  */
 import { OutputLine, line, err, muted } from "../../types";
 import { registerModal } from "../registry";
-import { cpSet, cpUnset, cpUpsert, cpRemove, cpGet, cpList } from "../config-plane";
+import { cpSet, cpUpsert, cpRemove, cpGet, cpList } from "../config-plane";
 
 const COL = 32; // each column is 32 chars wide, matching the golden dash rule
 

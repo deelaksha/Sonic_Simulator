@@ -561,6 +561,21 @@ await test("every panel and dialog opens; light theme is remembered", async (ctx
   await shot(p, "light");
 });
 
+await test("starting an exercise does not silently replace an unsaved lab", async (ctx) => {
+  const p = await open(ctx);
+  await button(p, "Devices");
+  await button(p, "Add a PC");
+  await button(p, "Learning");
+  await wait(600);
+  await button(p, "Start");
+  await until(p, () => !!document.querySelector("[role=dialog][aria-label='Save the current lab first?']"));
+  await button(p, "Cancel");
+  eq((await nodes(p)).length, 4, "the lab is kept");
+  await button(p, "Start");
+  await button(p, "Don't save");
+  await until(p, () => /Objectives|Fixed when/.test(document.querySelector("aside[aria-label=Learning]").innerText));
+});
+
 await test("pasting several lines runs each of them", async (ctx) => {
   const p = await open(ctx);
   await select(p, "PC1");

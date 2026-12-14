@@ -14,7 +14,7 @@ import { SimContext } from "../engine/context";
 import { MacTableRow } from "../engine/events";
 import { routerReceive } from "./router";
 import { getStpPortState } from "./stp-daemon";
-import { allowBridgeEgress, floodVirtual, forwardVirtual, isExtraLocalMac, lagOf } from "../control/hooks";
+import { allowBridgeEgress, floodVirtual, forwardVirtual, isExtraLocalMac, lagOf, trapToCpu } from "../control/hooks";
 import { buildArpReply } from "./arp";
 import { echoPayload, ICMP_ECHO_TOTAL } from "./icmp";
 import { IPV4_HEADER_BYTES } from "./ipv4";
@@ -182,7 +182,7 @@ export function switchForward(
     const isArpForSwitch = frame.arp?.op === "request" && sw.interfaces.some((i) => ownsIp(i, frame.arp!.targetIp));
     const isIpForSwitch = frame.ipv4 && sw.interfaces.some((i) => ownsIp(i, frame.ipv4!.dstIp));
 
-    if (isArpForSwitch) {
+    if (isArpForSwitch && trapToCpu(ctx, sw, ingress, frame)) {
       const reply = buildArpReply(ingress.mac, frame.arp!.targetIp, frame.arp!.senderMac, frame.arp!.senderIp);
       ctx.emit({
         type: "ARP_REPLY",
@@ -197,6 +197,7 @@ export function switchForward(
       ctx.transmit(sw.id, ingress.id, reply);
     } else if (frame.ipv4 && isIpForSwitch && normalizeMac(dstMac) === normalizeMac(ingress.mac)) {
       if (frame.icmp?.type === "echo-request") {
+        if (!trapToCpu(ctx, sw, ingress, frame)) return;
         const replyIcmp = echoPayload("echo-reply", frame.icmp.identifier, frame.icmp.sequence);
         ctx.emit({
           type: "ICMP_ECHO_REPLY",

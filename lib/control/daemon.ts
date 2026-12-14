@@ -41,10 +41,6 @@ export function registerDaemon(d: ControlDaemon): void {
   else DAEMONS.push(d);
 }
 
-export function controlDaemons(): readonly ControlDaemon[] {
-  return DAEMONS;
-}
-
 /** IEEE 802.1D reserved link-local group (01:80:C2:00:00:00-0F): never bridged. */
 export function isLinkLocalControl(mac: string): boolean {
   // IEEE 802.1D reserved range, plus the Cisco UDLD/CDP address (never bridged).

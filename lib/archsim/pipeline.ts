@@ -455,8 +455,6 @@ function deferred(ctx: Ctx, daemon: string, why: string) {
 }
 
 const vidOf = (vlan: string) => Number(vlan.replace(/^Vlan/i, ""));
-export const memberIsUntagged = (st: SimState, vid: number, port: string) => getRow(st, "HW_VLAN", `${vid}|${port}`)?.mode === "untagged";
-
 /** Interface (kernel view) whose connected subnet contains `ip`. */
 export function connectedIf(st: SimState, ip: string): string | undefined {
   for (const k of keysOf(st, "KERNEL", "addr|")) {

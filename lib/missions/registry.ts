@@ -14,7 +14,3 @@ export function getMission(id: string): Mission | undefined {
 export function allMissions(): Mission[] {
   return [...MISSIONS.values()];
 }
-
-export function missionsForLab(labId: string): Mission[] {
-  return allMissions().filter((m) => m.labId === labId);
-}

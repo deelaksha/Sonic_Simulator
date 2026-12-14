@@ -61,10 +61,6 @@ export function registerDataPlaneHook(h: DataPlaneHook): void {
   else HOOKS.push(h);
 }
 
-export function dataPlaneHooks(): readonly DataPlaneHook[] {
-  return HOOKS;
-}
-
 /** First hook that rejects the frame, or undefined if every hook allows it. */
 export function rejectingIngress(ctx: SimContext, device: Device, iface: NetInterface, frame: Frame): string | undefined {
   for (const h of HOOKS) if (h.portIngress && !h.portIngress(ctx, device, iface, frame)) return h.id;
