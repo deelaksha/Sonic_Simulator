@@ -46,6 +46,8 @@ export interface MacEntry {
 
 export interface DeviceConfig {
   hostname: string;
+  /** Switches: hardware SKU, as in DEVICE_METADATA. */
+  hwsku?: string;
   /** Hosts: default gateway used to build the default route. */
   defaultGateway?: string;
   /** Hosts: IPv6 default gateway (::/0). */

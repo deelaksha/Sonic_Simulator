@@ -100,5 +100,5 @@ export function useLabSession() {
     };
   }, []);
 
-  return { peers, loading, problem, dismiss: () => setProblem(null) };
+  return { peers, loading, problem, setProblem };
 }

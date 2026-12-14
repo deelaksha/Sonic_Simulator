@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import "../lib/commands/sonic-cli/features";
 import { useLabStore } from "../lib/store/lab-store";
+import { allMissions } from "../lib/missions";
 
+const S = () => useLabStore.getState();
 const dev = (name: string) => Object.values(useLabStore.getState().network.devices).find((d) => d.name === name)!;
 const run = (name: string, cmd: string) => useLabStore.getState().execCommand(dev(name).id, cmd);
 const changes = () => useLabStore.getState().configChanges;
@@ -48,5 +51,29 @@ describe("config change tracking (topology lab)", () => {
     expect(changes().length).toBeGreaterThan(0);
     useLabStore.getState().newLab();
     expect(changes()).toHaveLength(0);
+  });
+});
+
+describe("changes made without the terminal", () => {
+  it("an address, gateway, port state and VLAN set in the inspector are listed with the value before", () => {
+    S().newLab();
+    const [pc, sw] = [S().addDevice("pc"), S().addDevice("switch")];
+    S().setInterfaceIp(pc, `${pc}-if0`, "10.0.0.1", 24);
+    S().setInterfaceIp(pc, `${pc}-if0`, "10.0.0.2", 24);
+    S().setDefaultGateway(pc, "10.0.0.254");
+    S().setAdminState(sw, `${sw}-if1`, false);
+    S().setAccessVlan(sw, `${sw}-if1`, 20);
+    const c = S().configChanges;
+    expect(c.find((x) => x.key === "interface eth0" && x.kind === "mod" && /10\.0\.0\.1\//.test(x.prev ?? "") && /10\.0\.0\.2\//.test(x.next ?? ""))).toBeDefined();
+    expect(c.find((x) => x.key === "default gateway")).toMatchObject({ kind: "add", next: "via=10.0.0.254" });
+    expect(c.find((x) => x.key === "PORT|Ethernet1")).toMatchObject({ kind: "mod", prev: "admin_status=up", next: "admin_status=down" });
+    expect(c.some((x) => x.key?.startsWith("VLAN_MEMBER|Vlan20"))).toBe(true);
+  });
+
+  it("a lab that was just opened has no changes; a broken one does not give its fault away", () => {
+    S().loadFeatureLab("ospf");
+    expect(S().configChanges).toEqual([]);
+    S().startMission(allMissions().find((m) => m.kind === "troubleshoot")!.id);
+    expect(S().configChanges).toEqual([]);
   });
 });

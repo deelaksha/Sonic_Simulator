@@ -11,7 +11,8 @@
  */
 import type { StoreApi } from "zustand";
 import { idCounters, raiseIds } from "../engine/ids";
-import { background, useLabStore } from "./lab-store";
+import type { CaptureRecord } from "../engine";
+import { background, CAPTURE_LIMIT, useLabStore } from "./lab-store";
 
 const SHARED = ["network", "labName", "terminals", "terminalHistory", "cliMode", "liveCaptures", "traffic", "events", "controlEvents", "configChanges", "mission", "lineSeq", "deviceSeq", "inCloud", "cloudSyncStatus", "cloudError", "lastSavedAt"] as const;
 type Shared = (typeof SHARED)[number];
@@ -22,7 +23,7 @@ type Version = [number, number, string];
 type Msg =
   | { t: "hello"; from: string }
   | { t: "bye"; from: string }
-  | { t: "state"; from: string; v: Version; full: boolean; user: boolean; ids: [number, number]; set: Partial<Pick<State, Shared>>; terminals?: State["terminals"] };
+  | { t: "state"; from: string; v: Version; full: boolean; user: boolean; ids: [number, number]; set: Partial<Pick<State, Shared>>; terminals?: State["terminals"]; captures: { from: "start" | "end"; add: CaptureRecord[] } };
 
 const newer = (a: Version, b: Version) => (a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2]);
 /** Ticks are grouped; what the user does is sent at once. */
@@ -92,7 +93,7 @@ export class TabSync {
     if (this.applying) return;
     const s = this.store.getState();
     if (s.currentSessionId !== this.sessionId) return; // another lab was opened; the page reconnects
-    if (!SHARED.some((k) => s[k] !== this.sent[k])) return;
+    if (s.captures === this.sent.captures && !SHARED.some((k) => s[k] !== this.sent[k])) return;
     if (!background.active) {
       this.v = [this.v[0] + 1, this.v[1], this.tab];
       this.send(false, true);
@@ -111,8 +112,13 @@ export class TabSync {
     const set: Partial<Pick<State, Shared>> = {};
     for (const k of SHARED) if (k !== "terminals" && (full || s[k] !== this.sent[k])) (set as Record<string, unknown>)[k] = s[k];
     const terminals = Object.fromEntries(Object.entries(s.terminals).filter(([id, lines]) => full || this.sent.terminals[id] !== lines));
+    // Captures only grow at the end (or start over), so only the new ones are sent.
+    const last = this.sent.captures.at(-1);
+    const known = full || !last ? -1 : s.captures.lastIndexOf(last);
+    const captures = { from: known < 0 ? ("start" as const) : ("end" as const), add: s.captures.slice(known + 1) };
     this.sent = s;
-    this.ch.postMessage({ t: "state", from: this.tab, v: this.v, full, user, ids: idCounters(), set, terminals } satisfies Msg);
+    if (!this.peers.size) return; // nobody listens; a tab that joins later asks for everything
+    this.ch.postMessage({ t: "state", from: this.tab, v: this.v, full, user, ids: idCounters(), set, terminals, captures } satisfies Msg);
   }
 
   private receive(m: Msg): void {
@@ -148,6 +154,7 @@ export class TabSync {
       this.store.setState({
         ...m.set,
         terminals: m.full ? m.terminals! : { ...s.terminals, ...m.terminals },
+        ...(m.captures.from === "start" ? { captures: m.captures.add } : m.captures.add.length ? { captures: [...s.captures, ...m.captures.add].slice(-CAPTURE_LIMIT) } : {}),
         ...(m.user && m.set.network ? { past: [...s.past, s.network].slice(-50), future: [] } : {}),
         ...(m.set.events ? { selectedEventId: undefined } : {}),
         ...(gone ? { selectedDeviceId: has(s.selectedDeviceId) ? s.selectedDeviceId : undefined, deviceViewId: has(s.deviceViewId) ? s.deviceViewId : null } : {}),

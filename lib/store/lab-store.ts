@@ -8,7 +8,7 @@
  */
 "use client";
 import { create } from "zustand";
-import { NetworkState, Connection, linkInterfaces, unlinkConnection, connectionFor, refreshLink } from "../models/topology";
+import { NetworkState, linkInterfaces, unlinkConnection, connectionFor, refreshLink } from "../models/topology";
 import { Device, DeviceType } from "../models/device";
 import { createDevice, rebuildConnectedRoutes, rebuildConnectedRoutes6, resetMacCounter, reserveMacsOf } from "../models/factory";
 import { SONIC_FEATURES } from "../sonic/feature-registry";
@@ -16,7 +16,7 @@ import { addVlan, addMember } from "../models/vlan-ops";
 import { Simulation, SimEvent, CaptureRecord } from "../engine";
 import { execute, CommandContext, LineKind, OutputLine, LiveCaptureSpec } from "../commands";
 import { compileFilter, FramePredicate } from "../commands/bpf";
-import { formatCaptureRecord } from "../commands/tcpdump";
+import { cpuSees, formatCaptureRecord } from "../commands/tcpdump";
 import { TrafficSpec, sendTrafficPacket, validateTrafficSpec, SendFailure } from "../protocols/traffic";
 import { sflowAgentTick } from "../sflow/agent";
 import { nextControlDue, runControlTick } from "../control";
@@ -31,13 +31,14 @@ import { CloudSyncStatus } from "../firebase/types";
 import { saveSession, loadSession, deleteSession, newSessionId } from "../firebase/session-service";
 import { getAppStorage } from "../firebase/storage-fallback";
 import { autoLayout } from "../topology/auto-layout";
+import { nodeWidth } from "../topology/node-size";
 import { parseLabFile } from "./lab-file";
 import { ConfigChange, diffConfig, projectConfig } from "./config-changes";
 
 const CONFIG_CHANGE_LIMIT = 500;
 let configChangeSeq = 0;
 const nextConfigChangeId = () => ++configChangeSeq;
-const CAPTURE_LIMIT = 4000; // room for steady control traffic (STP BPDUs, LLDP, OSPF…) plus the last commands
+export const CAPTURE_LIMIT = 4000; // room for steady control traffic (STP BPDUs, LLDP, OSPF…) plus the last commands
 
 export interface TerminalLine {
   id: string;
@@ -51,11 +52,24 @@ export interface ConnectResult {
   error?: string;
 }
 
+/** What the switch creation dialog asks for. */
+export interface SwitchOptions {
+  name: string;
+  hwsku: string;
+  /** Port numbers go up by this much: 1 = Ethernet0, 1, 2…; 4 = Ethernet0, 4, 8… (one number per lane). */
+  portStep: number;
+  speedMbps: number;
+}
+
 interface LabState {
   network: NetworkState;
   labName: string;
   selectedDeviceId?: string;
   selectedEventId?: string;
+  /** The cable shown in the inspector (a device and a cable are never selected together). */
+  selectedConnectionId?: string;
+  /** The port of the selected device the user pointed at. */
+  selectedInterfaceId?: string;
   events: SimEvent[];
   captures: CaptureRecord[];
   terminals: Record<string, TerminalLine[]>;
@@ -87,6 +101,8 @@ interface LabState {
   // selection
   selectDevice(id?: string): void;
   selectEvent(id?: string): void;
+  selectConnection(id?: string): void;
+  selectInterface(deviceId: string, interfaceId: string): void;
 
   // undo / redo: every user change (canvas edits and configuration commands) is one step
   past: NetworkState[];
@@ -97,7 +113,7 @@ interface LabState {
   transact(fn: () => void): void;
 
   // topology
-  addDevice(type: DeviceType, position?: { x: number; y: number }, ports?: number): string;
+  addDevice(type: DeviceType, position?: { x: number; y: number }, ports?: number, sw?: SwitchOptions): string;
   removeDevice(id: string): void;
   renameDevice(id: string, name: string): ConnectResult;
   moveDevice(id: string, x: number, y: number): void;
@@ -272,11 +288,22 @@ const TYPE_SHORT: Record<DeviceType, string> = {
   "ntp-server": "NTP",
 };
 
-function nextName(network: NetworkState, type: DeviceType): string {
+export function nextName(network: NetworkState, type: DeviceType): string {
   const used = new Set(Object.values(network.devices).map((d) => d.name));
   let n = Object.values(network.devices).filter((d) => d.type === type).length + 1;
   while (used.has(`${TYPE_SHORT[type]}${n}`)) n++;
   return `${TYPE_SHORT[type]}${n}`;
+}
+
+/** A place next to the other devices where a new one covers none of them. */
+function freeSpot(devices: Device[], ports = 1): { x: number; y: number } {
+  if (!devices.length) return { x: 120, y: 120 };
+  const width = Math.max(150, ports * 13 + 16);
+  const [left, top] = [Math.min(...devices.map((d) => d.ui.x)), Math.min(...devices.map((d) => d.ui.y))];
+  const right = Math.max(left + 800, ...devices.map((d) => d.ui.x));
+  for (let y = top; ; y += 140)
+    for (let x = left; x <= right; x += 200)
+      if (devices.every((d) => x + width + 20 < d.ui.x || x > d.ui.x + nodeWidth(d) + 20 || Math.abs(y - d.ui.y) > 100)) return { x, y };
 }
 
 export interface ActiveMission {
@@ -328,6 +355,8 @@ const freshLab = () => ({
   sceneOrder: [],
   selectedDeviceId: undefined,
   selectedEventId: undefined,
+  selectedConnectionId: undefined,
+  selectedInterfaceId: undefined,
   packetAnim: { index: -1, speed: 1, run: 0 },
   deviceSeq: 1,
   past: [],
@@ -712,15 +741,10 @@ export const useLabStore = create<LabState>((set, get) => {
       if (!pred || !dev) continue;
       const out: { text: string; kind: "output" }[] = [];
       let done = false;
-      const hw = (dev.config.features?.["dataplane-mode"] as { mode?: string } | undefined)?.mode === "hardware";
       for (const rec of fresh) {
         if (rec.deviceId !== id) continue;
         if (sess.spec.interfaceIds && !sess.spec.interfaceIds.includes(rec.interfaceId)) continue;
-        if (hw) {
-          // ASIC switch: the kernel netdev only sees trapped frames and CPU-sent frames.
-          const port = dev.interfaces.find((i) => i.id === rec.interfaceId);
-          if (port && !port.management && !port.logical && (rec.dir === "rx" ? !rec.trapped : rec.frame.meta.forwarded)) continue;
-        }
+        if (!cpuSees(rec, dev)) continue;
         if (!pred(rec.frame)) continue;
         for (const text of formatCaptureRecord(rec, dev, sess.spec)) out.push({ text, kind: "output" });
         sess.matched += 1;
@@ -806,10 +830,17 @@ export const useLabStore = create<LabState>((set, get) => {
   const remember = () => {
     if (!inTransaction) set({ past: [...get().past, get().network].slice(-MAX_UNDO), future: [] });
   };
-  /** Open a ready-made lab: how it starts is not something to undo or to save. */
+  /** Store a configuration made outside the terminal, and list what it changed on the device. */
+  const configured = (deviceId: string, what: string, next: NetworkState) => {
+    const { network, configChanges } = get();
+    const [was, is] = [network.devices[deviceId], next.devices[deviceId]];
+    const changes = was && is ? diffConfig(projectConfig(was), projectConfig(is), { deviceId, deviceName: is.name, command: `${what}  (set in the inspector)`, ts: Date.now(), inConfigMode: false, output: [] }, nextConfigChangeId) : [];
+    set({ network: next, configChanges: [...configChanges, ...changes].slice(-CONFIG_CHANGE_LIMIT) });
+  };
+  /** Open a ready-made lab: how it starts is not something to undo, to save or to list as a change. */
   const opened = (load: () => void) => {
     load();
-    set({ past: [], future: [] });
+    set({ past: [], future: [], configChanges: [] });
     savedKey = userStateKey(get());
   };
   /** Put an undo/redo snapshot back, with everything that refers to devices by id. */
@@ -861,19 +892,29 @@ export const useLabStore = create<LabState>((set, get) => {
   },
 
   selectDevice(id) {
-    set({ selectedDeviceId: id });
+    set({ selectedDeviceId: id, selectedConnectionId: undefined, ...(id !== get().selectedDeviceId ? { selectedInterfaceId: undefined } : {}) });
   },
   selectEvent(id) {
     set({ selectedEventId: id });
   },
+  selectConnection(id) {
+    set({ selectedConnectionId: id, ...(id ? { selectedDeviceId: undefined, selectedInterfaceId: undefined } : {}) });
+  },
+  selectInterface(deviceId, interfaceId) {
+    set({ selectedDeviceId: deviceId, selectedInterfaceId: interfaceId, selectedConnectionId: undefined });
+  },
 
-  addDevice(type, position, ports) {
+  addDevice(type, position, ports, sw) {
     remember();
     const { network, deviceSeq } = get();
     const id = `dev${deviceSeq}`;
     reserveMacsOf(Object.values(network.devices));
-    const pos = position ?? { x: 120 + (deviceSeq % 5) * 160, y: 120 + Math.floor(deviceSeq / 5) * 140 };
-    const device = createDevice({ id, type, name: nextName(network, type), x: pos.x, y: pos.y, ports });
+    const pos = position ?? freeSpot(Object.values(network.devices), ports);
+    const device = createDevice({ id, type, name: sw?.name ?? nextName(network, type), x: pos.x, y: pos.y, ports });
+    if (sw) {
+      device.config.hwsku = sw.hwsku;
+      device.interfaces.filter((i) => !i.management).forEach((i, n) => Object.assign(i, { name: `Ethernet${n * sw.portStep}`, speed: sw.speedMbps }));
+    }
     // Give each switch a distinct out-of-band management IP: the smallest unused
     // host in 192.168.100.0/24 among the mgmt IPs already assigned to switches.
     const mgmt = device.interfaces.find((i) => i.management);
@@ -891,7 +932,7 @@ export const useLabStore = create<LabState>((set, get) => {
     }
     const next = structuredClone(network);
     next.devices[id] = device;
-    set({ network: next, deviceSeq: deviceSeq + 1, selectedDeviceId: id });
+    set({ network: next, deviceSeq: deviceSeq + 1, selectedDeviceId: id, selectedConnectionId: undefined, selectedInterfaceId: undefined });
     return id;
   },
 
@@ -1021,7 +1062,7 @@ export const useLabStore = create<LabState>((set, get) => {
       markStatic(next.devices[deviceId], ifaceId); // set by hand: automatic DHCP leaves it alone
       rebuildConnectedRoutes(next.devices[deviceId]);
     }
-    set({ network: next });
+    configured(deviceId, `address ${address}/${prefix}`, next);
   },
 
   clearInterfaceIp(deviceId, ifaceId, address) {
@@ -1032,7 +1073,7 @@ export const useLabStore = create<LabState>((set, get) => {
       iface.ipv4 = iface.ipv4.filter((a) => a.address !== address);
       rebuildConnectedRoutes(next.devices[deviceId]);
     }
-    set({ network: next });
+    configured(deviceId, `remove address ${address}`, next);
   },
 
   setInterfaceMac(deviceId, ifaceId, mac) {
@@ -1048,7 +1089,7 @@ export const useLabStore = create<LabState>((set, get) => {
     }
     iface.mac = normalized;
     remember();
-    set({ network: next });
+    configured(deviceId, `MAC address ${normalized}`, next);
     get().controlTick();
     return { ok: true };
   },
@@ -1062,7 +1103,7 @@ export const useLabStore = create<LabState>((set, get) => {
       iface.adminState = up ? "up" : "down";
       for (const id of refreshLink(next, deviceId, ifaceId)) rebuildConnectedRoutes(next.devices[id]);
     }
-    set({ network: next });
+    configured(deviceId, up ? "port up" : "port down", next);
   },
 
   setDefaultGateway(deviceId, gateway) {
@@ -1073,7 +1114,7 @@ export const useLabStore = create<LabState>((set, get) => {
       dev.config.defaultGateway = gateway || undefined;
       rebuildConnectedRoutes(dev);
     }
-    set({ network: next });
+    configured(deviceId, gateway ? `gateway ${gateway}` : "remove the gateway", next);
   },
 
   execCommand(deviceId, input) {
@@ -1298,7 +1339,7 @@ export const useLabStore = create<LabState>((set, get) => {
     if (!dev || !iface) return;
     addVlan(dev, vlan);
     addMember(dev, vlan, iface.name, false);
-    set({ network: next });
+    configured(deviceId, `access VLAN ${vlan}`, next);
   },
 
   appendTerminal(deviceId, entries) {
@@ -1462,7 +1503,7 @@ export const useLabStore = create<LabState>((set, get) => {
   },
 
   openDeviceView(deviceId) {
-    set({ deviceViewId: deviceId, selectedDeviceId: deviceId });
+    set({ deviceViewId: deviceId, selectedDeviceId: deviceId, selectedConnectionId: undefined });
   },
 
   closeDeviceView() {

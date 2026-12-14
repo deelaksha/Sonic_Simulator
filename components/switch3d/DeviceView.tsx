@@ -5,20 +5,19 @@
  * view, and "inside" (lid off: where a packet goes inside the box).
  *   switch → 1U SONiC switch faceplate · router → 1U router faceplate
  *   pc     → desktop rear I/O panel   · server (and DHCP/DNS/NTP servers) → 1U server rear
- * Opens over the canvas + inspector, so the terminal below stays usable.
+ * Takes the place of the canvas; the inspector shows the port that is picked here.
  * All data comes from the live simulated device (lib/switch3d/model.ts).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Volume2, VolumeX, X } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
-import { ChassisKind, activityOf, chassisKind, cpuView, hopUsesCpu, hostView, peerOf, portViews, routeRows } from "@/lib/switch3d/model";
+import { ChassisKind, activityOf, chassisKind, cpuView, hopUsesCpu, peerOf, portViews } from "@/lib/switch3d/model";
 import { PacketToolbar, usePacketPlayer } from "./packetPlayer";
 import { CSS } from "./styles";
-import { Btn, Seg } from "./parts";
 import { FaceProps, InternetFace, PcRear, RouterFace, ServerRear, SwitchFace } from "./faces";
 import { DevicePacket, Internals, InternetInternals } from "./internals";
-import { CpuPanel, HostPanel, INTERNET_INTRO, PortInspector, RouterPanel } from "./panels";
+import { useEscape } from "@/components/ui/kit";
 
 /** Box size per kind (px): width, panel height, depth. */
 const SIZE: Record<ChassisKind, { W: number; H: number; D: number }> = {
@@ -30,51 +29,36 @@ const SIZE: Record<ChassisKind, { W: number; H: number; D: number }> = {
 };
 
 type Shot = "face" | "angled" | "inside";
+/** Kept while going from device to device, and back to the lab. */
+let lastShot: Shot = "angled";
 const SHOTS: Record<Shot, { rx: number; ry: number }> = {
   face: { rx: 0, ry: 0 },
   angled: { rx: 14, ry: -18 },
   inside: { rx: 58, ry: 0 },
 };
 
-const KIND_LABEL: Record<ChassisKind, string> = {
-  switch: "SONiC switch",
-  router: "router",
-  pc: "desktop PC (rear panel — where the network card is)",
-  server: "rack server (rear panel — where the network ports are)",
-  internet: "the internet — drawn as the ISP handoff (fiber ONT) your network plugs into",
-};
-
 export function DeviceView() {
   const device = useLabStore((s) => (s.deviceViewId ? s.network.devices[s.deviceViewId] : undefined));
   const close = useLabStore((s) => s.closeDeviceView);
-  useEffect(() => {
-    // Esc first leaves full screen (handled by the page), then closes the view.
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !useLabStore.getState().mainMaximized && close();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
   const kind = device && chassisKind(device.type);
+  useEscape(close, !!kind);
   if (!device || !kind) return null;
   return <Stage key={device.id} device={device} kind={kind} onClose={close} />;
 }
 
+/** The drawing only. What a port, the CPU or the operating system is doing is in the inspector. */
 function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; onClose: () => void }) {
   const net = useLabStore((s) => s.network);
   const ports = useMemo(() => portViews(device, net), [device, net]);
   const cpu = useMemo(() => (kind === "switch" ? cpuView(device) : undefined), [device, kind]);
   const mgmt = device.interfaces.find((i) => i.management);
-  const [sel, setSel] = useState<string | undefined>(() => (ports.find((p) => p.peer) ?? ports[0])?.id);
-  const selected = ports.find((p) => p.id === sel);
+  const sel = useLabStore((s) => s.selectedInterfaceId);
+  const select = useLabStore((s) => s.selectInterface);
   const { W, H, D } = SIZE[kind];
   const host = kind === "pc" || kind === "server" || kind === "internet";
 
-  const [shot, setShot] = useState<Shot>("angled");
-  const maximized = useLabStore((s) => s.mainMaximized);
-  const setMaximized = useLabStore((s) => s.setMainMaximized);
-  const [silver, setSilver] = useState(false);
-  const [dark, setDark] = useState(false);
-  const [sound, setSound] = useState(true);
-  const [beacon, setBeacon] = useState(false);
+  const [shot, setShot] = useState<Shot>(lastShot);
+  useEffect(() => void (lastShot = shot), [shot]);
   const [oledPage, setOledPage] = useState(0);
   const rot = SHOTS[shot];
 
@@ -104,8 +88,7 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
     return () => clearInterval(t);
   }, [device.id, kind]);
 
-  // Fit the fixed-size box into the space it has — both width and height — leaving
-  // room for the inspectors, so it never spills over the terminal on small screens.
+  // Fit the fixed-size box into the space it has, both width and height.
   const rootRef = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState({ w: 1200, h: 700 });
   useEffect(() => {
@@ -115,10 +98,9 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const HEADER = 58;
-  const MIN_PANELS = 150;
+  const CHROME = 92; // the toolbar, and the note under the inside view
   const wanted = shot === "inside" ? D * 0.95 + 60 : H + 190; // projected box height at scale 1
-  const scale = Math.max(0.2, Math.min(1, (room.w - 32) / W, (room.h - HEADER - MIN_PANELS) / wanted));
+  const scale = Math.max(0.2, Math.min(1.5, (room.w - 32) / W, (room.h - CHROME) / wanted));
 
   const linksUp = ports.filter((p) => p.oper === "up").length;
 
@@ -138,64 +120,45 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
     ports,
     active,
     sel,
-    onSelect: setSel,
-    beacon,
+    onSelect: (id) => select(device.id, id),
     mgmt: mgmt ? { id: mgmt.id, up: mgmt.operState === "up", peer: peerOf(net, device, mgmt)?.deviceName, active: active.has(mgmt.id) } : undefined,
     packets: devPacket ? { [devPacket.ifaceId]: { label: devPacket.hop.label, color: devPacket.hop.color, dir: devPacket.dir, ms: devPacket.ms, key: devPacket.animKey } } : undefined,
   };
   const mgmtIp = mgmt?.ipv4[0]?.address ?? "—";
   const oled: [string, string, string] =
     oledPage === 1 ? ["MGMT eth0", mgmtIp, `LINKS ${linksUp}/${ports.length}`] : oledPage === 2 ? ["CPU (hostif)", `${cpu?.totalTrapped ?? 0} pkts`, "trapped total"] : [device.name.toUpperCase(), "SONiC", `LINKS ${linksUp}/${ports.length}`];
-  const stageH = Math.max(120, wanted * scale);
+  const others = Object.values(net.devices)
+    .filter((d) => chassisKind(d.type))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 
   return (
-    <div ref={rootRef} data-theme="dark" className={`absolute inset-0 z-40 text-fg flex flex-col overflow-hidden ${dark ? "bg-[#030406]" : "bg-[#0b0d11]"}`} role="dialog" aria-label={`${device.name} hardware view`}>
+    <div ref={rootRef} data-theme="dark" className="absolute inset-0 z-10 flex flex-col overflow-hidden bg-[#0b0d11] text-fg" aria-label={`${device.name} hardware view`} role="region">
       <style>{CSS}</style>
-      <div className="flex flex-wrap items-center gap-2 border-b border-edge px-4 py-2">
-        <div className="mr-auto">
-          <div className="text-sm font-semibold text-fg">
-            {device.name}{" "}
-            <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400">
-              {linksUp}/{ports.length} links up
-            </span>
-          </div>
-          <div className="text-[11px] text-faint">{KIND_LABEL[kind]} · live — click a port to inspect it</div>
+      <div className="flex h-12 shrink-0 items-center gap-2 pl-2 pr-24">
+        <button onClick={onClose} className="flex h-8 items-center gap-1 rounded-md px-2 text-xs text-fg2 hover:bg-panel-3" title="Back to the lab (Esc)">
+          <ChevronLeft size={14} /> Back
+        </button>
+        <select value={device.id} onChange={(e) => useLabStore.getState().openDeviceView(e.target.value)} aria-label="Device shown" className="h-8 max-w-[10rem] rounded-md border border-edge bg-panel-2 px-2 text-xs font-semibold text-fg">
+          {others.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
+          ))}
+        </select>
+        <div className="flex h-8 rounded-md border border-edge bg-panel p-0.5 text-[11px]" role="group" aria-label="Side shown">
+          {(["face", "angled", "inside"] as const).map((v) => (
+            <button key={v} onClick={() => setShot(v)} aria-pressed={shot === v} className={`rounded px-2 ${shot === v ? "bg-accent-2/15 text-accent-2" : "text-muted hover:text-fg"}`}>
+              {v === "face" ? (kind === "pc" || kind === "server" ? "Back panel" : "Front") : v === "angled" ? "Angled" : "Inside"}
+            </button>
+          ))}
         </div>
-        <Seg
-          value={shot}
-          options={[
-            ["face", kind === "pc" || kind === "server" ? "Rear panel" : "Front"],
-            ["angled", "Angled"],
-            ["inside", "Inside"],
-          ]}
-          onChange={(v) => setShot(v as Shot)}
-        />
-        {!host && <Btn onClick={() => setSilver(!silver)}>{silver ? "Silver" : "Gunmetal"}</Btn>}
-        <Btn onClick={() => setDark(!dark)}>{dark ? "Dark rack" : "Studio light"}</Btn>
-        {!host && (
-          <Btn onClick={() => setBeacon(!beacon)} title="Blink the blue locator LED">
-            {beacon ? "Locator on" : "Locator"}
-          </Btn>
-        )}
-        <Btn onClick={() => setSound(!sound)} title="Cable click sounds">
-          {sound ? <Volume2 size={13} /> : <VolumeX size={13} />}
-        </Btn>
-        <Btn onClick={() => setMaximized(!maximized)} title={maximized ? "Restore (Esc)" : "Full screen"}>
-          {maximized ? "Exit full screen" : "Full screen"}
-        </Btn>
-        <Btn onClick={onClose} title="Back to the lab (Esc)">
-          <X size={13} />
-        </Btn>
-      </div>
-
-      {player.hops.length > 0 && (
-        <div className="absolute left-1/2 top-[64px] z-10 flex max-w-[92%] -translate-x-1/2">
+        <div className="hidden min-w-0 lg:block">
           <PacketToolbar p={player} />
         </div>
-      )}
-      <div className="sw-stage relative flex shrink-0 items-center justify-center overflow-hidden" style={{ height: stageH }}>
+      </div>
+      <div className="sw-stage relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
         <div style={{ transform: `scale(${scale})`, perspective: 1600 }}>
-          <div className={`sw-box ${silver ? "sw-silver" : ""} ${dark ? "sw-dark" : ""}`} style={{ width: W, height: H, transform: `rotateX(${-rot.rx}deg) rotateY(${rot.ry}deg)` }}>
+          <div className="sw-box" style={{ width: W, height: H, transform: `rotateX(${-rot.rx}deg) rotateY(${rot.ry}deg)` }}>
             <div className="sw-face" style={{ width: W, height: H, transform: `translateZ(${D / 2}px)` }}>
               {kind === "switch" ? (
                 <SwitchFace {...face} oled={oled} onOled={() => setOledPage((oledPage + 1) % 3)} />
@@ -225,25 +188,10 @@ function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; o
       </div>
 
       {shot === "inside" && (
-        <p className="border-y border-edge bg-panel px-4 py-1.5 text-[11px] text-muted">
-          This drawing explains the parts and the way of a packet through them. It is not the real board layout{kind === "switch" ? " or chip design: traffic between ports stays in the switching chip, and only packets for the switch itself go over PCIe to the CPU" : ""}.
+        <p className="shrink-0 px-4 py-2 text-center text-[11px] text-muted">
+          A drawing of the parts and the way of a packet through them, not the real board layout.{kind === "switch" && " Traffic between ports stays in the switching chip; only packets for the switch itself go to the CPU."}
         </p>
       )}
-
-      <div className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-12">
-        <div className="lg:col-span-7">{selected ? <PortInspector device={device} kind={kind} port={selected} sound={sound} /> : <div className="text-[12px] text-faint">This device has no network ports.</div>}</div>
-        <div className="lg:col-span-5">
-          {kind === "switch" && cpu ? (
-            <CpuPanel cpu={cpu} />
-          ) : kind === "router" ? (
-            <RouterPanel routes={routeRows(device)} arp={hostView(device).arp} />
-          ) : kind === "internet" ? (
-            <HostPanel host={hostView(device)} title="The internet (upstream)" intro={INTERNET_INTRO} />
-          ) : (
-            <HostPanel host={hostView(device)} />
-          )}
-        </div>
-      </div>
     </div>
   );
 }

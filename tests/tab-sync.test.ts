@@ -44,6 +44,9 @@ it("tcpdump in one tab shows traffic generated in the other; devices and termina
   const lines = () => B.S().terminals[pc[1]].filter((l) => /10\.0\.0\.1\.1000 > 10\.0\.0\.2\.2000/.test(l.text));
   expect(lines()).toHaveLength(5);
   expect(B.S().traffic).toMatchObject({ sent: 5, running: false });
+  // The captured packets themselves are there too (packet capture panel, hardware view), each once.
+  expect(B.S().captures.filter((c) => c.frame.udp?.dstPort === 2000)).toHaveLength(10);
+  expect(B.S().captures).toHaveLength(A.S().captures.length);
 
   B.S().removeDevice(pc[0]);
   await settle();

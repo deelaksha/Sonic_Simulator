@@ -41,7 +41,7 @@ function simLimit(what: string): OutputLine {
 function renderSummary(ctx: CommandContext): OutputLine[] {
   return [
     line("Platform: networklab-sim"),
-    line("HwSKU: simulated"),
+    line(`HwSKU: ${ctx.device.config.hwsku ?? "NetworkLab-Sim"}`),
     line("ASIC: simulated"),
     line(`Ports: ${ctx.device.interfaces.filter((i) => !i.management && !i.logical).length}`),
     muted("Note: simulated environment (not a real device)."),

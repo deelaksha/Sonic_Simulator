@@ -17,7 +17,6 @@ export interface FaceProps {
   active: Set<string>;
   sel?: string;
   onSelect(id: string): void;
-  beacon: boolean;
   mgmt?: { id: string; up: boolean; peer?: string; active: boolean };
   /** Frames entering / leaving ports right now (port id → packet). */
   packets?: Record<string, PortPacket>;
@@ -58,7 +57,7 @@ export function SwitchFace(props: FaceProps & { oled: [string, string, string]; 
             <SysLed label="PSU" on="green" />
             <SysLed label="SYS" on="green" />
             <SysLed label="FAN" on="green" />
-            <SysLed label="LOC" on={props.beacon ? "blue" : undefined} blink={props.beacon} />
+            <SysLed label="LOC" />
           </div>
         </div>
         <div className="flex shrink-0 flex-col items-center gap-1 border-r border-black/25 pr-3">
@@ -119,7 +118,7 @@ export function RouterFace(props: FaceProps) {
             <SysLed label="PWR" on="green" />
             <SysLed label="SYS" on="green" />
             <SysLed label="ALM" />
-            <SysLed label="LOC" on={props.beacon ? "blue" : undefined} blink={props.beacon} />
+            <SysLed label="LOC" />
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-3 border-r border-black/25 pr-4">

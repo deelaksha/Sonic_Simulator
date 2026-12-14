@@ -27,7 +27,7 @@ const input = "rounded border border-edge bg-panel px-1.5 py-1 text-[11px] outli
 function Section({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="rounded-md border border-edge bg-panel-2 p-2.5">
-      <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-muted">
+      <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-fg">
         <span>{title}</span>
         {right}
       </div>

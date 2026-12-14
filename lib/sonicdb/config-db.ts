@@ -96,7 +96,7 @@ export function projectConfigDb(d: Device): Tables {
     hostname: d.config.hostname || d.name,
     mac: systemMac(d).toLowerCase(),
     platform: "x86_64-networklab_sim-r0",
-    hwsku: "NetworkLab-Sim",
+    hwsku: d.config.hwsku ?? "NetworkLab-Sim",
     type: "LeafRouter",
     docker_routing_config_mode: "split",
   };

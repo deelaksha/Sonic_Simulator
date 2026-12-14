@@ -8,11 +8,13 @@
  * (or a port) to open its hardware view.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Minus, Plus, Scan } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
+import { IconButton } from "@/components/ui/kit";
 import { Device } from "@/lib/models/device";
-import { ChassisKind, chassisKind, peerOf, portViews, PortView, routeSummary } from "@/lib/switch3d/model";
-import { PacketOnPath, PacketToolbar, usePacketPlayer } from "./packetPlayer";
-import { CableColorPicker } from "./CableColorPicker";
+import { ChassisKind, chassisKind, peerOf, portViews, PortView } from "@/lib/switch3d/model";
+import { useItemMenu } from "@/components/topology/ItemMenu";
+import { PacketOnPath, usePacketPlayer } from "./packetPlayer";
 import { CSS } from "./styles";
 import { FaceProps, InternetFace, RouterFace, ServerRear, SwitchFace } from "./faces";
 import { Port, cableColor } from "./parts";
@@ -73,21 +75,24 @@ interface CableGeom {
 /** Point at t=0.5 on a cubic Bézier. */
 const bezMid = (p0: number[], p1: number[], p2: number[], p3: number[]) => ({ x: (p0[0] + 3 * p1[0] + 3 * p2[0] + p3[0]) / 8, y: (p0[1] + 3 * p1[1] + 3 * p2[1] + p3[1]) / 8 });
 
-export function RealisticScene() {
+/** Where the user left the view of this lab, for when they come back from the topology. */
+let left: { sessionId: string | null; devices: number; view: { x: number; y: number; z: number } } | null = null;
+
+export function RealisticScene({ onEdit }: { onEdit(): void }) {
   const net = useLabStore((s) => s.network);
-  // Clicking selects the device (the Device panel on the right has "Open 3D hardware view").
   const select = useLabStore((s) => s.selectDevice);
-  // Click a cable to recolour it.
-  const [picker, setPicker] = useState<{ id: string; x: number; y: number; title: string } | null>(null);
+  const selectCable = useLabStore((s) => s.selectConnection);
+  const selectedCable = useLabStore((s) => s.selectedConnectionId);
+  const selectedDevice = useLabStore((s) => s.selectedDeviceId);
+  const openHardware = useLabStore((s) => s.openDeviceView);
+  const sessionId = useLabStore((s) => s.currentSessionId);
+  const item = useItemMenu(onEdit);
   const { active, sent } = useActivity();
-  const [showRoute, setShowRoute] = useState(false);
   const maximized = useLabStore((s) => s.mainMaximized);
 
   // Packet animation (shared with the topology view): replay the last command hop by hop.
   const player = usePacketPlayer();
   const routeHops = player.index < 0 ? [] : player.hops.slice(0, Math.min(player.index + 1, player.hops.length));
-  const nameOf = (id: string) => net.devices[id]?.name ?? "?";
-  const route = routeSummary(routeHops, nameOf);
   const hop = player.hop;
   const devices = Object.values(net.devices).filter((d) => chassisKind(d.type));
   const kindOf = (d: Device) => chassisKind(d.type)!;
@@ -124,12 +129,15 @@ export function RealisticScene() {
     },
   });
 
+  const menuProps = (id: string) => ({ onContextMenu: item.open("device", id), onDoubleClick: () => openHardware(id) });
+
   // Pan (drag the background) and zoom (wheel / buttons) the whole scene.
   const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
+  const touched = useRef(false);
   const zoomRef = useRef(1);
   zoomRef.current = view.z;
-  const panning = useRef<{ x: number; y: number; vx: number; vy: number } | null>(null);
+  const panning = useRef<{ x: number; y: number; vx: number; vy: number; moved?: boolean } | null>(null);
   const fit = () => {
     const vp = viewport.current;
     const content = wrap.current;
@@ -138,7 +146,8 @@ export function RealisticScene() {
     // centred both ways (the toolbar row on top stays clear)
     setView({ z, x: (vp.clientWidth - content.scrollWidth * z) / 2, y: Math.max(12, (vp.clientHeight - content.scrollHeight * z) / 2) });
   };
-  const zoomAt = (factor: number, cx?: number, cy?: number) =>
+  const zoomAt = (factor: number, cx?: number, cy?: number) => {
+    touched.current = true;
     setView((v) => {
       const z = Math.max(0.25, Math.min(2.5, v.z * factor));
       const vp = viewport.current;
@@ -146,6 +155,7 @@ export function RealisticScene() {
       const py = cy ?? (vp ? vp.clientHeight / 2 : 0);
       return { z, x: px - ((px - v.x) * z) / v.z, y: py - ((py - v.y) * z) / v.z };
     });
+  };
 
   // Cable geometry from where the port elements actually are on screen.
   const wrap = useRef<HTMLDivElement>(null);
@@ -201,8 +211,9 @@ export function RealisticScene() {
           mid: bezMid([a.x, a.y], p1, p2, [b.x, b.y]),
         });
       });
-      setCables(out);
-      setSize({ w: root.scrollWidth, h: root.scrollHeight });
+      // Usually nothing moved: keep the same objects, so nothing is drawn again.
+      setCables((was) => (JSON.stringify(was) === JSON.stringify(out) ? was : out));
+      setSize((was) => (was.w === root.scrollWidth && was.h === root.scrollHeight ? was : { w: root.scrollWidth, h: root.scrollHeight }));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -215,14 +226,33 @@ export function RealisticScene() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [net.connections, devices.length, sceneOrder]);
 
-  // Fit the scene when it opens, whenever devices are added or removed, and when
-  // entering / leaving full screen (the viewport size changes).
+  // Back from the topology: the same view as before. Otherwise fit everything, and again when
+  // devices come and go or the space changes, until the user moves the view.
+  const latest = useRef(view);
+  latest.current = view;
   useEffect(() => {
-    // fit again once side panels have finished their 300 ms width transition
-    const ts = [50, 400].map((ms) => setTimeout(fit, ms));
-    return () => ts.forEach(clearTimeout);
+    const same = left && left.sessionId === sessionId && left.devices === devices.length;
+    if (same) setView(left!.view);
+    touched.current = !!same;
+    left = null;
+    const t = setTimeout(() => !touched.current && fit(), 50);
+    return () => {
+      clearTimeout(t);
+      if (touched.current) left = { sessionId, devices: devices.length, view: latest.current };
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [devices.length, maximized]);
+  }, [sessionId, devices.length]);
+  useEffect(() => {
+    if (!viewport.current) return;
+    let t: ReturnType<typeof setTimeout>;
+    const ro = new ResizeObserver(() => {
+      clearTimeout(t);
+      t = setTimeout(() => !touched.current && fit(), 120);
+    });
+    ro.observe(viewport.current);
+    return () => (ro.disconnect(), clearTimeout(t));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devices.length > 0]);
 
   if (!devices.length) {
     return <div className="flex h-full items-center justify-center text-sm text-faint">Load a lab to see it as real hardware.</div>;
@@ -237,67 +267,45 @@ export function RealisticScene() {
         zoomAt(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - r.left, e.clientY - r.top);
       }}
       onPointerDown={(e) => {
-        if ((e.target as HTMLElement).closest("[data-dev],button,[data-overlay],[data-cable]")) return;
-        setPicker(null);
+        if (e.button !== 0 || (e.target as HTMLElement).closest("[data-dev],button,[data-overlay],[data-cable]")) return;
         panning.current = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y };
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       }}
       onPointerMove={(e) => {
         const p = panning.current;
-        if (p) setView((v) => ({ ...v, x: p.vx + e.clientX - p.x, y: p.vy + e.clientY - p.y }));
+        if (!p) return;
+        if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > 4) touched.current = p.moved = true;
+        if (p.moved) setView((v) => ({ ...v, x: p.vx + e.clientX - p.x, y: p.vy + e.clientY - p.y }));
       }}
-      onPointerUp={() => (panning.current = null)}
+      onPointerUp={() => {
+        if (panning.current && !panning.current.moved) {
+          select(undefined); // a click on the background, not a pan
+          useLabStore.getState().selectEvent(undefined);
+        }
+        panning.current = null;
+      }}
+      onPointerCancel={() => (panning.current = null)}
     >
       <style>{CSS}</style>
-      {picker && <CableColorPicker connectionId={picker.id} x={Math.min(picker.x, (viewport.current?.clientWidth ?? 600) - 270)} y={picker.y} title={picker.title} onClose={() => setPicker(null)} />}
-      {/* zoom controls */}
-      <div data-overlay className="absolute bottom-3 right-3 z-30 flex items-center overflow-hidden rounded border border-edge bg-panel/90 text-[12px] shadow">
-        <button onClick={() => zoomAt(1 / 1.2)} className="px-2 py-1 text-fg2 hover:text-accent-2" title="Zoom out">
-          −
-        </button>
-        <span className="w-12 text-center font-mono text-[10px] text-muted">{Math.round(view.z * 100)}%</span>
-        <button onClick={() => zoomAt(1.2)} className="px-2 py-1 text-fg2 hover:text-accent-2" title="Zoom in">
-          +
-        </button>
-        <button onClick={fit} className="border-l border-edge px-2 py-1 text-[11px] text-fg2 hover:text-accent-2" title="Fit everything">
-          Fit
-        </button>
-      </div>
-      <div
-        data-overlay
-        className="absolute bottom-3 left-3 z-30 flex h-6 w-6 cursor-help items-center justify-center rounded-full border border-edge bg-panel/80 text-[11px] text-muted"
-        title="Drag the background to pan · scroll to zoom · drag a unit / PC to rearrange · click a device to select it (the terminal follows) · click a cable to colour it"
-        aria-label="How to use this view"
-      >
-        ?
-      </div>
-      {/* compact toolbar: packet animation (hop, speed, replay) + route toggle */}
-      <div data-overlay className="absolute left-1/2 top-2.5 z-30 flex max-w-[calc(100%-440px)] min-w-0 -translate-x-1/2 flex-col items-center">
-        <PacketToolbar
-          p={player}
-          extra={
-            route.length > 0 && (
-              <button onClick={() => setShowRoute(!showRoute)} className={`shrink-0 rounded border px-1.5 ${showRoute ? "border-accent-2/60 text-accent-2" : "border-edge text-muted"}`} title="Show / hide the route of the last command">
-                route
-              </button>
-            )
-          }
-        />
-        {showRoute && route.length > 0 && (
-          <div className="mt-1 max-w-full rounded-md border border-edge bg-panel/90 px-2.5 py-1 text-[10.5px] shadow">
-            <div className="mb-0.5 text-[9px] font-semibold uppercase tracking-wide text-faint">Route (numbers on the cables = order of first use)</div>
-            {route.map((r) => (
-              <div key={r.label} className="flex gap-2">
-                <span className="w-24 shrink-0 font-semibold" style={{ color: r.color }}>
-                  {r.label}
-                </span>
-                <span className="truncate font-mono text-fg2" title={r.paths.join("  ·  ")}>
-                  {r.paths.join("  ·  ")}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
+      {item.menu}
+      <div data-overlay className="absolute bottom-3 left-3 z-30 flex items-center rounded-md border border-edge bg-panel/95 p-0.5 shadow">
+        <IconButton label="Zoom out" onClick={() => zoomAt(1 / 1.2)} className="!h-7">
+          <Minus size={14} />
+        </IconButton>
+        <span className="w-9 text-center text-[10.5px] tabular-nums text-muted">{Math.round(view.z * 100)}%</span>
+        <IconButton label="Zoom in" onClick={() => zoomAt(1.2)} className="!h-7">
+          <Plus size={14} />
+        </IconButton>
+        <IconButton
+          label="Show everything"
+          onClick={() => {
+            touched.current = false;
+            fit();
+          }}
+          className="!h-7"
+        >
+          <Scan size={14} />
+        </IconButton>
       </div>
       <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
       <div ref={wrap} className="relative flex min-w-max flex-col items-center gap-6 px-10 pb-10 pt-12">
@@ -308,8 +316,8 @@ export function RealisticScene() {
           <div className="mb-2 font-mono text-[9px] uppercase tracking-widest text-[#4b5563]">19&quot; rack</div>
           <div className="flex flex-col gap-2.5">
             {rack.map((d, i) => (
-              <div key={d.id} {...dragProps(d.id, rack)} title="Drag to re-rack">
-              <RackUnit device={d} unit={i + 1} active={active} onOpen={() => select(d.id)} focus={hop?.toDeviceId === d.id ? hop.color : undefined} />
+              <div key={d.id} {...dragProps(d.id, rack)} {...menuProps(d.id)}>
+              <RackUnit device={d} unit={i + 1} active={active} onOpen={() => select(d.id)} focus={hop?.toDeviceId === d.id ? hop.color : selectedDevice === d.id ? "#22d3ee" : undefined} />
               </div>
             ))}
           </div>
@@ -320,8 +328,8 @@ export function RealisticScene() {
             <div className="mb-2 font-mono text-[9px] uppercase tracking-widest text-[#a08b78]">desk</div>
             <div className="flex flex-wrap justify-center gap-10">
               {desk.map((d) => (
-                <div key={d.id} {...dragProps(d.id, desk)}>
-                <Workstation device={d} active={active} onOpen={() => select(d.id)} focus={hop?.toDeviceId === d.id ? hop.color : undefined} />
+                <div key={d.id} {...dragProps(d.id, desk)} {...menuProps(d.id)}>
+                <Workstation device={d} active={active} onOpen={() => select(d.id)} focus={hop?.toDeviceId === d.id ? hop.color : selectedDevice === d.id ? "#22d3ee" : undefined} />
                 </div>
               ))}
             </div>
@@ -348,9 +356,9 @@ export function RealisticScene() {
             const rev = used.filter(({ h }) => h.fromIfaceId === c.b);
             return (
             <g key={c.id} opacity={dim ? 0.25 : 1}>
-              <path d={c.d} fill="none" stroke="#000" strokeOpacity={0.45} strokeWidth={6} />
+              <path d={c.d} fill="none" stroke={c.id === selectedCable ? "#22d3ee" : "#000"} strokeOpacity={c.id === selectedCable ? 0.9 : 0.45} strokeWidth={c.id === selectedCable ? 7 : 6} />
               <path d={c.d} fill="none" stroke={c.color} strokeWidth={3.5} strokeOpacity={c.up ? 0.95 : 0.35} strokeDasharray={c.up ? undefined : "6 5"} strokeLinecap="round" />
-              {/* wide invisible hit area: click a cable to recolour it */}
+              {/* wide invisible hit area */}
               <path
                 data-cable
                 d={c.d}
@@ -359,12 +367,10 @@ export function RealisticScene() {
                 strokeWidth={14}
                 className="cursor-pointer"
                 style={{ pointerEvents: "stroke" }}
-                onClick={(e) => {
-                  const r = viewport.current!.getBoundingClientRect();
-                  setPicker({ id: c.id, x: e.clientX - r.left + 8, y: e.clientY - r.top + 8, title: c.title.split(" · ")[0] });
-                }}
+                onClick={() => selectCable(c.id)}
+                onContextMenu={item.open("cable", c.id)}
               >
-                <title>{`${c.title} — click to change the cable colour`}</title>
+                <title>{c.title}</title>
               </path>
               {!hop && c.up && sent.has(c.a) && (
                 <circle r="4.5" fill="#fde047" filter="url(#glow)">
@@ -415,8 +421,7 @@ function RackUnit({ device, unit, active, onOpen, focus }: { device: Device; uni
     device,
     ports,
     active,
-    onSelect: onOpen,
-    beacon: false,
+    onSelect: (id) => useLabStore.getState().selectInterface(device.id, id),
     mgmt: mgmt ? { id: mgmt.id, up: mgmt.operState === "up", peer: peerOf(net, device, mgmt)?.deviceName, active: active.has(mgmt.id) } : undefined,
   };
   const up = ports.filter((p) => p.oper === "up").length;
@@ -426,7 +431,7 @@ function RackUnit({ device, unit, active, onOpen, focus }: { device: Device; uni
         {kind === "internet" ? "shelf" : `U${unit}`}
         <div className="text-[10px] font-semibold text-fg2">{device.name}</div>
       </div>
-      <div data-dev={device.id} className="sw-box cursor-pointer transition hover:brightness-110" style={{ width: W * s, height: H * s, transformStyle: "flat", outline: focus ? `2px solid ${focus}` : undefined, outlineOffset: 3 }} onClick={onOpen} title={`${device.name} — ${up}/${ports.length} links up · click to select it`}>
+      <div data-dev={device.id} className="sw-box cursor-pointer transition hover:brightness-110" style={{ width: W * s, height: H * s, transformStyle: "flat", outline: focus ? `2px solid ${focus}` : undefined, outlineOffset: 3 }} onClick={onOpen} title={`${device.name} — ${up}/${ports.length} links up; double-click for its hardware, right-click for more`}>
         <div style={{ width: W, height: H, transform: `scale(${s})`, transformOrigin: "top left" }}>
           {kind === "switch" ? (
             <SwitchFace {...face} oled={[device.name.toUpperCase(), "SONiC", `LINKS ${up}/${ports.length}`]} onOled={onOpen} />
@@ -450,7 +455,7 @@ function Workstation({ device, active, onOpen, focus }: { device: Device; active
   const busy = ports.some((p: PortView) => active.has(p.id));
   const ip = device.interfaces.flatMap((i) => i.ipv4.map((a) => `${a.address}/${a.prefix}`))[0] ?? "no IP";
   return (
-    <div data-dev={device.id} className="flex cursor-pointer items-end gap-3 rounded-md" style={{ outline: focus ? `2px solid ${focus}` : undefined, outlineOffset: 4 }} onClick={onOpen} title={`${device.name} — click to select it`}>
+    <div data-dev={device.id} className="flex cursor-pointer items-end gap-3 rounded-md" style={{ outline: focus ? `2px solid ${focus}` : undefined, outlineOffset: 4 }} onClick={onOpen} title={`${device.name} — double-click for its hardware, right-click for more`}>
       {/* monitor */}
       <div className="flex flex-col items-center">
         <div className="rounded-md border-[6px] border-[#16181d] bg-[#0b0f16] shadow-xl" style={{ width: 170, height: 104 }}>

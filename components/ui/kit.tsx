@@ -1,6 +1,7 @@
 "use client";
 /** Small shared building blocks of the topology lab. */
-import { Component, ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Component, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, X } from "lucide-react";
 
 /** State remembered in this browser. */
 export function useStored<T>(key: string, init: T): [T, (v: T) => void] {
@@ -36,15 +37,25 @@ export function useMinWidth(px: number): boolean {
   return ok;
 }
 
-/** Close on Escape (unless something inside already used the key). */
+const escapes: object[] = [];
+/** Close on Escape (unless something inside already used the key). Of several open things, only the newest closes. */
 export function useEscape(onClose: () => void, active = true) {
   const cb = useRef(onClose);
   cb.current = onClose;
   useEffect(() => {
     if (!active) return;
-    const on = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && cb.current();
+    const me = {};
+    escapes.push(me);
+    const on = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || escapes[escapes.length - 1] !== me) return;
+      e.preventDefault(); // one key press closes one thing
+      cb.current();
+    };
     window.addEventListener("keydown", on);
-    return () => window.removeEventListener("keydown", on);
+    return () => {
+      window.removeEventListener("keydown", on);
+      escapes.splice(escapes.indexOf(me), 1);
+    };
   }, [active]);
 }
 
@@ -154,4 +165,156 @@ export class Boundary extends Component<{ name: string; children: ReactNode }, {
       </Empty>
     );
   }
+}
+
+// ------------------------------------------------------------------- menus
+
+/** `null` is a dividing line. */
+export type MenuItem = { label: string; icon?: ReactNode; keys?: string; run(): void; disabled?: boolean; danger?: boolean; checked?: boolean } | null;
+
+/** A list of commands at a place on the screen: menu bar menus and right-click menus. */
+export function MenuList({ items, x, y, onClose, label }: { items: MenuItem[]; x: number; y: number; onClose(): void; label: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  const [at, setAt] = useState({ x, y });
+  useLayoutEffect(() => {
+    const r = box.current!.getBoundingClientRect();
+    setAt({ x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)), y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) });
+  }, [x, y]);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    box.current!.querySelector<HTMLElement>("[role^=menuitem]:not(:disabled)")?.focus();
+    const outside = (e: PointerEvent) => !box.current?.contains(e.target as Element) && !(e.target as Element).closest?.("[data-menu-bar]") && close.current();
+    window.addEventListener("pointerdown", outside, true);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      if (box.current?.contains(document.activeElement)) before?.focus();
+    };
+  }, []);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape" || e.key === "Tab") return e.preventDefault(), e.stopPropagation(), onClose();
+    const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const all = [...box.current!.querySelectorAll<HTMLElement>("[role^=menuitem]:not(:disabled)")];
+    all[(all.indexOf(document.activeElement as HTMLElement) + d + all.length) % all.length]?.focus();
+  };
+  return (
+    <div ref={box} role="menu" aria-label={label} onKeyDown={onKeyDown} style={{ left: at.x, top: at.y }} className="fixed z-[90] min-w-[13rem] rounded-md border border-edge bg-panel p-1 shadow-xl">
+      {items.map((i, n) =>
+        i ? (
+          <button
+            key={i.label}
+            role={i.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+            aria-checked={i.checked}
+            disabled={i.disabled}
+            onClick={() => (onClose(), i.run())}
+            className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs outline-none hover:bg-panel-3 focus:bg-panel-3 disabled:opacity-40 disabled:hover:bg-transparent ${i.danger ? "text-red-300" : "text-fg"}`}
+          >
+            <span className="flex w-4 shrink-0 justify-center text-muted">{i.checked ? <Check size={14} className="text-accent-2" /> : i.icon}</span>
+            <span className="flex-1">{i.label}</span>
+            {i.keys && <kbd className="pl-4 font-sans text-[10.5px] text-faint">{i.keys}</kbd>}
+          </button>
+        ) : (
+          <div key={n} role="separator" className="my-1 border-t border-edge" />
+        ),
+      )}
+    </div>
+  );
+}
+
+/** File / Edit / View: with one open, moving to its neighbour opens that one. */
+export function MenuBar({ menus }: { menus: { label: string; items: MenuItem[] }[] }) {
+  const [open, setOpen] = useState<{ label: string; x: number; y: number } | null>(null);
+  const show = (label: string, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    setOpen({ label, x: r.left, y: r.bottom + 4 });
+  };
+  const now = menus.find((m) => m.label === open?.label);
+  return (
+    <div data-menu-bar className="flex shrink-0 items-center" role="menubar" aria-label="Main menu">
+      {menus.map((m) => (
+        <button
+          key={m.label}
+          role="menuitem"
+          aria-haspopup="menu"
+          aria-expanded={open?.label === m.label}
+          onClick={(e) => (open?.label === m.label ? setOpen(null) : show(m.label, e.currentTarget))}
+          onPointerEnter={(e) => open && e.pointerType === "mouse" && show(m.label, e.currentTarget)}
+          className={`rounded-md px-2 py-1 text-xs ${open?.label === m.label ? "bg-panel-3 text-fg" : "text-fg2 hover:bg-panel-3 hover:text-fg"}`}
+        >
+          {m.label}
+        </button>
+      ))}
+      {open && now && <MenuList key={now.label} label={now.label} items={now.items} x={open.x} y={open.y} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------- dialogs
+
+/** A window over the app: Escape and a click outside close it, Tab stays inside. */
+export function Dialog({ title, onClose, children, className = "max-w-lg", right }: { title: string; onClose(): void; children: ReactNode; className?: string; right?: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEscape(onClose);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    if (!box.current!.contains(before)) box.current!.focus();
+    return () => before?.focus?.();
+  }, []);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key !== "Tab") return;
+    const all = [...box.current!.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], [tabindex='0']")].filter((x) => !(x as HTMLButtonElement).disabled && x.offsetParent);
+    const [first, last] = [all[0], all[all.length - 1]];
+    if (e.shiftKey ? document.activeElement === first || document.activeElement === box.current : document.activeElement === last) (e.preventDefault(), (e.shiftKey ? last : first)?.focus());
+  };
+  return (
+    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} onKeyDown={onKeyDown} className={`flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-lg border border-edge bg-panel text-fg shadow-2xl outline-none ${className}`}>
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-edge pl-4 pr-2">
+          <h2 className="mr-auto truncate text-sm font-semibold">{title}</h2>
+          {right}
+          <IconButton label="Close" onClick={onClose}>
+            <X size={16} />
+          </IconButton>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+interface Question {
+  title: string;
+  body?: string;
+  actions: { id: string; label: string; tone?: "primary" | "danger" }[];
+}
+let ask_: ((q: Question, done: (answer: string | null) => void) => void) | null = null;
+/** Ask before something that cannot be taken back. Resolves to the chosen action, or null when cancelled. */
+export const ask = (q: Question) => new Promise<string | null>((done) => (ask_ ? ask_(q, done) : done(null)));
+
+export function AskHost() {
+  const [now, setNow] = useState<{ q: Question; done(a: string | null): void } | null>(null);
+  useEffect(() => {
+    ask_ = (q, done) => setNow({ q, done });
+    return () => void (ask_ = null);
+  }, []);
+  if (!now) return null;
+  const answer = (a: string | null) => (setNow(null), now.done(a));
+  return (
+    <Dialog title={now.q.title} onClose={() => answer(null)} className="max-w-sm">
+      {now.q.body && <p className="px-4 pt-3 text-xs leading-relaxed text-fg2">{now.q.body}</p>}
+      <div className="flex flex-wrap justify-end gap-2 p-4">
+        <button className="btn text-xs" onClick={() => answer(null)}>
+          Cancel
+        </button>
+        {now.q.actions.map((a) => (
+          <button key={a.id} onClick={() => answer(a.id)} className={`${a.tone === "primary" ? "btn-primary" : "btn"} text-xs ${a.tone === "danger" ? "!border-danger/60 text-red-300" : ""}`}>
+            {a.label}
+          </button>
+        ))}
+      </div>
+    </Dialog>
+  );
 }

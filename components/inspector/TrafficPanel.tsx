@@ -10,7 +10,6 @@ import { useLabStore } from "@/lib/store/lab-store";
 import { Device, isHost, isSwitch, findInterface } from "@/lib/models/device";
 import { NetInterface } from "@/lib/models/interface";
 import { NetworkState } from "@/lib/models/topology";
-import { isValidIpv4, isValidPrefix } from "@/lib/models/ip";
 import { TrafficProtocol, TrafficSink, peekTrafficSink } from "@/lib/protocols/traffic";
 import { LayerSpec } from "@/lib/packetgen/engine";
 import { packetEngine } from "@/lib/packetgen/browser";
@@ -49,7 +48,7 @@ type Mode = "count" | "duration" | "continuous";
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="rounded-md border border-edge bg-panel-2 p-2.5">
-      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{title}</div>
+      <div className="mb-1.5 text-[11px] font-semibold text-fg">{title}</div>
       {children}
     </div>
   );
@@ -70,65 +69,6 @@ function switchPort(network: NetworkState, nic?: NetInterface): { sw: Device; po
   const sw = network.devices[nic.connectedTo.deviceId];
   const port = sw && findInterface(sw, nic.connectedTo.interfaceId);
   return sw && port && isSwitch(sw.type) ? { sw, port } : undefined;
-}
-
-function HostConfig({ host }: { host: Device }) {
-  const network = useLabStore((s) => s.network);
-  const setInterfaceIp = useLabStore((s) => s.setInterfaceIp);
-  const setDefaultGateway = useLabStore((s) => s.setDefaultGateway);
-  const setAccessVlan = useLabStore((s) => s.setAccessVlan);
-  const nic = host.interfaces[0];
-  const addr = nic?.ipv4[0];
-  const att = switchPort(network, nic);
-  const [ip, setIp] = useState(addr ? `${addr.address}/${addr.prefix}` : "");
-  const [gw, setGw] = useState(host.config.defaultGateway ?? "");
-  const [vlan, setVlan] = useState(att?.port.vlan.mode === "access" ? String(att.port.vlan.accessVlan) : "");
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setIp(addr ? `${addr.address}/${addr.prefix}` : "");
-    setGw(host.config.defaultGateway ?? "");
-    setVlan(att?.port.vlan.mode === "access" ? String(att.port.vlan.accessVlan) : "");
-    setError(null);
-  }, [host.id, addr?.address, addr?.prefix, host.config.defaultGateway, att?.port.vlan.accessVlan, att?.port.vlan.mode]);
-
-  const apply = () => {
-    const [a, p] = ip.split("/");
-    if (!isValidIpv4(a) || !isValidPrefix(Number(p))) return setError("IP must be a.b.c.d/len");
-    if (gw && !isValidIpv4(gw)) return setError("invalid gateway");
-    const v = Number(vlan);
-    if (att && vlan && (!Number.isInteger(v) || v < 2 || v > 4094)) return setError("VLAN must be 2-4094");
-    setError(null);
-    setInterfaceIp(host.id, nic.id, a, Number(p));
-    setDefaultGateway(host.id, gw || undefined);
-    if (att && vlan && v !== att.port.vlan.accessVlan) setAccessVlan(att.sw.id, att.port.id, v);
-  };
-
-  if (!nic) return null;
-  return (
-    <Section title={`Host · ${host.name}`}>
-      <Row label="MAC">{nic.mac}</Row>
-      <Row label="Switch port">{att ? `${att.sw.name} ${att.port.name} (${att.port.operState})` : "not cabled to a switch"}</Row>
-      <div className="mt-1 grid grid-cols-[78px_minmax(0,1fr)] items-center gap-1 text-[11px]">
-        <span className="text-faint">IP/len</span>
-        <input className={input} value={ip} onChange={(e) => setIp(e.target.value)} placeholder="192.168.100.11/24" />
-        <span className="text-faint">Gateway</span>
-        <input className={input} value={gw} onChange={(e) => setGw(e.target.value)} placeholder="(none)" />
-        {att && (
-          <>
-            <span className="text-faint">Port VLAN</span>
-            <input className={input} value={vlan} onChange={(e) => setVlan(e.target.value)} placeholder="access VLAN" />
-          </>
-        )}
-      </div>
-      <div className="mt-1.5 flex items-center gap-2">
-        <button onClick={apply} className="rounded border border-accent/50 bg-accent/15 px-2 py-1 text-[11px] text-accent-2">
-          Apply
-        </button>
-        {error && <span className="text-[10px] text-red-400">{error}</span>}
-      </div>
-    </Section>
-  );
 }
 
 export function TrafficPanel() {
@@ -216,7 +156,7 @@ export function TrafficPanel() {
   const rate = useRate(traffic?.sent ?? 0, srcNic?.statistics.txBytes ?? 0, running);
 
   return (
-    <div className="flex flex-col gap-2 p-3">
+    <div className="grid items-start gap-2 p-3 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]">
       <Section title="Generator">
         <div className="mb-2 flex flex-wrap gap-1">
           {PRESETS.map((p) => (
@@ -371,13 +311,6 @@ export function TrafficPanel() {
         {dstIp && !dst && <div className="mt-1 text-[10px] text-amber-400">No host in the lab owns {dstIp}.</div>}
         <p className="mt-1 text-[10px] text-faint">Counters are cumulative (they include ARP and other traffic).</p>
       </Section>
-
-      {src && (
-        <details>
-          <summary className="cursor-pointer py-1 text-[11px] text-muted hover:text-fg">Address and port VLAN of {src.name}</summary>
-          <HostConfig host={src} />
-        </details>
-      )}
     </div>
   );
 }

@@ -1,46 +1,52 @@
 "use client";
+/** Shows what is selected: a device, a cable or a packet. With two of them, the one picked last, and tabs to switch. */
 import { useEffect, useState } from "react";
-import { Activity, Package, Radar, SlidersHorizontal } from "lucide-react";
+import { Cable, Package, PanelRightClose, SlidersHorizontal } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
-import { Boundary, Empty, TabBar } from "@/components/ui/kit";
-import { DeviceConfigPanel } from "./DeviceConfigPanel";
+import { Boundary, IconButton, TabBar } from "@/components/ui/kit";
+import { CablePanel } from "./CablePanel";
+import { DevicePanel } from "./DevicePanel";
 import { PacketInspector } from "./PacketInspector";
-import { TrafficPanel } from "./TrafficPanel";
-import { SflowPanel } from "./SflowPanel";
 
-export type InspectorTab = "device" | "packet" | "traffic" | "sflow";
+type Kind = "device" | "cable" | "packet";
 
-export function Inspector({ tab, setTab }: { tab: InspectorTab; setTab(t: InspectorTab): void }) {
-  const selectedDeviceId = useLabStore((s) => s.selectedDeviceId);
-  const selectedEventId = useLabStore((s) => s.selectedEventId);
-  const [seen] = useState({ event: selectedEventId, device: selectedDeviceId });
+/** Is anything selected that the inspector can show? */
+export const useHasSelection = () => useLabStore((s) => !!(s.selectedEventId || (s.selectedDeviceId && s.network.devices[s.selectedDeviceId]) || (s.selectedConnectionId && s.network.connections.some((c) => c.id === s.selectedConnectionId))));
 
-  // Follow the user's focus: picking a packet shows it, picking a device shows that.
-  useEffect(() => {
-    if (selectedEventId && selectedEventId !== seen.event) setTab("packet");
-    seen.event = selectedEventId;
-  }, [selectedEventId, setTab, seen]);
-  useEffect(() => {
-    if (selectedDeviceId && selectedDeviceId !== seen.device && tab === "packet") setTab("device");
-    seen.device = selectedDeviceId;
-  }, [selectedDeviceId, setTab, tab, seen]);
+export function Inspector({ onClose }: { onClose(): void }) {
+  const device = useLabStore((s) => (s.selectedDeviceId ? s.network.devices[s.selectedDeviceId] : undefined));
+  const cable = useLabStore((s) => (s.network.connections.some((c) => c.id === s.selectedConnectionId) ? s.selectedConnectionId : undefined));
+  const event = useLabStore((s) => s.selectedEventId);
+  const portId = useLabStore((s) => s.selectedInterfaceId);
+  const [kind, setKind] = useState<Kind>(event ? "packet" : "device");
+  useEffect(() => void (device && setKind("device")), [device?.id, portId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => void (cable && setKind("cable")), [cable]);
+  useEffect(() => void (event && setKind("packet")), [event]);
 
+  const tabs = [
+    ...(device ? [{ id: "device" as const, label: device.name, icon: <SlidersHorizontal size={13} /> }] : []),
+    ...(cable ? [{ id: "cable" as const, label: "Cable", icon: <Cable size={13} /> }] : []),
+    ...(event ? [{ id: "packet" as const, label: "Packet", icon: <Package size={13} /> }] : []),
+  ];
+  const at = tabs.some((t) => t.id === kind) ? kind : tabs[0]?.id;
   return (
     <div className="flex h-full min-w-0 flex-col">
-      <TabBar<InspectorTab>
+      <TabBar<Kind>
         label="Inspector"
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { id: "device", label: "Device", icon: <SlidersHorizontal size={13} /> },
-          { id: "packet", label: "Packet", icon: <Package size={13} /> },
-          { id: "traffic", label: "Traffic", icon: <Activity size={13} /> },
-          { id: "sflow", label: "sFlow", icon: <Radar size={13} /> },
-        ]}
+        value={at ?? "device"}
+        onChange={setKind}
+        tabs={tabs}
+        right={
+          <IconButton label="Hide the inspector" onClick={onClose} className="!h-7">
+            <PanelRightClose size={15} />
+          </IconButton>
+        }
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <Boundary key={tab} name="This panel">
-          {tab === "device" ? selectedDeviceId ? <DeviceConfigPanel /> : <Empty title="Nothing selected">Click a device to see and change its ports and addresses.</Empty> : tab === "packet" ? <PacketInspector /> : tab === "traffic" ? <TrafficPanel /> : <SflowPanel />}
+        <Boundary key={at} name="This panel">
+          {at === "device" && device && <DevicePanel key={device.id} device={device} />}
+          {at === "cable" && cable && <CablePanel id={cable} />}
+          {at === "packet" && <PacketInspector />}
         </Boundary>
       </div>
     </div>

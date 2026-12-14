@@ -30,9 +30,17 @@ export function SaveStatus() {
               ? { icon: inCloud || error ? <AlertTriangle size={13} /> : <HardDrive size={13} />, text: "In this browser", cls: error ? "text-amber-400" : "text-muted", title: error ?? `Saved only in this browser at ${time}. Press Save to keep it in the cloud too.` }
               : { icon: <Check size={13} />, text: "Ready", cls: "text-muted", title: "Nothing to save yet" };
   return (
-    <span className={`flex shrink-0 items-center gap-1 text-[11px] ${s.cls}`} title={s.title} role="status" data-testid="save-status">
+    <button
+      onClick={() => useLabStore.getState().saveToCloud()}
+      disabled={status === "saving"}
+      className={`flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[11px] hover:bg-panel-3 ${s.cls}`}
+      title={`${s.title}\nClick to save now (Ctrl+S).`}
+      data-testid="save-status"
+    >
       {s.icon}
-      <span className="hidden lg:inline">{s.text}</span>
-    </span>
+      <span className="hidden sm:inline" role="status">
+        {s.text}
+      </span>
+    </button>
   );
 }

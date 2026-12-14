@@ -7,7 +7,8 @@ import { Device } from "../models/device";
 import { NetInterface } from "../models/interface";
 import { Frame, IcmpPayload, IcmpType } from "../models/packet";
 import { SimContext } from "../engine/context";
-import { ipOutput } from "./ipv4";
+import { DOT1Q_BYTES, ETH_FCS_BYTES, ETH_HEADER_BYTES } from "./ethernet";
+import { IPV4_HEADER_BYTES, ipOutput } from "./ipv4";
 import { vrfOf } from "../models/vrf";
 
 export const ICMP_HEADER_BYTES = 8;
@@ -44,7 +45,9 @@ export function handleIcmpLocal(
       message: `${device.name}: echo request from ${ip.srcIp} → sending echo reply`,
       osiLayers: [3],
     });
-    const reqUpper = Math.max(ICMP_HEADER_BYTES, (frame.meta?.sizeBytes ?? (ICMP_ECHO_TOTAL + 34)) - 34);
+    // The request's ICMP message: without Ethernet header, 802.1Q tag, IP header and frame check.
+    const overhead = ETH_HEADER_BYTES + (frame.vlan ? DOT1Q_BYTES : 0) + IPV4_HEADER_BYTES + ETH_FCS_BYTES;
+    const reqUpper = Math.max(ICMP_HEADER_BYTES, frame.meta.sizeBytes - overhead);
     ipOutput(ctx, device, {
       vrf: vrfOf(device, ingress), // reply leaves through the VRF the request came in on
       srcIp: ip.dstIp, // reply comes from the address that was pinged

@@ -141,6 +141,13 @@ function hexDump(f: Frame): string[] {
   return out;
 }
 
+/** Does the switch's kernel see this frame? With a forwarding chip, only frames trapped to the CPU or sent by it. */
+export function cpuSees(rec: CaptureRecord, device: Device): boolean {
+  if ((device.config.features?.["dataplane-mode"] as { mode?: string } | undefined)?.mode !== "hardware") return true;
+  const port = device.interfaces.find((i) => i.id === rec.interfaceId);
+  return !port || !!port.management || !!port.logical || (rec.dir === "rx" ? !!rec.trapped : !rec.frame.meta.forwarded);
+}
+
 /** Full capture line as tcpdump prints it for this session. */
 export function formatCaptureRecord(
   rec: CaptureRecord,

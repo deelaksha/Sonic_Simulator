@@ -141,20 +141,18 @@ describe("shared packet animation state", () => {
   });
 });
 
-describe("route summary", () => {
+describe("packet hops", () => {
   it("ping across the OSPF triangle reads as the real paths", async () => {
-    const { packetHops, routeSummary } = await import("../lib/switch3d/model");
+    const { packetHops } = await import("../lib/switch3d/model");
     vi.useFakeTimers();
     resetAll();
     S().loadFeatureLab("ospf");
     advance(20_000);
     S().execCommand(byName("H1").id, "ping -c 1 192.168.3.10");
     const name = (id: string) => S().network.devices[id].name;
-    const r = routeSummary(packetHops(S().events), name);
-    const of = (l: string) => r.find((x) => x.label === l)!.paths;
-    expect(of("ping request")).toEqual(["H1 → S1 → S3 → H3"]);
-    expect(of("ping reply")).toEqual(["H3 → S3 → S1 → H1"]);
-    expect(of("ARP who-has")).toEqual(expect.arrayContaining(["H1 → S1"]));
+    const path = (label: string) => packetHops(S().events).filter((h) => h.label === label).map((h) => `${name(h.fromDeviceId)} → ${name(h.toDeviceId)}`);
+    expect(path("ping request")).toEqual(["H1 → S1", "S1 → S3", "S3 → H3"]);
+    expect(path("ping reply")).toEqual(["H3 → S3", "S3 → S1", "S1 → H1"]);
     vi.useRealTimers();
   });
 });

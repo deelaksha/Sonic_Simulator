@@ -250,6 +250,11 @@ describe("mandatory regression scenarios", () => {
     expect(run(a, "frobnicate")).toMatch(/command not found/);
     expect(cfg(s, "interface Vlan 9999").join()).toMatch(/invalid/i);
     expect(cfg(s, "interface Ethernet 0", "ip address 10.0.0.1/99").join()).toMatch(/usage/i);
+    const hasVlan = () => (dev(s).config.vlans ?? []).some((v) => v.id === 30);
+    cfg(s, "interface Vlan 30");
+    expect(hasVlan()).toBe(true);
+    cfg(s, "no interface Vlan 30");
+    expect(hasVlan()).toBe(false);
     expect(run(s, "show frobnicate")).toMatch(/Unrecognized command/);
     expect(S().importLab("{}")).toBe(false);
     expect(S().importLab('{"devices":[{"id":1}]}')).toBe(false);
@@ -309,5 +314,15 @@ describe("suspected store defects", () => {
     expect(S().liveCaptures[a]).toBeUndefined();
     expect(S().traffic?.running ?? false).toBe(false);
     S().removeDevice(b);
+  });
+});
+
+describe("packet sizes", () => {
+  it.each(["56", "100"])("an echo reply is as long as its request (ping -s %s)", (size) => {
+    const { a } = lan();
+    run(a, `ping -c 1 -s ${size} 10.0.10.2`);
+    const sizes = S().events.filter((e) => e.type === "FRAME_SENT" && e.frame?.icmp).map((e) => e.frame!.meta.sizeBytes);
+    expect(sizes).toHaveLength(4);
+    expect(new Set(sizes)).toEqual(new Set([Number(size) + 8 + 20 + 14 + 4]));
   });
 });

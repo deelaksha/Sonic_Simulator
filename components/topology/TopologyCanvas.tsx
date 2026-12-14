@@ -5,7 +5,6 @@ import {
   ReactFlowProvider,
   Background,
   BackgroundVariant,
-  Controls,
   MiniMap,
   ConnectionMode,
   SelectionMode,
@@ -15,8 +14,9 @@ import {
   type Node,
   type Edge,
   type Connection,
+  type Viewport,
 } from "@xyflow/react";
-import { AlertTriangle, FolderOpen, LayoutGrid, Play, Plus, Tags } from "lucide-react";
+import { AlertTriangle, FlaskConical, LayoutGrid, Minus, Play, Plus, Redo2, Scan, Tags, Undo2 } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device, DeviceType } from "@/lib/models/device";
 import { NetInterface } from "@/lib/models/interface";
@@ -26,8 +26,8 @@ import { DeviceNode, nodeData, PORT_STATE } from "./DeviceNode";
 import { EndLabel, PacketEdge, PacketEdgeData } from "./PacketEdge";
 import { deviceVisual } from "./deviceIcons";
 import { usePacketPlayer } from "@/components/switch3d/packetPlayer";
-import { CableColorPicker } from "@/components/switch3d/CableColorPicker";
-import { IconButton, useStored } from "@/components/ui/kit";
+import { IconButton } from "@/components/ui/kit";
+import { useItemMenu } from "./ItemMenu";
 
 const nodeTypes = { device: DeviceNode };
 const edgeTypes = { packet: PacketEdge };
@@ -50,10 +50,27 @@ function keep<T extends { id: string }>(prev: T[], next: T[], same: (x: T) => st
   return out.length === prev.length && out.every((x, i) => x === prev[i]) ? prev : out;
 }
 
-function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpenDevices(): void }) {
+interface Props {
+  onFeatures(): void;
+  onDevices(): void;
+  /** A device dropped on the canvas, at flow coordinates. */
+  onDropDevice(type: DeviceType, at: { x: number; y: number }): void;
+  /** Make the inspector visible. */
+  onEdit(): void;
+  labels: boolean | null;
+  setLabels(on: boolean): void;
+}
+
+/** Where the user left the view of this lab, for when they come back from the realistic view. */
+let left: { sessionId: string | null; view: Viewport } | null = null;
+
+function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labelsPref, setLabels }: Props) {
   const network = useLabStore((s) => s.network);
   const selectedDeviceId = useLabStore((s) => s.selectedDeviceId);
   const selectedEventId = useLabStore((s) => s.selectedEventId);
+  const selectedCable = useLabStore((s) => s.selectedConnectionId);
+  const canUndo = useLabStore((s) => s.past.length > 0);
+  const canRedo = useLabStore((s) => s.future.length > 0);
   const events = useLabStore((s) => s.events);
   const act = useLabStore.getState;
 
@@ -61,11 +78,10 @@ function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpen
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge<PacketEdgeData>>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, zoomIn, zoomOut, getViewport, setViewport } = useReactFlow();
   const { hop, hopMs, run } = usePacketPlayer();
   const canvasRef = useRef<HTMLDivElement>(null);
-  const [picker, setPicker] = useState<{ id: string; x: number; y: number; title: string } | null>(null);
-  const [labelsPref, setLabels] = useStored<boolean | null>("lab-cable-labels", null);
+  const item = useItemMenu(onEdit);
   const labels = labelsPref ?? network.connections.length <= LABELS_MAX;
 
   /** The device and cable of the event picked in the timeline. */
@@ -129,21 +145,30 @@ function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpen
       };
     });
     setEdges((prev) => {
-      const sel = new Map(prev.map((e) => [e.id, e.selected]));
-      return keep(prev, next.map((e) => (sel.get(e.id) ? { ...e, selected: true } : e)), (e) => JSON.stringify([e.source, e.target, e.data && { ...e.data, hop: undefined }, e.className, e.style, e.selected]));
+      return keep(prev, next.map((e) => (e.id === selectedCable ? { ...e, selected: true } : e)), (e) => JSON.stringify([e.source, e.target, e.data && { ...e.data, hop: undefined }, e.className, e.style, e.selected]));
     });
-  }, [network, picked.edge, hop, hopMs, run, labels, setEdges]);
+  }, [network, picked.edge, hop, hopMs, run, labels, selectedCable, setEdges]);
 
   // Fit when another lab is opened, and keep it fitted while panels open and close, until the user moves the view.
   const touched = useRef(false);
   const fit = useCallback((ms = 300) => void fitView({ duration: ms, padding: 0.18, maxZoom: 1.25 }), [fitView]);
   const sessionId = useLabStore((s) => s.currentSessionId);
   const firstDevice = Object.keys(network.devices)[0];
+  const deviceCount = Object.keys(network.devices).length;
   useEffect(() => {
-    touched.current = false;
-    const t = setTimeout(() => fit(0), 60); // after React Flow measured the nodes
+    const same = left?.sessionId === sessionId ? left!.view : undefined;
+    left = null;
+    touched.current = !!same;
+    const t = setTimeout(() => (same ? void setViewport(same) : fit(0)), 60); // after React Flow measured the nodes
+    return () => {
+      clearTimeout(t);
+      if (touched.current) left = { sessionId, view: getViewport() };
+    };
+  }, [sessionId, firstDevice, fit, getViewport, setViewport]);
+  useEffect(() => {
+    const t = setTimeout(() => !touched.current && fit(), 80); // a device added from the list may be outside the view
     return () => clearTimeout(t);
-  }, [sessionId, firstDevice, fit]);
+  }, [deviceCount, fit]);
   useEffect(() => {
     let t: ReturnType<typeof setTimeout>;
     const ro = new ResizeObserver(() => {
@@ -176,16 +201,14 @@ function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpen
     e.preventDefault();
     const type = e.dataTransfer.getData("application/device-type") as DeviceType;
     if (!type) return;
-    const ports = Number(e.dataTransfer.getData("application/device-ports")) || undefined;
     touched.current = true; // the view must not jump under a device being placed
     const at = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-    act().addDevice(type, { x: at.x - 66, y: at.y - 28 }, ports);
+    onDropDevice(type, { x: at.x - 66, y: at.y - 28 });
   };
 
-  const count = Object.keys(network.devices).length;
   return (
     <div ref={canvasRef} className="relative h-full w-full bg-canvas" onDrop={onDrop} onDragOver={(e) => e.preventDefault()} data-testid="topology">
-      {picker && <CableColorPicker connectionId={picker.id} x={picker.x} y={picker.y} title={picker.title} onClose={() => setPicker(null)} />}
+      {item.menu}
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -198,6 +221,7 @@ function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpen
         multiSelectionKeyCode={["Shift", "Meta", "Control"]}
         deleteKeyCode={["Delete", "Backspace"]}
         minZoom={0.15}
+        nodeDragThreshold={4} // a click that shakes a little is not a move
         onConnect={onConnect}
         onMoveStart={(e) => e && (touched.current = true)}
         onNodeClick={(e, node) => !e.shiftKey && !e.ctrlKey && !e.metaKey && act().selectDevice(node.id)}
@@ -214,23 +238,36 @@ function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpen
         }
         onPaneClick={() => {
           act().selectDevice(undefined);
-          setPicker(null);
+          act().selectEvent(undefined);
         }}
-        onEdgeClick={(e, edge) => {
-          const r = canvasRef.current!.getBoundingClientRect();
-          const c = network.connections.find((x) => x.id === edge.id);
-          const name = (id?: string) => (id ? network.devices[id]?.name : "") ?? "";
-          setPicker({ id: edge.id, x: Math.min(e.clientX - r.left + 8, r.width - 270), y: e.clientY - r.top + 8, title: c ? `${name(c.a.deviceId)} ↔ ${name(c.b.deviceId)}` : "" });
-        }}
+        onEdgeClick={(_, edge) => act().selectConnection(edge.id)}
+        onNodeContextMenu={(e, node) => item.open("device", node.id)(e)}
+        onEdgeContextMenu={(e, edge) => item.open("cable", edge.id)(e)}
         proOptions={{ hideAttribution: false }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color="rgb(var(--edge))" />
-        <Controls showInteractive={false} onFitView={() => (touched.current = false)} fitViewOptions={{ duration: 300, padding: 0.18, maxZoom: 1.25 }} />
-        {count > 8 && <MiniMap pannable zoomable style={{ width: 150, height: 100 }} nodeColor={(n) => deviceVisual((n.data as { type: DeviceType }).type).accent} maskColor="rgb(var(--canvas) / 0.65)" />}
+        {deviceCount > 8 && <MiniMap pannable zoomable style={{ width: 150, height: 100 }} nodeColor={(n) => deviceVisual((n.data as { type: DeviceType }).type).accent} maskColor="rgb(var(--canvas) / 0.65)" />}
       </ReactFlow>
 
-      {count > 0 && (
-        <div className="absolute bottom-3 left-14 z-10 flex items-center gap-1 rounded-md border border-edge bg-panel/95 p-0.5 shadow">
+      {(deviceCount > 0 || canUndo || canRedo) && (
+        <div role="toolbar" aria-label="Canvas" className="absolute bottom-3 left-3 z-10 flex items-center rounded-md border border-edge bg-panel/95 p-0.5 shadow">
+          <IconButton label="Zoom out" onClick={() => ((touched.current = true), void zoomOut({ duration: 150 }))} className="!h-7">
+            <Minus size={14} />
+          </IconButton>
+          <IconButton label="Zoom in" onClick={() => ((touched.current = true), void zoomIn({ duration: 150 }))} className="!h-7">
+            <Plus size={14} />
+          </IconButton>
+          <IconButton label="Show everything" onClick={() => ((touched.current = false), fit())} className="!h-7">
+            <Scan size={14} />
+          </IconButton>
+          <span className="mx-0.5 h-4 w-px bg-edge" />
+          <IconButton label="Undo (Ctrl+Z)" onClick={() => act().undo()} disabled={!canUndo} className="!h-7">
+            <Undo2 size={14} />
+          </IconButton>
+          <IconButton label="Redo (Ctrl+Shift+Z)" onClick={() => act().redo()} disabled={!canRedo} className="!h-7">
+            <Redo2 size={14} />
+          </IconButton>
+          <span className="mx-0.5 h-4 w-px bg-edge" />
           <IconButton
             label="Arrange devices automatically"
             onClick={() => {
@@ -248,20 +285,20 @@ function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpen
         </div>
       )}
 
-      {count === 0 && (
+      {deviceCount === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
-          <div className="pointer-events-auto w-full max-w-sm rounded-xl border border-edge bg-panel p-5 text-center shadow-xl">
+          <div className="pointer-events-auto text-center">
             <h2 className="text-base font-semibold text-fg">This lab is empty</h2>
-            <p className="mt-1 text-xs leading-relaxed text-muted">Add devices and connect their ports, or start from a lab that already works.</p>
-            <div className="mt-4 flex flex-col gap-2">
-              <button className="btn-primary flex items-center justify-center gap-2" onClick={() => act().loadSample()}>
-                <Play size={15} /> Load sample lab
+            <p className="mt-1 text-xs text-muted">Add devices, then drag from port to port to connect them.</p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button className="btn-primary flex items-center gap-2 text-xs" onClick={onDevices}>
+                <Plus size={14} /> Add devices
               </button>
-              <button className="btn flex items-center justify-center gap-2" onClick={onOpenDevices}>
-                <Plus size={15} /> Add devices
+              <button className="btn flex items-center gap-2 text-xs" onClick={() => act().loadSample()}>
+                <Play size={14} /> Sample lab
               </button>
-              <button className="btn flex items-center justify-center gap-2" onClick={onOpenLabs}>
-                <FolderOpen size={15} /> Open a saved lab
+              <button className="btn flex items-center gap-2 text-xs" onClick={onFeatures}>
+                <FlaskConical size={14} /> Feature labs
               </button>
             </div>
           </div>
@@ -277,7 +314,7 @@ function CanvasInner({ onOpenLabs, onOpenDevices }: { onOpenLabs(): void; onOpen
   );
 }
 
-export function TopologyCanvas(props: { onOpenLabs(): void; onOpenDevices(): void }) {
+export function TopologyCanvas(props: Props) {
   return (
     <ReactFlowProvider>
       <CanvasInner {...props} />

@@ -1,5 +1,5 @@
 "use client";
-/** Shared hardware pieces for the 3D device view: ports, rack ears, LEDs, small UI widgets. */
+/** Shared hardware pieces for the 3D device view: ports, rack ears, LEDs. */
 import { PortView } from "@/lib/switch3d/model";
 
 const CABLE: Record<string, string> = { switch: "#22d3ee", router: "#eab308", firewall: "#eab308", internet: "#dc2626" };
@@ -10,27 +10,6 @@ export function shade(hex: string, pct: number): string {
   const a = Math.round(2.55 * pct);
   const c = (v: number) => Math.min(255, Math.max(0, v + a));
   return `#${((1 << 24) + (c(n >> 16) << 16) + (c((n >> 8) & 255) << 8) + c(n & 255)).toString(16).slice(1)}`;
-}
-
-/** Short mechanical latch click (Web Audio); silently skipped if audio is blocked. */
-let audio: AudioContext | null = null;
-export function click(plug: boolean) {
-  try {
-    audio ??= new AudioContext();
-    const t = audio.currentTime;
-    const o = audio.createOscillator();
-    const g = audio.createGain();
-    o.type = "triangle";
-    o.frequency.setValueAtTime(plug ? 1150 : 720, t);
-    o.frequency.exponentialRampToValueAtTime(plug ? 260 : 190, t + 0.032);
-    g.gain.setValueAtTime(0.12, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.038);
-    o.connect(g).connect(audio.destination);
-    o.start(t);
-    o.stop(t + 0.04);
-  } catch {
-    /* no audio */
-  }
 }
 
 export function Ear() {
@@ -120,34 +99,3 @@ export function StaticJack({ title, console: isConsole, cabled }: { title: strin
     </div>
   );
 }
-
-export function Fact({ k, v }: { k: string; v: string }) {
-  return (
-    <div className="rounded-lg border border-edge bg-panel px-2 py-1.5">
-      <div className="text-[10px] text-faint">{k}</div>
-      <div className="truncate font-mono text-[11px] text-fg" title={v}>
-        {v}
-      </div>
-    </div>
-  );
-}
-
-export function Btn(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button {...props} className="rounded border border-edge bg-panel px-2.5 py-1 text-[11px] text-fg2 hover:border-accent-2 hover:text-accent-2" />;
-}
-
-export function Seg({ value, options, onChange }: { value: string; options: [string, string][]; onChange(v: string): void }) {
-  return (
-    <div className="flex overflow-hidden rounded border border-edge text-[11px]">
-      {options.map(([v, l]) => (
-        <button key={v} onClick={() => onChange(v)} className={`px-2.5 py-1 ${value === v ? "bg-accent-2/20 text-accent-2" : "text-muted hover:text-fg"}`}>
-          {l}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export const Heading = ({ children }: { children: React.ReactNode }) => (
-  <div className="mb-1 mt-3 text-[10px] font-semibold uppercase tracking-wide text-faint">{children}</div>
-);

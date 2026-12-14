@@ -36,6 +36,8 @@ export function entriesUsed(d: Device, events: readonly SimEvent[]): Used[] {
   const keys = { APPL_DB: [...keyspace(d, "APPL_DB").keys()], STATE_DB: [...keyspace(d, "STATE_DB").keys()], ASIC_DB: [...keyspace(d, "ASIC_DB").keys()] };
   const find = (db: keyof typeof keys, prefix: string, needle: string) => keys[db].find((k) => k.startsWith(prefix) && k.toLowerCase().includes(needle.toLowerCase()));
   const sai = (type: string, needle: string) => ({ name: "ASIC_DB (SAI object, programmed into the chip)", entry: find("ASIC_DB", `ASIC_STATE:SAI_OBJECT_TYPE_${type}`, needle) });
+  /** What the packet was really matched against. */
+  const chip = (table: string, entry: string) => ({ name: `Switching chip, ${table} table (looked up for this packet)`, entry });
   const out = new Map<string, Used>();
   const add = (title: string, ...where: Used["where"]) => out.set(title, { title, where });
   for (const e of events) {
@@ -50,6 +52,7 @@ export function entriesUsed(d: Device, events: readonly SimEvent[]): Used[] {
         { name: "Linux kernel routing table", entry: `${prefix}${r.nextHop ? ` via ${r.nextHop}` : ""} dev ${r.iface}` },
         { name: "APPL_DB", entry: find("APPL_DB", "ROUTE_TABLE:", prefix) },
         sai("ROUTE_ENTRY", prefix),
+        chip("L3 ROUTE", `${prefix} → ${r.nextHop ? `next hop ${r.nextHop}, ` : ""}${r.iface}`),
       );
     } else if (t.kind === "arp-lookup" && t.result === "resolved") {
       add(
@@ -57,11 +60,13 @@ export function entriesUsed(d: Device, events: readonly SimEvent[]): Used[] {
         { name: "Linux kernel neighbour table", entry: `${t.targetIp} lladdr ${t.resolvedMac}` },
         { name: "APPL_DB", entry: keys.APPL_DB.find((k) => k.startsWith("NEIGH_TABLE:") && k.endsWith(`:${t.targetIp}`)) },
         sai("NEIGHBOR_ENTRY", `"${t.targetIp}"`),
+        chip("L3 HOST", `${t.targetIp} → ${t.resolvedMac}`),
       );
     } else if (t.kind === "mac-lookup" && t.result === "found") {
       // The chip learns MACs itself and reports them up, so there is no APPL_DB row for a learned one.
       add(
         `MAC ${t.destinationMac} in VLAN ${t.vlan} → ${t.outputInterfaces.join(", ")}`,
+        chip("L2 MAC", `VLAN ${t.vlan}, ${t.destinationMac} → ${t.outputInterfaces.join(", ")}`),
         sai("FDB_ENTRY", t.destinationMac),
         { name: "STATE_DB (learned by the chip, reported to software)", entry: find("STATE_DB", `FDB_TABLE|Vlan${t.vlan}:`, t.destinationMac) },
       );

@@ -6,7 +6,7 @@
  * so switching PCs preserves each device's session.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Maximize2, TerminalSquare } from "lucide-react";
+import { TerminalSquare } from "lucide-react";
 import { Empty } from "@/components/ui/kit";
 import { useLabStore, TerminalLine } from "@/lib/store/lab-store";
 import { commandNames, resolveCommand, LineKind } from "@/lib/commands";
@@ -15,6 +15,7 @@ import { loadGrammarBrowser, completeFor, helpFor, viewForStackTop, splitTyped }
 import { shellHelp } from "@/lib/commands/shell-help";
 import { isSwitch } from "@/lib/models/device";
 
+const FILLER = "\u200b";
 type Entry = { text: string; kind: "input" | "output"; lineKind?: LineKind };
 
 // Commands that feel like a running process — output is revealed line-by-line
@@ -73,19 +74,18 @@ function InputLine({ text }: { text: string }) {
   return <span className="text-green-400">{text}</span>;
 }
 
-export function Terminal() {
-  const selectedDeviceId = useLabStore((s) => s.selectedDeviceId);
-  const device = useLabStore((s) => (s.selectedDeviceId ? s.network.devices[s.selectedDeviceId] : undefined));
-  const lines = useLabStore((s) => (s.selectedDeviceId ? s.terminals[s.selectedDeviceId] : undefined));
-  const history = useLabStore((s) => (s.selectedDeviceId ? s.terminalHistory[s.selectedDeviceId] : undefined));
+export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) {
+  const device = useLabStore((s) => (selectedDeviceId ? s.network.devices[selectedDeviceId] : undefined));
+  const lines = useLabStore((s) => (selectedDeviceId ? s.terminals[selectedDeviceId] : undefined));
+  const history = useLabStore((s) => (selectedDeviceId ? s.terminalHistory[selectedDeviceId] : undefined));
   const execCommand = useLabStore((s) => s.execCommand);
   const appendTerminal = useLabStore((s) => s.appendTerminal);
   const clearScreen = useLabStore((s) => s.clearScreen);
   const pushHistory = useLabStore((s) => s.pushHistory);
   const focusNonce = useLabStore((s) => s.terminalFocusNonce);
-  const cliOverride = useLabStore((s) => (s.selectedDeviceId ? s.cliMode[s.selectedDeviceId] : undefined));
+  const cliOverride = useLabStore((s) => (selectedDeviceId ? s.cliMode[selectedDeviceId] : undefined));
   // A running tcpdump owns this device's terminal until -c count or Ctrl+C.
-  const capturing = useLabStore((s) => (s.selectedDeviceId ? !!s.liveCaptures[s.selectedDeviceId] : false));
+  const capturing = useLabStore((s) => (selectedDeviceId ? !!s.liveCaptures[selectedDeviceId] : false));
   const stopLiveCapture = useLabStore((s) => s.stopLiveCapture);
 
   const [input, setInput] = useState("");
@@ -93,7 +93,6 @@ export function Terminal() {
   const [histIndex, setHistIndex] = useState(-1);
   const [focused, setFocused] = useState(false);
   const [running, setRunning] = useState(false);
-  const [maximized, setMaximized] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const hiddenRef = useRef<HTMLInputElement>(null);
@@ -316,14 +315,19 @@ export function Terminal() {
     [history, histIndex],
   );
 
+  const insert = (text: string) => {
+    setInput(input.slice(0, cursor) + text + input.slice(cursor));
+    setCursor(cursor + text.length);
+  };
+  const erase = () => {
+    if (cursor === 0) return;
+    setInput(input.slice(0, cursor - 1) + input.slice(cursor));
+    setCursor(cursor - 1);
+  };
+
   const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const ctrl = e.ctrlKey || e.metaKey;
 
-      if (e.key === "Escape" && maximized) {
-        e.preventDefault();
-        setMaximized(false);
-        return;
-      }
       if (ctrl && e.key.toLowerCase() === "l") {
         e.preventDefault();
         if (selectedDeviceId) clearScreen(selectedDeviceId);
@@ -362,10 +366,7 @@ export function Terminal() {
         submit();
       } else if (e.key === "Backspace") {
         e.preventDefault();
-        if (cursor > 0) {
-          setInput(input.slice(0, cursor - 1) + input.slice(cursor));
-          setCursor(cursor - 1);
-        }
+        erase();
       } else if (e.key === "Delete") {
         e.preventDefault();
         setInput(input.slice(0, cursor) + input.slice(cursor + 1));
@@ -407,9 +408,18 @@ export function Terminal() {
         showHelp();
       } else if (e.key.length === 1 && !ctrl && !e.altKey) {
         e.preventDefault();
-        setInput(input.slice(0, cursor) + e.key + input.slice(cursor));
-        setCursor(cursor + 1);
+        insert(e.key);
       }
+  };
+
+  // On-screen keyboards do not say which key was pressed; the text arrives in the input field instead.
+  // The field always holds one invisible character, so that deleting it can be noticed too.
+  const onInput = (e: React.FormEvent<HTMLInputElement>) => {
+    const typed = e.currentTarget.value;
+    e.currentTarget.value = FILLER;
+    if (running || capturing) return;
+    if (!typed) erase();
+    else insert(typed.replace(FILLER, ""));
   };
 
   const onPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
@@ -431,7 +441,7 @@ export function Terminal() {
   if (!selectedDeviceId || !device) {
     return (
       <Empty icon={<TerminalSquare size={26} />} title="No terminal open">
-        Click a device to open its terminal.
+        Click a device, or choose one with the + above.
       </Empty>
     );
   }
@@ -440,37 +450,8 @@ export function Terminal() {
   const at = input.slice(cursor, cursor + 1) || " ";
   const after = input.slice(cursor + 1);
 
-  const rootClass = maximized
-    ? "fixed inset-0 z-[70] flex flex-col bg-sunken"
-    : "relative flex h-full flex-col bg-sunken";
-
   return (
-    <div className={rootClass} data-theme="dark" onMouseUp={focusInput}>
-      {maximized && (
-        <div className="flex items-center justify-between border-b border-edge px-3 py-1.5">
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted">
-            Terminal — {device.name}
-          </span>
-          <button
-            onClick={() => setMaximized(false)}
-            className="rounded border border-edge px-2 py-0.5 text-xs text-muted hover:border-accent-2 hover:text-accent-2"
-          >
-            Exit full screen (Esc)
-          </button>
-        </div>
-      )}
-
-      {!maximized && (
-        <button
-          onClick={() => setMaximized(true)}
-          title="Full-screen terminal"
-          aria-label="Full-screen terminal"
-          className="absolute right-2 top-1.5 z-10 rounded border border-edge bg-panel-2/80 px-1.5 py-0.5 text-[11px] text-muted hover:border-accent-2 hover:text-accent-2"
-        >
-          <Maximize2 size={12} />
-        </button>
-      )}
-
+    <div className="relative flex h-full flex-col bg-sunken" data-theme="dark" onMouseUp={focusInput}>
       <div
         ref={scrollRef}
         onScroll={() => {
@@ -532,6 +513,8 @@ export function Terminal() {
         ref={hiddenRef}
         onKeyDown={onKey}
         onPaste={onPaste}
+        onInput={onInput}
+        defaultValue={FILLER}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         className="fixed -top-96 left-0 h-1 w-1 opacity-0"
