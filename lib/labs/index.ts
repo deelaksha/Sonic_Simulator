@@ -20,5 +20,6 @@ import "./l2-protect-lab";
 import "./l3-services-lab";
 import "./ipv6-lab";
 import "./multicast-lab";
+import "./lan-lab";
 
 export * from "./registry";

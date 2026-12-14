@@ -143,7 +143,7 @@ export function formatPacket(f: Frame, opts: { showEther?: boolean; verbose?: bo
   }
   // Packets built by the packet engine: -v adds the engine's full decode.
   if (opts.verbose && f.rawL3 && !f.sflow) extra.push(`\t[decoded] ${f.meta.summary}`);
-  const out = [...((opts.showEther ? etherPrefix(f) : "") + body).split("\n"), ...extra];
+  const out = [(opts.showEther ? etherPrefix(f) : "") + body, ...extra];
   if (opts.hex) out.push(...hexDump(f));
   return out;
 }

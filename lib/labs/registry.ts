@@ -13,6 +13,10 @@ export interface LabApi {
   deviceId(name: string): string;
   /** Rename a device (also its hostname). */
   rename(deviceId: string, name: string): void;
+  /** Listen for sFlow datagrams (UDP 6343) on a host. */
+  startCollector(deviceId: string): void;
+  /** The address pool of a DHCP server, for a subnet it serves through a relay. */
+  setDhcpPool(deviceId: string, pool: { subnet: string; prefix: number; gateway: string; dns: string }): void;
   /** Set the speed (Mbps) of every front-panel port of a switch. */
   setPortSpeed(deviceId: string, mbps: number): void;
   /** Apply KLISH lines on a switch from a fresh exec stack (echoed to its terminal). */

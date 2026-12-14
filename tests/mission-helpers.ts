@@ -10,10 +10,11 @@ export function typeAt(device: string, cmd: string): string {
   return r.output.map((o) => o.text).join("\n");
 }
 
-/** Advance fake time in 1 s steps, re-checking objectives each second (as the page does). */
+/** Advance fake time in 1 s steps, running the sFlow agent and re-checking objectives each second (as the page does). */
 export function settle(ms: number): void {
   for (let t = 0; t < ms; t += 1000) {
     advance(1000);
+    S().sflowTick();
     S().missionTick();
   }
 }

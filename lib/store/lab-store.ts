@@ -425,6 +425,12 @@ export const useLabStore = create<LabState>((set, get) => {
       for (const p of next.devices[d]?.interfaces ?? []) if (!p.management && !p.logical) p.speed = mbps;
       set({ network: next });
     },
+    startCollector: (d) => get().setCollector(d, true, 6343),
+    setDhcpPool: (d, pool) => {
+      const next = structuredClone(get().network);
+      next.devices[d].config.features = { ...next.devices[d].config.features, dhcpServer: { ...pool, leases: {} } };
+      set({ network: next });
+    },
     runCliScript: (d, lines) => void get().runCliScript(d, lines, { silent }),
     exec: (d, command) => {
       if (silent) return void get().execCommand(d, command);

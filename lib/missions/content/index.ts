@@ -15,6 +15,7 @@ import "./multicast";
 import "./l3-services";
 import "./vrf";
 import "./vrrp";
+import "./lan";
 import "./arp";
 import "./lldp";
 import "./lacp";
