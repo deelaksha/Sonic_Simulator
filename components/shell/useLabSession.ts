@@ -109,7 +109,15 @@ export function useLabSession() {
   // Wall-clock work of the simulation: protocol daemons, sFlow agent, exercise checks. One tab does it for all.
   useEffect(() => {
     const run = (f: () => void) => () => sync.current?.leader && f();
-    const control = setInterval(run(() => useLabStore.getState().controlTick()), 100);
+    // In a very large lab a tick takes long: then they come less often, so that the page stays usable.
+    let next = 0;
+    const tick = run(() => useLabStore.getState().controlTick());
+    const control = setInterval(() => {
+      const began = performance.now();
+      if (began < next) return;
+      tick();
+      next = performance.now() + 2 * (performance.now() - began);
+    }, 100);
     const second = setInterval(
       run(() => {
         useLabStore.getState().sflowTick();

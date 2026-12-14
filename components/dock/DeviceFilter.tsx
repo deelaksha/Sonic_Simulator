@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useLabStore } from "@/lib/store/lab-store";
+import { useDeviceNames } from "@/lib/store/use-device-names";
 
 /** The device a panel shows. It follows the selection until another one is chosen here. */
 export function useDeviceFilter() {
@@ -12,8 +13,7 @@ export function useDeviceFilter() {
 }
 
 export function DeviceSelect({ value, onChange, all, switches }: { value: string; onChange(id: string): void; all?: boolean; switches?: boolean }) {
-  const devices = useLabStore((s) => s.network.devices);
-  const list = Object.values(devices)
+  const list = Object.values(useDeviceNames())
     .filter((d) => !switches || d.type === "switch")
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   return (

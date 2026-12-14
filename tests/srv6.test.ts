@@ -84,7 +84,6 @@ describe("bytes", () => {
   it("H.Encaps by the kernel: an answer of the switch itself carries the SRH with every segment, hop limit 64", () => {
     lab();
     expect(conf("SW1", "ip route 10.3.0.0/24 sr0 segments fcbb:bbbb:2::/fcbb:bbbb:3:fe04:: nexthop-vrf default vrf Vrf1")).toBe("");
-    expect(sh("SW1", "ping -I Vrf1 -c 1 10.3.0.10")).toContain("has no IP address"); // sr0 is in the default VRF, where SW1 has no IPv4
     expect(sh("PC2", "ping -c 1 10.1.0.1")).toContain("1 received");
     const frames = S().captures.filter((c) => c.deviceId === byName("SW1").id && c.dir === "tx" && c.frame.rawL3?.[6] === 43).map((c) => c.frame);
     expect(frames).toHaveLength(1);
@@ -98,6 +97,10 @@ describe("bytes", () => {
     // SW2 takes the next segment; it was the last, so the SRH is removed (PSP).
     const b = S().captures.filter((c) => c.deviceId === byName("SW2").id && c.dir === "tx" && c.frame.rawL3?.[6] === 4).map((c) => ip6(c.frame));
     expect(b.some((x) => x.dst === "fcbbbbbb0003fe040000000000000000" && x.len === a.len - 40 && x.body.equals(a.body.subarray(40)))).toBe(true);
+    // SW1's own ping takes its source from the default VRF (sr0 is there, not in Vrf1): it leaves, but PC2's site has no way back.
+    expect(sh("SW1", "ping -I Vrf1 -c 1 10.3.0.10")).toContain("0 received");
+    const own = S().captures.filter((c) => c.deviceId === byName("SW1").id && c.dir === "tx" && c.frame.rawL3?.[6] === 43).pop()!.frame;
+    expect(formatPacket(own)[0]).toMatch(/> 10\.3\.0\.10: ICMP echo request/);
   });
 
   it("the inspector and tcpdump show outer and inner headers", () => {

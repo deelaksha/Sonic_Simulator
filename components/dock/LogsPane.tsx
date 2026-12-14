@@ -1,7 +1,7 @@
 "use client";
 /** The syslog of the devices, as `show logging` prints it: what the daemons reported. */
 import { useMemo, useState } from "react";
-import { useLabStore } from "@/lib/store/lab-store";
+import { useLabSlowly } from "@/lib/store/use-lab-slowly";
 import { formatSyslog, peekSyslog, SEVERITIES, Severity } from "@/lib/control/syslog";
 import { Empty } from "@/components/ui/kit";
 import { DeviceSelect, useDeviceFilter } from "./DeviceFilter";
@@ -10,7 +10,7 @@ const MAX_ROWS = 400;
 const TONE: Partial<Record<Severity, string>> = { EMERG: "text-red-300", ALERT: "text-red-300", CRIT: "text-red-300", ERR: "text-red-300", WARNING: "text-amber-300" };
 
 export function LogsPane() {
-  const devices = useLabStore((s) => s.network.devices);
+  const devices = useLabSlowly((s) => s.network.devices);
   const { device, setDevice } = useDeviceFilter();
   const [level, setLevel] = useState<Severity>("DEBUG");
   const [query, setQuery] = useState("");

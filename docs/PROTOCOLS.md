@@ -1,8 +1,9 @@
 # Protocols
 
 Each protocol lives in `lib/protocols/*` as focused functions that operate through
-`SimContext`. MVP-1 implements the L1–L3 + ICMP path required for the acceptance
-flow.
+`SimContext`. Protocols that run on their own (ARP ageing, LLDP, LACP, BFD, OSPF, BGP,
+IS-IS, VRRP, PIM, MKA, ...) are daemons: files named `*-daemon.ts`, registered in
+`lib/control/daemon.ts`. The forwarding modules are:
 
 | Module | Responsibility | Spec |
 |--------|----------------|------|
@@ -34,9 +35,8 @@ returns ICMP Time Exceeded; if there's no route it returns Destination
 Unreachable. Compare the ingress vs. egress frame in the inspector to see L2
 change while L3 endpoints stay the same.
 
-## Plugin API (spec §47)
+## Adding a protocol
 
-`lib/engine/plugin.ts` defines `ProtocolEngine` — the shape these modules migrate
-to as the protocol count grows (TCP, UDP, DNS, DHCP, NTP, NAT, HTTP, STP, LACP,
-IPv6, OSPF, BGP...). MVP-1 keeps concrete modules for clarity while the set is
-small; see ROADMAP for the migration plan.
+Write a `ControlDaemon` (`lib/control/daemon.ts`): `nextDue` and `tick` for work on time,
+`receiveL2` / `receiveL3` for packets, `describe` for tcpdump. Keep its state in
+`device.config.features` as plain data (tests/clone.test.ts checks this). The engine needs no change.

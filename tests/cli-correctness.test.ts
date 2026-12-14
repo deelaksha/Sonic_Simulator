@@ -250,3 +250,25 @@ describe("KLISH: the forms with fewer or more words do what the device does", ()
     expect(type("network 10.0.0.0/24 area 0")).toContain(INVALID);
   });
 });
+
+describe("KLISH wording for what the lab does not do", () => {
+  it("a refused value names no Click command", () => {
+    type("configure terminal", "interface Ethernet 2");
+    const t = type("ip vrf forwarding VrfNope");
+    expect(t).toMatch(/^% Error: VRF VrfNope does not exist/);
+  });
+
+  it("IPv6 and VRF forms of BFD and NTP are kept with a note", () => {
+    type("configure terminal");
+    expect(type("ntp server 2001:db8::1")).toContain("not simulated");
+    type("bfd");
+    expect(type("peer 172.16.1.1 vrf Vrf1")).toContain("not simulated");
+    expect(type("detect-multiplier 5")).toContain("not simulated");
+    type("exit");
+    expect(type("peer 172.16.1.2 vrf default")).not.toMatch(/not simulated|Error/);
+    expect(JSON.stringify(sw().config.features!.bfd)).toContain("172.16.1.2");
+    type("exit", "exit", "router bgp 65001", "neighbor 2001:db8::9");
+    expect(type("bfd")).toContain("BFD sessions run over IPv4 only");
+    expect(type("update-source interface Loopback 77")).not.toContain("Error");
+  });
+});

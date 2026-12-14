@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Circle, Columns2, Maximize2, Minimize2, Plus, X } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
+import { useDeviceNames } from "@/lib/store/use-device-names";
 import { deviceOfTerminal, terminalId, terminalNumber } from "@/lib/store/terminal-id";
 import { IconButton, useEscape } from "@/components/ui/kit";
 import { Terminal } from "./Terminal";
@@ -28,7 +29,7 @@ function stored(session?: string | null): Open {
 }
 
 export function TerminalTabs({ right }: { right?: React.ReactNode }) {
-  const devices = useLabStore((s) => s.network.devices);
+  const devices = useDeviceNames();
   const selected = useLabStore((s) => s.selectedDeviceId);
   const select = useLabStore((s) => s.selectDevice);
   const captures = useLabStore((s) => s.liveCaptures);

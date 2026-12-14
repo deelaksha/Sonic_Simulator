@@ -1423,7 +1423,7 @@ function reconcile(ctx: SimContext, device: Device, cfg: BgpConfig | undefined, 
       p.connectAt = now;
     }
     if (nb.connectRetry !== undefined) p.vConnect = nb.connectRetry;
-    if (nb.bfd && !p.bfdReg) {
+    if (nb.bfd && !p.bfdReg && !isV6(nb.peer)) {
       const local = localAddressFor(device, nb, vrf);
       bfd().register(device, { peer: nb.peer, local: local?.ip, iface: local?.iface.name, multihop: !!nb.ebgpMultihop }, "bgp");
       p.bfdReg = true;

@@ -108,6 +108,7 @@ describe("diagnose on the troubleshooting labs (known faults)", () => {
     ["arp-trouble-stale-gateway", /PC2 has a wrong ARP entry for 192\.168\.10\.1/],
     ["vrrp-trouble-vip", /no device is configured with 192\.168\.10\.1/],
     ["copp-trouble-arp", /CoPP/],
+    ["stp-trouble-loop", /layer-2 loop in VLAN 10.*spanning tree is off on SW3/i],
   ];
   for (const [id, cause] of KNOWN)
     it(`${id}: finds the injected fault`, () => {

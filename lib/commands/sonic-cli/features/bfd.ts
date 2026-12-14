@@ -28,11 +28,13 @@
  *   show bfd peer <ip> counters           -> show_bfd_counters.j2
  * (actioner sonic_cli_bfd_show.py:136-304 picks the template.)
  */
-import { OutputLine, err, line } from "../../types";
+import { OutputLine, err, line, muted } from "../../types";
 import { registerModal } from "../registry";
-import { subViewFrame } from "../../../sonic/grammar";
+import { cpStoreLine } from "../config-plane";
+import { checkLine, subViewFrame } from "../../../sonic/grammar";
 import { BfdSession, bfdSessions } from "../../../protocols/bfd-daemon";
 import { diag2str } from "../../sonic/bfd";
+import { isValidIpv6 } from "../../../models/ipv6";
 
 // configure-view: `bfd` enters the BFD sub-view (clish_nop in KLISH -> no effect).
 registerModal({
@@ -45,15 +47,24 @@ registerModal({
   },
 });
 
+/** Sub-view context of a peer that gets no session here. */
+const NO_SESSION = "no-session";
+
 // configure-bfd-view: `peer <ip> ...` adds the peer + enters the peer sub-view;
 // `no peer <ip>` deletes it and stays. Delegates to `config bfd peer add|del`.
 registerModal({
   id: "bfd",
   views: ["configure-bfd-view"],
   keywords: ["peer"],
-  run({ isNo, args, delegate }) {
+  run({ ctx, raw, isNo, args: typed, delegate }) {
+    const args = typed.join(" ").replace(/\s+vrf\s+default\b/i, "").split(" ").filter(Boolean);
     const ip = args[0];
     if (!ip) return { output: [err("% BFD peer IP address required.")] };
+    if (isValidIpv6(ip) || args.some((a) => a.toLowerCase() === "vrf")) {
+      if (isNo || !checkLine("configure-bfd-view", raw).ok) return null;
+      cpStoreLine(ctx.device, "bfd", raw, false);
+      return { output: [muted("(simulator) saved, but not simulated: BFD sessions run over IPv4 in the default VRF only")], enter: subViewFrame("configure-bfd-peer-view", NO_SESSION) };
+    }
     if (isNo) return { output: delegate(`config bfd peer del ${ip}`) };
     // Forward the identity tokens verbatim (interface/local-address/multihop
     // share the exact keyword names the Click parser expects).
@@ -71,6 +82,7 @@ registerModal({
   keywords: ["detect-multiplier", "receive-interval", "transmit-interval", "shutdown", "echo-mode", "echo-interval"],
   run({ head, isNo, args, viewctx, delegate }) {
     const ip = viewctx ?? "";
+    if (ip === NO_SESSION) return null;
     if (head === "shutdown") {
       return { output: delegate(`config bfd peer ${isNo ? "no-shutdown" : "shutdown"} ${ip}`) };
     }
@@ -171,7 +183,7 @@ registerModal({
       // `show bfd peer counters <ip> ...` (bfd.xml) or `show bfd peer <ip> ... counters`
       const at = args[2]?.toLowerCase() === "counters" ? 3 : 2;
       const ip = args[at];
-      if (!ip) return null;
+      if (!ip) return { output: [err("% Error: The command is not completed.")] };
       const rest = args.slice(at === 3 ? 2 : 3).map((a) => a.toLowerCase());
       const ifIdx = args.findIndex((a) => a.toLowerCase() === "interface");
       const ifname = ifIdx >= 0 ? args.slice(ifIdx + 1).join("").match(/^[A-Za-z]+\d+/)?.[0] : undefined;

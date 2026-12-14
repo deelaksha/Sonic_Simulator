@@ -15,8 +15,9 @@ interface Frame {
 }
 ```
 
-TCP / UDP / DNS / DHCP / NTP / HTTP layers slot in the same way as those protocols
-are added (see ROADMAP).
+This is the core. UDP, TCP, IPv6, VXLAN, OSPF, STP and the other layers are further optional
+fields in the same file. `rawL3` holds the bytes of packets that have no typed layer, such as
+MACsec, SRv6 and IS-IS.
 
 ## One source of truth → derived inspector
 

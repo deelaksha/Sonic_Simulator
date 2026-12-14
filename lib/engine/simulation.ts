@@ -62,6 +62,7 @@ export type PingFailure =
   | "port-unreachable"
   | "too-big"
   | "broadcast"
+  | "srv6"
   | "timeout";
 
 export interface PingReply {

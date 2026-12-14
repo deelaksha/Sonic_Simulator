@@ -169,13 +169,18 @@ function expandAbbreviations(raw: string, stack: CliStack): string {
   return raw;
 }
 
-/** A Click usage line means nothing at the KLISH prompt: a line that KLISH cannot parse gets its own error. */
+/**
+ * Click's own wording means nothing at the KLISH prompt: a line that KLISH cannot parse gets the
+ * klish error, and a refused value loses the name of the Click command ("config vrf member add: ...").
+ */
 function hideClickUsage(output: OutputLine[], raw: string, stack: CliStack, device: Device): OutputLine[] {
   const first = output.find((l) => l.kind === "error");
   if (!first || !isGrammarLoaded() || !/^(% )?(Usage|Expected): |^(config|show) [^:]+: /.test(first.text) || LINUX_TOOLS.includes(raw.split(/\s/)[0])) return output;
   const line = raw.replace(/^do\s+/i, "");
   const views = line === raw ? stack.map(viewForStackTop) : [];
-  if ([...views, "enable-view"].some((v) => checkLine(v, line).ok)) return output;
+  if ([...views, "enable-view"].some((v) => checkLine(v, line).ok)) {
+    return output.map((l) => (l === first ? { ...l, text: l.text.replace(/^config [^:]+: (.)/, (_m, c: string) => `% Error: ${c.toUpperCase()}`) } : l));
+  }
   const at = checkLine(/^show\s/i.test(line) || !views.length ? "enable-view" : views[views.length - 1], line);
   return lineError(raw, { ...at, column: at.column + raw.length - line.length }, stack, device);
 }

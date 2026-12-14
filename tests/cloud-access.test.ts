@@ -92,7 +92,8 @@ describe("access to a lab in the cloud", () => {
     expect(s().configChanges).toEqual([]);
     expect(await s().loadFromCloud(id!)).toMatchObject({ ok: true });
     expect(Object.keys(s().network.devices)).toEqual([dev]);
-    expect(s().configChanges).toEqual(changes);
+    // what each change did inside the switch (`effects`) is large and stays in the browser
+    expect(s().configChanges).toEqual(changes.map(({ effects: _effects, ...c }) => c));
     s().execCommand(dev, "sudo config vlan add 11");
     const ids = s().configChanges.map((c) => c.id);
     expect(ids.length).toBe(changes.length + 1);

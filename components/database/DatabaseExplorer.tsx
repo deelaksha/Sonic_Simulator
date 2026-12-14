@@ -7,6 +7,7 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Copy, Database, Search } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
+import { useLabSlowly } from "@/lib/store/use-lab-slowly";
 import { Device } from "@/lib/models/device";
 import { isSonicDevice } from "@/lib/sonicdb/config-db";
 import { DbName, DBS } from "@/lib/sonicdb/schema";
@@ -31,7 +32,7 @@ const OID = /oid:0x[0-9a-f]+/g;
 
 /** `change`: a configuration change to show first. */
 export function DatabaseExplorer({ change }: { change?: { id: number } }) {
-  const devices = useLabStore((s) => s.network.devices);
+  const devices = useLabSlowly((s) => s.network.devices);
   const selectedId = useLabStore((s) => s.selectedDeviceId);
   const switches = Object.values(devices).filter(isSonicDevice);
   const [pick, setPick] = useState<string>();

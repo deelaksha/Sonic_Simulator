@@ -16,6 +16,7 @@
 import { err } from "../../types";
 import { registerModal } from "../registry";
 import { vrfNames } from "../../../models/vrf";
+import { isValidIpv6 } from "../../../models/ipv6";
 
 registerModal({
   id: "ntp",
@@ -27,6 +28,7 @@ registerModal({
     if (sub === "server") {
       const addr = args[1];
       if (!addr) return { output: [err("% NTP server address required.")] };
+      if (isValidIpv6(addr)) return null; // NTP packets go over IPv4 only: the dispatcher says so
       return { output: delegate(`config ntp ${isNo ? "del" : "add"} ${addr}`) };
     }
 

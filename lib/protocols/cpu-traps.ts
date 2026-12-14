@@ -166,18 +166,20 @@ function configuredGroup(st: CoppState | undefined, trapId: string): { name: str
   };
 }
 
+const TRAP_BY_ID = new Map<string, { key: string; entry: CoppTrapEntry }>();
+for (const [key, entry] of Object.entries(DEFAULT_TRAPS)) for (const id of entry.trapIds) if (!TRAP_BY_ID.has(id)) TRAP_BY_ID.set(id, { key, entry });
+
 /** The default COPP_TRAP entry that carries a trap id, and whether coppmgr has it installed. */
 export function defaultTrapFor(device: Device, trapId: string): { key: string; entry: CoppTrapEntry; installed: boolean } | undefined {
-  for (const [key, entry] of Object.entries(DEFAULT_TRAPS)) {
-    if (!entry.trapIds.includes(trapId)) continue;
-    let installed = true;
-    if (!entry.alwaysEnabled) {
-      if (GATED_BY_FEATURE.has(key)) installed = featureEnabled(device, key);
-      else if (NEVER_INSTALLED.has(key)) installed = false;
-    }
-    return { key, entry, installed };
+  const found = TRAP_BY_ID.get(trapId);
+  if (!found) return undefined;
+  const { key, entry } = found;
+  let installed = true;
+  if (!entry.alwaysEnabled) {
+    if (GATED_BY_FEATURE.has(key)) installed = featureEnabled(device, key);
+    else if (NEVER_INSTALLED.has(key)) installed = false;
   }
-  return undefined;
+  return { key, entry, installed };
 }
 
 /** Resolve a trap id to its installed trap group (configured policy first, then copp_cfg defaults). */

@@ -23,6 +23,7 @@ import { peekBgpRuntime } from "../protocols/bgp-daemon";
 import { areaType as ospfAreaType, ospfConfig, ospfConfiguredVrfs, ospfInterfaces } from "../protocols/ospf-config";
 import { ospfRuntime } from "../protocols/ospf-daemon";
 import type { TerminalLine } from "../store/lab-store";
+import { stpDisabled } from "../protocols/stp-daemon";
 import { l2Reach, walkPath, Problem } from "./path";
 import { redact } from "./redact";
 
@@ -197,6 +198,8 @@ const FEATURE_DROPS: [RegExp, string][] = [
   [/dhcp-snooping|source-guard/i, "DHCP snooping / IP source guard is dropping the traffic. Trust the port or add a binding."],
   [/CoPP|policer/i, "The control-plane policer (CoPP) drops packets addressed to the switch. Raise the CIR/CBS of that trap group."],
   [/service-policy|policy next hop/i, "A service policy (policy-based forwarding) sends the traffic away or drops it."],
+  [/MACsec/, "MACsec does not let this frame pass. Compare the CAK, the CKN and the cipher of the profile on both ends of the link (`show macsec`)."],
+  [/\(srv6\)|SRv6/i, "The SRv6 tunnel does not carry this packet. Check the SIDs on the far switch, the segment list of the route, and the route to the SID."],
   [/no active member|LAG member not collecting/i, "The PortChannel has no working member. Check LACP on both ends of the bundle."],
 ];
 
@@ -224,6 +227,7 @@ function judgePing(net: NetworkState, job: PingJob): { ok: boolean; finding?: Fi
   if (received > 0) return { ok: true };
 
   const drops = sim.events.filter((e) => e.type === "FRAME_DROPPED" || e.type === "ICMP_UNREACHABLE" || e.type === "ICMP_TIME_EXCEEDED").map((e) => e.message);
+  const loop = drops.map((m) => /layer-2 loop in VLAN (\d+)/.exec(m)).find(Boolean);
   const evidence = [`ping ${head}: no reply`, ...new Set(drops)].slice(0, 6);
   const found = (blame: Blame, p: Problem): { ok: boolean; finding: Finding } => ({ ok: false, finding: { ...p, blame, severity: severity === "warning" && isolatedByDesign(net, p) ? "info" : severity, evidence } });
 
@@ -239,6 +243,10 @@ function judgePing(net: NetworkState, job: PingJob): { ok: boolean; finding?: Fi
   for (const [re, why] of FEATURE_DROPS) {
     const hit = drops.find((m) => re.test(m));
     if (hit) return found("configuration", { device: hit.split(/[: ]/)[0], title: `Traffic is blocked: ${hit}`, why, fix: "Change that rule or policy, then ping again." });
+  }
+  if (loop) {
+    const off = Object.values(net.devices).filter((d) => isSwitch(d.type) && stpDisabled(d, Number(loop[1]))).map((d) => d.name);
+    return found("configuration", { device: off[0] ?? job.from.name, title: `A layer-2 loop in VLAN ${loop[1]}`, why: `Broadcasts go round between the switches for ever, and the hosts' MAC addresses are learned on the wrong ports. ${off.length ? `Spanning tree is off on ${off.join(", ")}` : "No spanning tree port blocks the ring"}.`, fix: "Run spanning tree on every switch of the ring (`spanning-tree mode rapid-pvst`), or remove one link of it." });
   }
   if (forward.overlay || back?.overlay)
     return found("unclear", { device: job.from.name, title: `ping ${head} fails across a VXLAN overlay`, why: "The underlay path looks fine. This checker does not verify VXLAN/EVPN settings, so the cause could be a VNI map, a VTEP address or the simulator.", fix: "Compare the VLAN-VNI maps, VTEP source addresses and `show vxlan tunnel` on both ends." });

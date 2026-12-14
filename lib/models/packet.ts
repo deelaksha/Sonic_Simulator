@@ -6,6 +6,7 @@
  * the packet inspector (§14) is derived from it via `describeFrame`, never the
  * other way around.
  */
+import { clonePlain } from "./clone";
 import { describeIsis } from "../protocols/isis-wire";
 import { tunnelParts } from "../protocols/srv6-wire";
 
@@ -255,7 +256,7 @@ export interface Frame {
 
 /** Deep copy so timeline snapshots are immutable against later mutation. */
 export function cloneFrame(f: Frame): Frame {
-  return JSON.parse(JSON.stringify(f)) as Frame;
+  return clonePlain(f);
 }
 
 // ---------------------------------------------------------------------------

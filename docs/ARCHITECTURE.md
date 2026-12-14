@@ -290,7 +290,7 @@ runs every path in tests/tools/click-show-commands.json (all `show` groups and c
 declared in sonic-utilities/show, extracted from the Click decorators) at the bash prompt of
 a lab switch and prints each answer. A handful of paths in that list are extraction
 artefacts (Python re-using a function name); the real tree is show/main.py. Not modelled on
-purpose: muxcable (dual-ToR), fabric/chassis (VOQ chassis), kubernetes, bmp, vnet, srv6,
+purpose: muxcable (dual-ToR), fabric/chassis (VOQ chassis), kubernetes, bmp, vnet,
 p4-table, fgnhg, flowcnt-*, asic-sdk-health-event. Convention: a bare Click group prints
 Click's group help and a bad sub-command Click 7.0's usage error (`clickGroup` /
 `clickUsageError` / `clickGroupUsage` in lib/commands/sonic/types.ts).

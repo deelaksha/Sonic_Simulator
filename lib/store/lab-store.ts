@@ -8,6 +8,7 @@
  */
 "use client";
 import { create } from "zustand";
+import { clonePlain } from "../models/clone";
 import { NetworkState, linkInterfaces, unlinkConnection, connectionFor, refreshLink } from "../models/topology";
 import { Device, DeviceType } from "../models/device";
 import { createDevice, rebuildConnectedRoutes, rebuildConnectedRoutes6, resetMacCounter, reserveMacsOf } from "../models/factory";
@@ -283,6 +284,10 @@ const capturePredicates = new Map<string, FramePredicate>();
 let trafficTimer: ReturnType<typeof setTimeout> | null = null;
 /** Cap on packets simulated per generator tick (keeps the UI responsive). */
 const TRAFFIC_BATCH_MAX = 200;
+/** Longest time one batch may take (ms), and the time between the last two. */
+const TRAFFIC_BUDGET_MS = 100;
+let trafficEveryMs = 50;
+let trafficDueAt = 0;
 
 const TYPE_SHORT: Record<DeviceType, string> = {
   pc: "PC",
@@ -784,7 +789,7 @@ export const useLabStore = create<LabState>((set, get) => {
   /** Run a wall-clock-stamped simulation on a draft and commit it. */
   const commitSim = <T,>(fn: (sim: Simulation, net: NetworkState) => T, timeline: boolean): T => {
     const state = get();
-    const draft = structuredClone(state.network);
+    const draft = clonePlain(state.network);
     const sim = new Simulation(draft, { wallBase: Date.now() });
     const value = fn(sim, draft);
     set({
@@ -813,9 +818,10 @@ export const useLabStore = create<LabState>((set, get) => {
       set({ traffic: { ...run, running: false } });
       return;
     }
-    // Intervals under 50 ms are simulated as batches every 50 ms of wall time.
-    const perTick = spec.intervalMs >= 50 ? 1 : spec.intervalMs === 0 ? TRAFFIC_BATCH_MAX : Math.round(50 / spec.intervalMs);
+    // Short intervals are simulated as batches, one per `trafficEveryMs` of wall time.
+    const perTick = spec.intervalMs >= trafficEveryMs ? 1 : spec.intervalMs === 0 ? TRAFFIC_BATCH_MAX : Math.round(trafficEveryMs / spec.intervalMs);
     const batch = Math.min(TRAFFIC_BATCH_MAX, remaining, Math.max(1, perTick));
+    const began = Date.now();
     let sent = 0;
     let failed = 0;
     let lastFailure = run.lastFailure;
@@ -823,6 +829,7 @@ export const useLabStore = create<LabState>((set, get) => {
     commitSim((sim, net) => {
       const src = net.devices[spec.srcDeviceId];
       for (let k = 0; k < batch; k++) {
+        if (k && Date.now() - began > TRAFFIC_BUDGET_MS) break; // a large lab sends fewer, and the count says so
         const r = src ? sendTrafficPacket(sim, src, spec, run.sent + run.failed + k + 1) : { ok: false, reason: "no-device" as const };
         if (r.ok) sent += 1;
         else {
@@ -838,7 +845,11 @@ export const useLabStore = create<LabState>((set, get) => {
     const updated: TrafficRun = { ...run, sent: run.sent + sent, failed: run.failed + failed, lastFailure, drops };
     const finished = !spec.continuous && updated.sent + updated.failed >= spec.count;
     set({ traffic: { ...updated, running: !finished } });
-    if (!finished) trafficTimer = setTimeout(trafficTick, Math.max(50, spec.intervalMs));
+    // Half of the time stays free for drawing and typing: a larger lab gets fewer, larger batches.
+    const late = Math.max(0, began - trafficDueAt); // the page was still drawing the last batch
+    trafficEveryMs = Math.min(1000, Math.max(50, spec.intervalMs, 2 * (Date.now() - began + late)));
+    trafficDueAt = Date.now() + trafficEveryMs;
+    if (!finished) trafficTimer = setTimeout(trafficTick, trafficEveryMs);
   });
 
   /** Call before a user change: the network as it was becomes an undo step. */
@@ -1272,6 +1283,8 @@ export const useLabStore = create<LabState>((set, get) => {
     if (!src) return "select a source host";
     if (isSwitch(src.type)) return "the source must be a host, not a switch";
     stopTrafficTimer();
+    trafficEveryMs = 50;
+    trafficDueAt = Date.now();
     set({ traffic: { spec, running: true, sent: 0, failed: 0, drops: {}, startedAtMs: Date.now() } });
     trafficTick();
     return null;
@@ -1289,7 +1302,7 @@ export const useLabStore = create<LabState>((set, get) => {
     );
     if (!switches.length) return;
     // Dry-run on a throwaway copy first so idle seconds don't re-render the app.
-    const probe = structuredClone(get().network);
+    const probe = clonePlain(get().network);
     const probeSim = new Simulation(probe, { wallBase: Date.now() });
     const now = Date.now();
     let changed = false;
@@ -1311,7 +1324,7 @@ export const useLabStore = create<LabState>((set, get) => {
     const due = nextControlDue(get().network, now);
     if (due === undefined || due > now) return;
     const state = get();
-    const draft = structuredClone(state.network);
+    const draft = clonePlain(state.network);
     const sim = new Simulation(draft, { wallBase: now });
     const changed = runControlTick(sim, draft, now);
     if (!changed && sim.captures.length === 0) return;

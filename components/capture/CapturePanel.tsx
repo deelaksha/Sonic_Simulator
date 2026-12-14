@@ -3,9 +3,11 @@
 import { useMemo, useState } from "react";
 import { Download, Radio } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
+import { useLabSlowly } from "@/lib/store/use-lab-slowly";
 import { findInterface, isSwitch } from "@/lib/models/device";
 import { compileFilter, FramePredicate } from "@/lib/commands/bpf";
 import { cpuSees, tcpdumpTime } from "@/lib/commands/tcpdump";
+import type { CaptureRecord } from "@/lib/engine/simulation";
 import { packetKey } from "@/lib/trace/journey";
 import { toPcap } from "@/lib/trace/pcap";
 import { Empty } from "@/components/ui/kit";
@@ -14,11 +16,14 @@ import { downloadFile } from "@/components/shell/lab-files";
 const MAX_ROWS = 300;
 const field = "rounded border border-edge bg-panel-2 px-1.5 py-1 text-fg";
 
+/** A frame keeps its row when older ones leave the list. */
+const keys = new WeakMap<CaptureRecord, number>();
+let lastKey = 0;
+const rowKey = (c: CaptureRecord) => keys.get(c) ?? (keys.set(c, ++lastKey), lastKey);
+
 export function CapturePanel() {
-  const captures = useLabStore((s) => s.captures);
-  const devices = useLabStore((s) => s.network.devices);
-  const events = useLabStore((s) => s.events);
-  const protocols = useLabStore((s) => s.controlEvents);
+  const captures = useLabSlowly((s) => s.captures);
+  const devices = useLabSlowly((s) => s.network.devices);
   const [deviceId, setDeviceId] = useState("");
   const [ifaceId, setIfaceId] = useState("");
   const [seen, setSeen] = useState<"all" | "cpu" | "chip">("all");
@@ -42,7 +47,7 @@ export function CapturePanel() {
       const cpu = cpuSees(c, d);
       if (seen !== "all" && (!isSwitch(d.type) || cpu !== (seen === "cpu"))) continue;
       matching.push(c);
-      if (rows.length < MAX_ROWS) rows.push({ n, c, d, cpu, port: findInterface(d, c.interfaceId)?.name ?? "?" });
+      if (rows.length < MAX_ROWS) rows.push({ c, d, cpu, port: findInterface(d, c.interfaceId)?.name ?? "?" });
     }
     return { rows, matching };
   }, [captures, devices, device, ifaceId, compiled, seen]);
@@ -56,11 +61,12 @@ export function CapturePanel() {
 
   /** The moment in the recorded events that this captured frame belongs to. */
   const open = ({ c, port }: (typeof rows)[number]) => {
+    const { events, controlEvents, selectEvent } = useLabStore.getState();
     const key = packetKey(c.frame);
-    const all = [...events, ...protocols].filter((e) => e.frame && packetKey(e.frame) === key);
+    const all = [...events, ...controlEvents].filter((e) => e.frame && packetKey(e.frame) === key);
     const here = all.filter((e) => e.deviceId === c.deviceId && e.type === (c.dir === "rx" ? "FRAME_RECEIVED" : "FRAME_SENT"));
     const e = here.find((x) => x.interfaceName === port) ?? here[0] ?? all[0];
-    if (e) useLabStore.getState().selectEvent(e.id);
+    if (e) selectEvent(e.id);
   };
 
   return (
@@ -120,7 +126,7 @@ export function CapturePanel() {
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.n} tabIndex={0} onClick={() => open(r)} onKeyDown={(e) => e.key === "Enter" && open(r)} className="cursor-pointer border-t border-edge/50 hover:bg-panel-2">
+                <tr key={rowKey(r.c)} tabIndex={0} onClick={() => open(r)} onKeyDown={(e) => e.key === "Enter" && open(r)} className="cursor-pointer border-t border-edge/50 hover:bg-panel-2">
                   <td className="px-2 py-0.5 text-muted">{tcpdumpTime(r.c.timeMs).slice(0, 12)}</td>
                   <td className="px-2">{r.d.name}</td>
                   <td className="px-2">{r.port}</td>

@@ -321,12 +321,13 @@ function setNeighborAttr(ctx: CommandContext, st: BgpConfig, nb: BgpNeighbor, ke
     }
     case "update-source": {
       const v = rest.filter((x) => x !== "interface").join("");
-      if (!v || (!isValidIpv4(v) && !isValidIpv6(v) && !interfaceByName(ctx.device, v))) return { output: [err("config router bgp neighbor: update-source <ip|interface>")] };
+      if (!v || (!isValidIpv4(v) && !isValidIpv6(v) && !interfaceByName(ctx.device, v) && !/^(Ethernet|PortChannel|Vlan|Loopback)\d+(\.\d+)?$/.test(v))) return { output: [err("config router bgp neighbor: update-source <ip|interface>")] };
       nb.updateSource = peerAddress(v) ?? v;
       return ok(`neighbor ${peer} update-source ${v} configured`);
     }
     case "bfd":
       nb.bfd = true;
+      if (peer.includes(":")) return ok("(simulator) saved, but not simulated: BFD sessions run over IPv4 only");
       return ok(`neighbor ${peer} bfd enabled`);
     case "shutdown":
       nb.shutdown = true;

@@ -2,6 +2,7 @@
 /** Counters of every port in the lab, or of one device, from the same numbers the terminals and COUNTERS_DB show. */
 import { useMemo, useState } from "react";
 import { useLabStore } from "@/lib/store/lab-store";
+import { useLabSlowly } from "@/lib/store/use-lab-slowly";
 import { Device } from "@/lib/models/device";
 import { peekCounters } from "@/lib/protocols/counters-daemon";
 import { peekDrops } from "@/lib/control/drops";
@@ -12,7 +13,7 @@ import { DeviceSelect, useDeviceFilter } from "./DeviceFilter";
 const MAX_ROWS = 300;
 
 export function CountersPane() {
-  const devices = useLabStore((s) => s.network.devices);
+  const devices = useLabSlowly((s) => s.network.devices);
   const select = useLabStore((s) => s.selectInterface);
   const { device, setDevice } = useDeviceFilter();
   const [used, setUsed] = useState(true);

@@ -100,9 +100,11 @@ registerModal({
       return { output: [] };
     }
 
-    if (["speed", "mac"].includes(head)) {
-      return { output: [muted(`(${head} is not modelled yet)`)] };
+    if (head === "speed") {
+      if (!isNo) return null; // `speed auto`: the dispatcher says that it is not simulated
+      return { output: [muted("(simulator) the speed stays as it is: set another one with `speed <Mb/s>`")] };
     }
+    if (head === "mac") return { output: [muted("(mac is not modelled yet)")] };
     return null;
   },
 });

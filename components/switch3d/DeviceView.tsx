@@ -11,7 +11,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ExternalLink } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
+import { useLabSlowly } from "@/lib/store/use-lab-slowly";
 import { Device } from "@/lib/models/device";
+import type { NetworkState } from "@/lib/models/topology";
 import { ChassisKind, chassisKind, cpuView, hopUsesCpu, peerOf, portViews } from "@/lib/switch3d/model";
 import { PacketToolbar, usePacketPlayer } from "./packetPlayer";
 import { AsicView } from "./AsicView";
@@ -44,17 +46,18 @@ const SHOTS: Record<Shot, { rx: number; ry: number }> = {
 };
 
 export function DeviceView() {
-  const device = useLabStore((s) => (s.deviceViewId ? s.network.devices[s.deviceViewId] : undefined));
+  const id = useLabStore((s) => s.deviceViewId);
+  const net = useLabSlowly((s) => s.network);
+  const device = id ? net.devices[id] : undefined;
   const close = useLabStore((s) => s.closeDeviceView);
   const kind = device && chassisKind(device.type);
   useEscape(close, !!kind);
   if (!device || !kind) return null;
-  return <Stage key={device.id} device={device} kind={kind} onClose={close} />;
+  return <Stage key={device.id} net={net} device={device} kind={kind} onClose={close} />;
 }
 
 /** The drawing only. What a port, the CPU or the operating system is doing is in the inspector. */
-function Stage({ device, kind, onClose }: { device: Device; kind: ChassisKind; onClose: () => void }) {
-  const net = useLabStore((s) => s.network);
+function Stage({ net, device, kind, onClose }: { net: NetworkState; device: Device; kind: ChassisKind; onClose: () => void }) {
   const ports = useMemo(() => portViews(device, net), [device, net]);
   const cpu = useMemo(() => (kind === "switch" ? cpuView(device) : undefined), [device, kind]);
   const mgmt = device.interfaces.find((i) => i.management);

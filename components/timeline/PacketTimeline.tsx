@@ -37,6 +37,8 @@ const TYPE_COLOR: Partial<Record<SimEventType, string>> = {
   ISIS_ROUTE: "#3b82f6",
   ACL_MATCH: "#22d3ee",
   CPU_TRAP: "#a78bfa",
+  MACSEC_PROTECT: "#f59e0b",
+  MACSEC_VALIDATE: "#f59e0b",
   BGP_OPEN: "#fb923c",
   BGP_ESTABLISHED: "#fb923c",
   BGP_UPDATE: "#fb923c",

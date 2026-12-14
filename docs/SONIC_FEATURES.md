@@ -30,19 +30,12 @@ existing network state + packet engine   →  timeline / animation / inspector
 3. Add the module to `MODULES` in `lib/commands/sonic/index.ts` (one line).
 4. Add `tests/sonic-<feature>.test.ts` proving config → state → behavior.
 
-## Implemented this phase
+## What is implemented
 
-- **common** — `show interfaces status`, `show ip interfaces`, `show mac[/address-table]`, `show running-config[uration]`, `show version`, `config save`.
-- **vlan** — `config vlan add/del`, `config vlan member add/del [-u]`, `show vlan[/brief/<id>]`. VLAN membership drives real 802.1Q forwarding/isolation in the switch engine (task §54). Lab: toolbox → **Load VLAN lab**.
-- **staticroute**, **interface**, **arpnd** — data/forwarding-plane modules (routes, IP/admin, neighbour cache) that change real behavior.
-- **ntp**, **dns**, **snmp**, **aaa**, **tacacs**, **radius** — config-plane modules: `config …` writes to the per-device feature store (`lib/models/feature-state.ts`), `show …` renders it back. Real config→state→show transitions; packet-level protocol behavior (e.g. NTP UDP/123) is a separate future step and is NOT faked (NTP `show ntp associations` shows a placeholder, never invented offsets).
+`lib/sonic/feature-registry.ts` lists every feature with its status. The app shows it under
+**Feature labs**. Limits are in [ROADMAP.md](ROADMAP.md).
 
-## Two implementation tiers
-
-- **Forwarding-plane features** drive the packet engine (vlan isolation, static-route forwarding, interface up/down, arp cache). Verified with pings.
-- **Config-plane features** model the SONiC CONFIG_DB (feature-state store) + `show`. This is the bulk of the cheat-sheet surface (mostly `config`/`show`). Where a feature also has on-the-wire behavior, that is added later on the packet engine, and limitations are flagged rather than fabricated (task §32/§41/§47).
-
-Next per `docs/SONIC_ANALYSIS.md` phases: LLDP/LACP, VRF/VRRP, OSPF/BGP, ACL/QoS/sFlow, then packet-plane behavior for NTP/DHCP/DNS.
+A command that is stored but changes nothing says so in its output.
 
 ## Reference / real-device mode
 
