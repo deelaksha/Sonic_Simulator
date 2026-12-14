@@ -26,6 +26,7 @@ describe("show dropcounters counts (dropstat)", () => {
     const s1 = byName("S1").id;
     S().execCommand(s1, "exit");
     S().execCommand(byName("H1").id, "ping -c 2 203.0.113.9"); // no route on S1
+    advance(1000); // the next poll
     let text = out(S().execCommand(s1, "show dropcounters counts"));
     expect(text.split("\n")[0]).toMatch(/^\s+IFACE\s+STATE\s+RX_ERR\s+RX_DROPS\s+TX_ERR\s+TX_DROPS$/);
     const lpm = peekDrops(byName("S1"))!.Ethernet2!.LPM4_MISS!;
@@ -39,6 +40,7 @@ describe("show dropcounters counts (dropstat)", () => {
     expect(text.split("\n")[0]).toMatch(/TX_DROPS\s+NO_ROUTE$/);
     expect(cell(text, "Ethernet2", "NO_ROUTE")).toBe(0);
     S().execCommand(byName("H1").id, "ping -c 3 203.0.113.9");
+    advance(1000);
     expect(cell(out(S().execCommand(s1, "show dropcounters counts")), "Ethernet2", "NO_ROUTE")).toBe(3);
     expect(out(S().execCommand(s1, "show dropcounters counts -t PORT_EGRESS_DROPS")).split("\n")[0]).toMatch(/STATE\s+TX_ERR\s+TX_DROPS$/);
 
@@ -113,6 +115,7 @@ describe("show dropcounters counts (dropstat)", () => {
     const s1 = byName("S1").id;
     S().runCliScript(s1, ["configure terminal", "dropcounters RT", "type PORT_INGRESS_DROPS", "add-reason LPM4_MISS", "end"]);
     S().execCommand(byName("H1").id, "ping -c 2 203.0.113.9");
+    advance(1000);
     expect(out(S().execCommand(s1, "show interface dropcounters"))).toMatch(/Ethernet2\s+U\s+0\s+2\s+0\s+0/);
     S().execCommand(s1, "exit");
     expect(cell(out(S().execCommand(s1, "show dropcounters counts")), "Ethernet2", "RT")).toBe(2);

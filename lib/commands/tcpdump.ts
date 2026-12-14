@@ -31,7 +31,8 @@ function etherPrefix(f: Frame): string {
   const src = f.ethernet.srcMac.toLowerCase();
   const dst = f.ethernet.dstMac.toLowerCase();
   const et = (t: string) =>
-    t === "ARP" ? "ARP (0x0806)" : t === "IPv6" ? "IPv6 (0x86dd)" : t === "IPv4" ? "IPv4 (0x0800)" : f.ethernet.typeCode === 0x88cc ? "LLDP (0x88cc)" : `Unknown (0x${(f.ethernet.typeCode ?? 0).toString(16).padStart(4, "0")})`;
+    t === "ARP" ? "ARP (0x0806)" : t === "IPv6" ? "IPv6 (0x86dd)" : t === "IPv4" ? "IPv4 (0x0800)" : f.ethernet.typeCode === 0x88cc ? "LLDP (0x88cc)" : f.ethernet.typeCode === 0x8870 ? "Jumbo (0x8870)" : `Unknown (0x${(f.ethernet.typeCode ?? 0).toString(16).padStart(4, "0")})`;
+  if (f.ethernet.etherType === "Other" && (f.ethernet.typeCode ?? 0) < 0x600 && f.rawL3) return `${src} > ${dst}, 802.3, length ${f.ethernet.typeCode}: LLC, dsap OSI (0xfe) Individual, ssap OSI (0xfe) Command, ctrl 0x03: `;
   if (f.vlan) return `${src} > ${dst}, ethertype 802.1Q (0x8100), length ${len}: vlan ${f.vlan.vlanId}, p ${f.vlan.priority}, ethertype ${et(f.ethernet.etherType)}, `;
   return `${src} > ${dst}, ethertype ${et(f.ethernet.etherType)}, length ${len}: `;
 }

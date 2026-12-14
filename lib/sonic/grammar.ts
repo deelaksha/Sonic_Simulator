@@ -113,8 +113,11 @@ export function resolveModeEntry(view: string, tokens: string[]): { targetView: 
     }
   }
   if (!best || !best.view) return null;
-  const kwLen = (best as GCommand).name.split(/\s+/).length;
-  return { targetView: (best as GCommand).view!, promptBody: promptBodyFor((best as GCommand).view!, tokens.slice(kwLen).join(" ")), ctx: tokens.slice(kwLen).join(" ") };
+  const args = tokens.slice((best as GCommand).name.split(/\s+/).length);
+  let targetView = (best as GCommand).view!;
+  // "configure-${fbs-class-type}-classifier-view": the parameter's value names the view.
+  if (targetView.includes("${")) targetView = args.map((t) => targetView.replace(/\$\{[^}]+\}/, t.toLowerCase())).find((v) => GRAMMAR.views[v]) ?? targetView;
+  return { targetView, promptBody: promptBodyFor(targetView, args.join(" ")), ctx: args.join(" ") };
 }
 
 // --- parsing a line against a command's parameters, as klish does (clish/shell/shell_parse.c) ---

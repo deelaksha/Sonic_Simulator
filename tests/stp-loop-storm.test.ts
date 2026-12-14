@@ -115,4 +115,12 @@ describe("spanning tree on a ring", () => {
     run("SW3", "config reload -y");
     expect(run("SW3", "show spanning-tree")).toMatch(/disabled/);
   });
+
+  it("a port with an IP address is not in the bridge: a broadcast does not leak out of it", () => {
+    klish("SW1", "no spanning-tree mode", "interface Ethernet 1", "ip address 10.9.0.1/30");
+    const before = byName("SW1").interfaces.find((i) => i.name === "Ethernet1")!.statistics.txFrames;
+    run("H1", "arping -c 1 10.1.0.99");
+    expect(byName("SW1").interfaces.find((i) => i.name === "Ethernet1")!.statistics.txFrames).toBe(before);
+    expect(loops()).toBe(0);
+  });
 });

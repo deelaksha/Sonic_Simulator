@@ -20,6 +20,7 @@ import { peekFeatureState } from "../../../models/feature-state";
 import { cpGet, cpList } from "../config-plane";
 import type { FbsState } from "../../sonic/fbs";
 import type { VrrpConfig, VrrpInstance, VrrpTrack } from "../../../protocols/vrrp";
+import { fbsValueText } from "../../../protocols/pbr";
 import { IPV4_HASH_DEFAULT } from "../../../protocols/loadshare-hash";
 import { registerRcSection, isSet } from "./registry";
 
@@ -28,15 +29,21 @@ const s = (v: unknown) => String(v);
 const has = (v: unknown) => isSet(v) && v !== "---";
 
 // --- FBS (order 40, before interfaces so service-policy bindings replay) -------
-const PROTO_NAME: Record<string, string> = { "6": "tcp", "17": "udp", "1": "icmp" };
 function matchLine(field: string, value: string): string {
   switch (field) {
     case "src-ip":
-      return `match source-address ip ${value}`;
     case "dst-ip":
-      return `match destination-address ip ${value}`;
+    case "src-ipv6":
+    case "dst-ipv6":
+    case "src-mac":
+    case "dst-mac": {
+      const kind = field.slice(4);
+      return `match ${field.startsWith("src") ? "source" : "destination"}-address ${kind} ${kind === "ip" ? value : fbsValueText(field, value)}`;
+    }
     case "ip-protocol":
-      return `match ip protocol ${PROTO_NAME[value] ?? value}`;
+      return `match ip protocol ${fbsValueText(field, value)}`;
+    case "acl":
+      return `match access-group ${value.replace(":", " ")}`;
     case "src-port":
     case "dst-port": {
       const dir = field === "src-port" ? "source" : "destination";
@@ -44,7 +51,7 @@ function matchLine(field: string, value: string): string {
       return b ? `match l4-port ${dir} range ${a} ${b}` : `match l4-port ${dir} eq ${a}`;
     }
     default:
-      return `match ${field} ${value}`;
+      return `match ${field} ${fbsValueText(field, value)}`;
   }
 }
 const ACTION_KW: Record<string, string> = { "set-ip-nexthop": "set ip next-hop", "set-interface": "set interface", "set-dscp": "set dscp", "set-pcp": "set pcp", police: "police" };
@@ -52,7 +59,7 @@ const fbsState = (dev: Device) => peekFeatureState<FbsState>(dev, "fbs");
 
 function classMapBlocks(dev: Device): string[][] {
   return (fbsState(dev)?.classifiers ?? []).map((c) => [
-    `class-map ${c.name} match-type fields match-all`,
+    `class-map ${c.name} match-type ${c.matchType ?? "fields match-all"}`,
     ...(c.description ? [` description ${c.description}`] : []),
     ...c.matches.map((m) => ` ${matchLine(m.field, m.value)}`),
   ]);

@@ -10,7 +10,7 @@ import { ecmpFlowHash } from "./loadshare-hash";
 import { cidrContains, isBroadcastIp } from "../models/ip";
 import { mtuOf } from "../models/mtu";
 import { isOwnAddress } from "../models/vrf";
-import { BROADCAST_MAC } from "../models/mac";
+import { BROADCAST_MAC, NULL_MAC } from "../models/mac";
 import { peekFeatureState } from "../models/feature-state";
 import { NetInterface } from "../models/interface";
 import { SimContext } from "../engine/context";
@@ -18,6 +18,7 @@ import { RouteTableRow } from "../engine/events";
 import { buildFrame } from "./ethernet";
 import { resolveArp } from "./arp";
 import { fragmentIpv4 } from "./fragment";
+import { srv6Output } from "./srv6";
 
 export const IPV4_HEADER_BYTES = 20;
 
@@ -78,7 +79,7 @@ export interface IpOutputOpts {
 
 export interface IpOutputResult {
   ok: boolean;
-  reason?: "no-route" | "no-egress" | "arp-failed" | "too-big" | "broadcast";
+  reason?: "no-route" | "no-egress" | "arp-failed" | "too-big" | "broadcast" | "srv6";
   egressInterfaceId?: string;
   /** "too-big": the MTU the packet does not fit. */
   mtu?: number;
@@ -115,6 +116,10 @@ export function ipOutput(ctx: SimContext, device: Device, opts: IpOutputOpts): I
   });
 
   if (!match) return { ok: false, reason: "no-route" };
+  if (match.route.srv6) {
+    const r = srv6Output(ctx, device, match.route.srv6.segments, ipFrame(opts, NULL_MAC, NULL_MAC, opts.dontFragment), !!opts.forwarded);
+    return { ...r, reason: r.reason === "ndp-failed" ? "arp-failed" : r.reason };
+  }
   if (!egress) return { ok: false, reason: "no-egress" };
 
   const via = match.route.nextHop ? `via ${match.route.nextHop}` : "connected";

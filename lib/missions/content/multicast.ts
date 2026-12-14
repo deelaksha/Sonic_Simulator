@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 (sender) - S1 - S3 (Vlan30 192.168.30.1) - H3 (receiver). S2 is the rendezvous point (RP) 2.2.2.2, connected to S1 and S3.";
+
 /** Packets a host has received for a group (`mcast show` RxPackets column). */
 const rx = (c: CheckCtx, host: string, group: string) => {
   const m = c.shell(host, "mcast show").match(new RegExp(`${group.replace(/\./g, "\\.")}\\s+\\d+\\s+(\\d+)`));
@@ -97,12 +100,21 @@ registerMission({
       check: (c) => rx(c, "H3", "239.1.1.1") > 0 && hasSG(c, "S3", "239.1.1.1"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S3 knows that H3 wants the group 239.1.1.1, and H3 receives the stream of H1.",
+  diagnostics: [
+    { device: "S3", klish: "show ip igmp groups", look: "Does the router know a receiver for 239.1.1.1?", shows: /^(?![\s\S]*239\.1\.1\.1)/ },
+    { device: "S3", klish: "show ip igmp snooping groups", look: "The switch part of S3 has seen the request of H3. So H3 is fine." },
+    { device: "S3", klish: "show running-configuration igmp", look: "On which interface does the router part run IGMP?", shows: /No IGMP configuration/ },
+  ],
+  traceHint: "Capture in the Linux shell of S3 with `sudo tcpdump -i Ethernet2 -nn`. No IGMP query from 192.168.30.1 goes to H3. A working router asks about every two minutes.",
+  rootCause: "IGMP is not enabled on Vlan30 of S3.",
   solution: [
-    { device: "S3", klish: ["configure terminal", "interface Vlan 30", "ip igmp", "ip igmp version 2", "end"], waitMs: 3000 },
+    { device: "S3", klish: ["configure terminal", "interface Vlan 30", "ip igmp", "ip igmp version 2", "end"], waitMs: 12000 },
     { device: "H1", shell: ["mcast send 239.1.1.1 -c 5 -t 16"], waitMs: 3000 },
   ],
   explanation:
-    "IGMP had been removed from S3's Vlan30, so S3 was no longer the querier and ignored H3's membership reports: no IGMP group, no (*,G) join towards the RP, and the routers had nowhere to send the stream. IGMP snooping still saw the report (it only constrains flooding inside the VLAN), which is why `show ip igmp snooping groups` and `show ip igmp groups` disagreed. With `ip igmp` back on, S3 queries the VLAN, H3 answers, S3 joins the shared tree (RFC 2236, RFC 7761) and the stream flows.",
+    "With IGMP a router asks the hosts which groups they want, and listens to their answers. Without it S3 did not know about H3 and did not ask the other routers for the stream. IGMP snooping is a separate function: it only limits the ports inside the VLAN. With IGMP on, S3 joins the group with PIM, and the stream arrives.",
 });
 
 registerMission({
@@ -134,10 +146,18 @@ registerMission({
       check: (c) => rx(c, "H3", "239.1.1.1") > 0,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "All routers use the rendezvous point 2.2.2.2 (S2), and H3 receives the stream of H1.",
+  diagnostics: [
+    { device: "S1", klish: "show ip pim rp-info", look: "Compare the RP address with S2 and S3. OIF 'Unknown' means: no route to this address.", shows: /2\.2\.2\.3 .*Unknown/ },
+    { device: "S3", klish: "show ip pim rp-info", look: "This is the entry of a router that is set up correctly." },
+  ],
+  traceHint: "Capture in the Linux shell of S1 while H1 sends. On Ethernet2 (`sudo tcpdump -i Ethernet2 -nn udp`) the stream comes in. On Ethernet0, towards S2, nothing of it goes out.",
+  rootCause: "S1 uses the rendezvous point 2.2.2.3. The right address is 2.2.2.2.",
   solution: [
     { device: "S1", klish: ["configure terminal", "no ip pim rp-address 2.2.2.3", "ip pim rp-address 2.2.2.2", "end"], waitMs: 2000 },
     { device: "H1", shell: ["mcast send 239.1.1.1 -c 5 -t 16"], waitMs: 3000 },
   ],
   explanation:
-    "In PIM-SM the first-hop router Register-encapsulates a new source's packets to the RP it maps the group to, and the last-hop router joins the shared tree towards its own RP mapping. S1 had a mistyped static RP (2.2.2.3), so its Registers went to an address nobody owns, while S3's (*,G) join went to the real RP 2.2.2.2 — the two halves of the tree never met and S3 never learned the source. Every router in the domain must map a group to the same RP (RFC 7761 §4.7); `show ip pim rp-info` on each router exposes the mismatch.",
+    "The rendezvous point is where the sender and the receivers of a group find each other. The first router sends the packets of a new sender to the RP, and the last router asks the RP for the group. S1 and S3 used different addresses, so they never met. Every router must have the same RP for a group (RFC 7761).",
 });

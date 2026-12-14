@@ -57,7 +57,7 @@ describe("sonic-cli network-policy (config-plane sub-mode)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "network-policy profile 200").text).toContain("must be 1-128");
+    expect(run(state, device, s, "network-policy profile 200").text).toContain("Value out of range(");
   });
 
   it("rejects an invalid cos value", () => {
@@ -65,6 +65,6 @@ describe("sonic-cli network-policy (config-plane sub-mode)", () => {
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
     s = run(state, device, s, "network-policy profile 2").stack;
-    expect(run(state, device, s, "voice vlan 100 cos 9").text).toContain("cos value must be 0-7");
+    expect(run(state, device, s, "voice vlan 100 cos 9").text).toContain("Value out of range(");
   });
 });

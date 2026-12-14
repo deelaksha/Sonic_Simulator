@@ -34,6 +34,8 @@ export interface OspfArea {
   /** `area X default-cost N` — metric of the ABR's default summary (FRR default 1, ospfd.c:926). */
   defaultCost?: number;
   ranges?: OspfRange[];
+  /** `area X authentication [message-digest]` */
+  auth?: "simple" | "md5";
 }
 
 export type RedistProto = "connected" | "static" | "bgp" | "kernel";
@@ -55,6 +57,24 @@ export interface OspfIfParams {
   network?: "point-to-point" | "broadcast";
   bfd?: boolean;
   area?: string;
+  /** `ip ospf authentication [null|message-digest]`: overrides the area's. */
+  auth?: "null" | "simple" | "md5";
+  /** `ip ospf authentication-key KEY` (8 significant characters) */
+  authKey?: string;
+  /** `ip ospf message-digest-key ID md5 KEY` (one key: OSPFV2_INTERFACE has one authentication-key-id) */
+  md5Key?: { id: number; key: string };
+}
+
+/** What the interface puts on the wire and insists on (ospfd/ospf_auth.c ospf_auth_type). */
+export type OspfAuth = { type: "null" } | { type: "simple"; key: string } | { type: "md5"; id: number; key: string };
+
+export function ospfAuth(cfg: OspfConfig, ifname: string, area: string): OspfAuth {
+  const p = cfg.ifParams?.[ifname] ?? {};
+  const type = p.auth ?? areaCfg(cfg, area)?.auth ?? "null";
+  if (type === "simple") return { type, key: p.authKey ?? "" };
+  // message-digest without a key sends and accepts unauthenticated packets, like Cisco
+  if (type === "md5" && p.md5Key) return { type, ...p.md5Key };
+  return { type: "null" };
 }
 
 export interface OspfConfig {

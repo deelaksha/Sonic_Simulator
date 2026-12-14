@@ -44,8 +44,9 @@ import { BfdPeerConfig } from "../protocols/bfd-daemon";
 import { cpList } from "../commands/sonic-cli/config-plane";
 import { Tables, put, Row } from "./schema";
 import { projectBgp, projectPolicy, projectOspf, projectNd, projectEvpn, projectL2Protect, projectMulticast, projectL3Services } from "./config-db-features";
-import { projectQosConfig, projectCoppConfig } from "./qos-copp-db";
+import { projectPfcwdConfig, projectQosConfig, projectCoppConfig } from "./qos-copp-db";
 import { projectMacsecConfig } from "./macsec-db";
+import { projectSrv6Config } from "./srv6-db";
 import { peekMacsec } from "../protocols/macsec";
 
 /** Front-panel ports (PORT table): not mgmt, not logical. */
@@ -125,12 +126,14 @@ export function projectConfigDb(d: Device): Tables {
     });
   }
   projectMacsecConfig(d, t);
+  projectSrv6Config(d, t);
   for (const c of cages(d)) put(t, "BREAKOUT_CFG", c.parent, { brkout_mode: c.mode });
 
   // FLEX_COUNTER_TABLE: enabled at first boot (docker-orchagent enable_counters.py), then `counterpoll`.
   if (isSwitch(d.type))
     for (const [type, meta] of Object.entries(POLL_TYPES)) {
       const set = peekFeatureState<CounterpollState>(d, "counterpoll")?.types[type]?.intervalMs;
+      if (type === "srv6" && !peekFeatureState<CounterpollState>(d, "counterpoll")?.types.srv6) continue; // no row at first boot
       for (const key of meta.keys) put(t, "FLEX_COUNTER_TABLE", key, { FLEX_COUNTER_STATUS: pollConfig(d, type as PollType).enabled ? "enable" : "disable", ...(set ? { POLL_INTERVAL: str(set) } : {}) });
     }
 
@@ -195,6 +198,7 @@ export function projectConfigDb(d: Device): Tables {
   // STATIC_ROUTE (sonic-static-route.yang:69-150): key "prefix" or "vrf|prefix"
   // Unresolved (inactive) statics are still configured.
   for (const r of [...d.routingTable.filter((x) => x.type === "static"), ...inactiveStatics(d), ...(d.routingTable6 ?? []).filter((x) => x.type === "static")]) {
+    if (r.srv6) continue; // STATIC_ROUTE has no segments: these routes live in FRR only
     const vrf = r.vrf ?? DEFAULT_VRF;
     const key = `${vrf === DEFAULT_VRF ? "" : vrf + "|"}${r.destination}/${r.prefix}`;
     const ifname = d.interfaces.find((i) => i.id === r.interfaceId)?.name ?? "";
@@ -393,6 +397,7 @@ export function projectConfigDb(d: Device): Tables {
   projectMulticast(d, t);
   projectL3Services(d, t);
   projectQosConfig(d, t);
+  projectPfcwdConfig(d, t);
   projectCoppConfig(d, t);
 
   // Generic KLISH config-plane stores (cp_banner, cp_logging, ...) are not projected:

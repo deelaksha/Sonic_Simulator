@@ -533,9 +533,11 @@ describe("services and routing protocols", () => {
     const sw = S().addDevice("switch");
     const typed = (c: string) => run(sw, c);
     typed("configure terminal");
-    for (const c of ["router isis 1", "spanning-tree mode mst"]) expect(typed(c), c).toMatch(/\(simulator\) saved, but not simulated/);
+    expect(typed("ntp trusted-key 5")).toMatch(/\(simulator\) saved, but not simulated/);
+    expect(typed("spanning-tree mode mst")).toMatch(/\(simulator\) saved, but MSTP is not simulated/);
+    expect(typed("router isis 1")).toMatch(/Invalid input detected/); // not in the device's KLISH at all
     typed("interface Ethernet 0");
-    for (const c of ["dot1x port-control auto", "fec rs", "ip unnumbered Loopback 0"]) expect(typed(c), c).toMatch(/not simulated/);
+    for (const c of ["dot1x pae authenticator", "fec rs", "ip unnumbered Loopback 0"]) expect(typed(c), c).toMatch(/not simulated/);
     expect(typed("ip ospf mtu-ignore")).toBe(""); // the OSPF daemon reads this one
     expect(typed("no fec")).toBe("");
   });

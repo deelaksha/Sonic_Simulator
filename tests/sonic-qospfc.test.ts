@@ -31,68 +31,43 @@ function ctxFor(state: NetworkState, device: Device): CommandContext {
 const textOf = (r: { output: { text: string; kind?: string }[] }) => r.output.map((o) => o.text).join("\n");
 
 describe("SONiC PFC / PFCWD feature (qos_pfc_pfcwd.txt)", () => {
-  it("baseline: show pfcwd config reports not-started + default polling interval (TC-1)", () => {
-    const state = build();
-    const sw = state.devices.sw1;
-    const res = execute("show pfcwd config", ctxFor(state, sw));
-    const text = textOf(res);
-    expect(text).toContain("Not Configured (default 100ms)");
-    expect(text).toContain("not started");
+  const on = (state: NetworkState, ...ports: string[]) => ports.forEach((p) => execute(`config pfc priority ${p} 3 on`, ctxFor(state, state.devices.sw1)));
+  const run = (state: NetworkState, cmd: string) => textOf(execute(cmd, ctxFor(state, state.devices.sw1)));
+
+  it("show pfcwd config without configuration is the empty table (pfcwd/main.py)", () => {
+    expect(run(build(), "show pfcwd config").split("\n")).toHaveLength(2);
   });
 
-  it("config pfcwd start -> show pfcwd config reflects action/detect/restore", () => {
+  it("start needs PFC on the port, defaults restoration to 2 x detection and the action to drop", () => {
     const state = build();
-    const sw = state.devices.sw1;
-    execute("config pfcwd start --action drop --restoration-time 400 200 all", ctxFor(state, sw));
-    const text = textOf(execute("show pfcwd config", ctxFor(state, sw)));
-    expect(text).toContain("started");
-    expect(text).toContain("drop");
-    expect(text).toContain("200ms"); // detection
-    expect(text).toContain("400ms"); // restoration
-    expect(text).toContain("all");
+    on(state, "Ethernet0");
+    const text = run(state, "config pfcwd start all 250");
+    expect(text).toContain("restoration time not defined; default to 2 times detection time: 500 ms");
+    expect(text).toContain("SKIPPED: PFC is not enabled on port: Ethernet1");
+    expect(text).not.toContain("port: Ethernet0");
+    expect(run(state, "pfcwd show config")).toMatch(/Ethernet0\s+drop\s+250\s+500$/);
   });
 
-  it("start defaults action=drop and restoration=2*detection", () => {
+  it("start with options, stop of one port, the polling interval and its limit", () => {
     const state = build();
-    const sw = state.devices.sw1;
-    execute("config pfcwd start 250 Ethernet0", ctxFor(state, sw));
-    const text = textOf(execute("show pfcwd config", ctxFor(state, sw)));
-    expect(text).toContain("drop"); // default action
-    expect(text).toContain("250ms"); // detection
-    expect(text).toContain("500ms"); // 2 * 250 default restoration
-    expect(text).toContain("Ethernet0");
+    on(state, "Ethernet0", "Ethernet1");
+    expect(run(state, "config pfcwd start --action forward --restoration-time 400 Ethernet0 Ethernet1 200")).toBe("");
+    expect(run(state, "config pfcwd interval 300")).toContain("unable to use polling interval = 300ms, value is bigger than one of the configured detection time values");
+    expect(run(state, "config pfcwd interval 200")).toBe("");
+    expect(run(state, "show pfcwd config")).toMatch(/^Changed polling interval to 200ms\n.*\n.*\nEthernet0\s+forward\s+200\s+400\n/m);
+    run(state, "config pfcwd stop Ethernet0");
+    expect(run(state, "show pfcwd config")).not.toContain("Ethernet0");
+    expect(run(state, "show pfcwd config")).toContain("Ethernet1");
+    run(state, "config pfcwd stop");
+    expect(run(state, "show pfcwd config")).not.toContain("Ethernet1");
   });
 
-  it("warns when restoration-time < 2*detection but still applies (TC-23)", () => {
+  it("rejects wrong times, actions and ports", () => {
     const state = build();
-    const sw = state.devices.sw1;
-    const res = execute("config pfcwd start -r 200 200", ctxFor(state, sw));
-    expect(res.output.some((o) => o.kind === "error" && /restore_time is less than 2\*detect_time/.test(o.text))).toBe(true);
-    expect(textOf(execute("show pfcwd config", ctxFor(state, sw)))).toContain("started");
-  });
-
-  it("rejects non-numeric detection-time (TC-69) and negative restoration-time (TC-70)", () => {
-    const state = build();
-    const sw = state.devices.sw1;
-    expect(execute("config pfcwd start abc", ctxFor(state, sw)).output.some((o) => o.kind === "error")).toBe(true);
-    expect(execute("config pfcwd start -r -5 200", ctxFor(state, sw)).output.some((o) => o.kind === "error")).toBe(true);
-  });
-
-  it("config pfcwd stop clears watchdog state (values not retained, TC-25)", () => {
-    const state = build();
-    const sw = state.devices.sw1;
-    execute("config pfcwd start --action forward 200 all", ctxFor(state, sw));
-    execute("config pfcwd stop", ctxFor(state, sw));
-    const text = textOf(execute("show pfcwd config", ctxFor(state, sw)));
-    expect(text).toContain("not started");
-    expect(text).not.toContain("forward");
-  });
-
-  it("config pfcwd interval sets the global polling interval", () => {
-    const state = build();
-    const sw = state.devices.sw1;
-    execute("config pfcwd interval 200", ctxFor(state, sw));
-    expect(textOf(execute("show pfcwd config", ctxFor(state, sw)))).toContain("Polling Interval:   200ms");
+    on(state, "Ethernet0");
+    for (const bad of ["abc", "99", "5001", "-r 50 200", "-a block 200", ""]) expect(run(state, `config pfcwd start ${bad}`)).toContain("Error: ");
+    expect(run(state, "config pfcwd start Ethernet99 200")).toBe("Failed to run command, invalid options:\nEthernet99");
+    expect(run(state, "show pfcwd config")).not.toContain("Ethernet0");
   });
 
   it("config pfc asymmetric on -> stored + platform warning (TC-19), show tags NOT APPLIED (TC-22)", () => {
@@ -132,12 +107,9 @@ describe("SONiC PFC / PFCWD feature (qos_pfc_pfcwd.txt)", () => {
     expect(execute("config pfc priority Ethernet0 8 on", ctxFor(state, sw)).output.some((o) => o.kind === "error")).toBe(true);
   });
 
-  it("show pfcwd stats does not fabricate storm/drop counters (§32)", () => {
+  it("show pfcwd stats lists queues with counts; -e lists all", () => {
     const state = build();
-    const sw = state.devices.sw1;
-    execute("config pfcwd start 200 all", ctxFor(state, sw));
-    const text = textOf(execute("show pfcwd stats", ctxFor(state, sw)));
-    expect(text).toContain("not simulated");
-    expect(text).not.toMatch(/Storm|Drop\b/);
+    expect(run(state, "show pfcwd stats").split("\n")).toHaveLength(2);
+    expect(run(state, "show pfcwd stats -e Ethernet0:3")).toMatch(/Ethernet0:3\s+N\/A\s+0\/0/);
   });
 });

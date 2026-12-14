@@ -120,7 +120,7 @@ export function SessionDirectory({ currentId }: { currentId?: string }) {
         </Section>
       </div>
       {local && (
-        <div className="rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-600 dark:text-sky-400" data-testid="browser-mode-note">
+        <div className="rounded border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-fg2" data-testid="browser-mode-note">
           <b>Browser mode:</b> this site has no session server (for example it is hosted on Vercel), so each switch runs inside your browser and is saved there. Tabs of this browser share a session; other browsers and devices don&apos;t see it, and traffic streams run only while one of its tabs is open. Deploy with the Dockerfile / render.yaml for shared server-side sessions.
         </div>
       )}

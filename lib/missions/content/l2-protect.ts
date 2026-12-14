@@ -3,6 +3,9 @@ import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 import { peekDrops } from "../../control/drops";
 
+const TOPOLOGY =
+  "SW1 (VLAN 10): Ethernet0 Client, Ethernet1 Rogue (false DHCP server), Ethernet2 the real DHCP server 192.168.10.1, Ethernet5 uplink to SW2. No cable in Ethernet7.";
+
 const clientIp = (c: CheckCtx) => c.dev("Client").interfaces[0].ipv4[0]?.address ?? "";
 const legitLease = (c: CheckCtx) => /^192\.168\.10\.\d+$/.test(clientIp(c));
 const snooping = (c: CheckCtx) => c.klish("SW1", "show ip dhcp snooping");
@@ -85,12 +88,21 @@ registerMission({
       },
     },
   ],
+  topology: TOPOLOGY,
+  expected: "The Client gets an address from the real DHCP server 192.168.10.1, and never one from the Rogue.",
+  diagnostics: [
+    { device: "Client", shell: "dhclient", look: "No offer arrives, although there are two DHCP servers in the VLAN.", shows: /no DHCPOFFERS received/ },
+    { device: "SW1", shell: "show dropcounters counts", look: "Which ports drop packets that they receive? The servers are on Ethernet1 and Ethernet2." },
+    { device: "SW1", klish: "show ip dhcp snooping", look: "Which ports are trusted?", shows: /^(?![\s\S]*Ethernet2 +Yes)/ },
+  ],
+  traceHint: "The DISCOVER reaches both servers and both send an OFFER. SW1 drops both: 'Ethernet1: dropped on ingress by dhcp-snooping' and the same for Ethernet2.",
+  rootCause: "Ethernet2 on SW1, the port of the real DHCP server, is no longer trusted.",
   solution: [
     { device: "SW1", klish: ["configure terminal", "interface Ethernet 2", "ip dhcp snooping trust", "end"] },
     { device: "Client", shell: ["dhclient"] },
   ],
   explanation:
-    "The trust setting had been removed from Ethernet2, the real server's port. With snooping on Vlan10 every port is untrusted by default, and server-to-client messages (OFFER, ACK) arriving on an untrusted port are dropped — so both servers' offers died at SW1 (DHCP_SNOOPING drops on Ethernet1 and Ethernet2). Trusting only the port where the legitimate server lives restores the leases while the Rogue stays blocked.",
+    "With DHCP snooping a switch accepts server messages (OFFER, ACK) only on trusted ports, and every port is untrusted until you say otherwise. That stopped the real server as well as the Rogue. Trust only the port of the real server, so the protection stays.",
 });
 
 registerMission({
@@ -132,6 +144,14 @@ registerMission({
       },
     },
   ],
+  topology: TOPOLOGY,
+  expected: "Ethernet0 is up as long as the uplink Ethernet5 is up, and goes down when the uplink fails.",
+  diagnostics: [
+    { device: "SW1", klish: "show interface status", look: "Ethernet0 is down, although nobody shut it down and the cable is good.", shows: /Ethernet0 .* down / },
+    { device: "SW1", klish: "show link state tracking UPLINK", look: "Which port does the group watch as upstream, and is there a cable in it?", shows: /Ethernet7 \(Down\)/ },
+  ],
+  traceHint: "A ping from the Client makes no traffic at all: its link is down, so no frame leaves the Client.",
+  rootCause: "The link state tracking group UPLINK watches Ethernet7, which has no cable. The real uplink is Ethernet5.",
   solution: [
     {
       device: "SW1",
@@ -140,5 +160,5 @@ registerMission({
     },
   ],
   explanation:
-    "The upstream member of link state tracking group UPLINK had been moved from Ethernet5 to Ethernet7, a port with no cable. LST brings the downstream ports down whenever every upstream port is down, so the Client's port was held down even though SW1's real uplink was fine. Tracking Ethernet5 again makes the upstream Up; after the group's 10 s timeout LST releases Ethernet0 and the Client's link returns.",
+    "Link state tracking shuts the downstream ports when all upstream ports are down. This tells the hosts that the switch has lost its uplink. The group watched an empty port, so it kept the Client's port down for no reason. When Ethernet5 is the upstream port again, the group brings Ethernet0 up after its delay of 10 seconds.",
 });

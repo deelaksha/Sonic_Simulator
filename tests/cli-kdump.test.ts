@@ -64,6 +64,6 @@ describe("sonic-cli kdump (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "kdump num-dumps 15").text).toContain("num-dumps must be an integer 1..9");
+    expect(run(state, device, s, "kdump num-dumps 15").text).toContain("Value out of range(");
   });
 });

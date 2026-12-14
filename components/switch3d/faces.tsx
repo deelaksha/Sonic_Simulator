@@ -14,7 +14,7 @@ import { Ear, Port, PortPacket, StaticJack, SysLed } from "./parts";
 export interface FaceProps {
   device: Device;
   ports: PortView[];
-  active: Set<string>;
+  active: { has(portId: string): boolean };
   sel?: string;
   onSelect(id: string): void;
   mgmt?: { id: string; up: boolean; peer?: string; active: boolean };

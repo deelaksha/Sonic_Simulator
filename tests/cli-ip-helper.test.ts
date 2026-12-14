@@ -68,6 +68,6 @@ describe("sonic-cli ip-helper (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "ip forward-protocol udp rate-limit 50").text).toContain("must be an integer between 600 and 10000");
+    expect(run(state, device, s, "ip forward-protocol udp rate-limit 50").text).toContain("Value out of range(");
   });
 });

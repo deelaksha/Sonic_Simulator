@@ -15,6 +15,12 @@ describe("pcap filter subset", () => {
     expect(() => compileFilter("udp port 6343")).not.toThrow();
     expect(() => compileFilter("icmp and (src host 10.0.0.1 or dst net 10.1.0.0/16) and not arp")).not.toThrow();
     expect(() => compileFilter("tcp dst portrange 1-1024 || ether host 02:00:00:00:00:01")).not.toThrow();
+    const lacpdu = { ethernet: { etherType: "Other", typeCode: 0x8809 } } as never;
+    const arp = { ethernet: { etherType: "ARP" } } as never;
+    expect(compileFilter("ether proto 0x8809")(lacpdu)).toBe(true);
+    expect(compileFilter("ether proto 0x8809")(arp)).toBe(false);
+    expect(compileFilter("ether proto 0x0806")(arp)).toBe(true);
+    expect(() => compileFilter("ether proto lacp")).toThrow(/syntax error/);
     expect(() => compileFilter("port")).toThrow(/syntax error/);
     expect(() => compileFilter("(udp")).toThrow(/syntax error/);
   });

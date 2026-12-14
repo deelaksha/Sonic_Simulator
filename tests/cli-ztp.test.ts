@@ -58,6 +58,6 @@ describe("sonic-cli ztp (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "ztp bogus").text).toContain("Usage: [no] ztp enable");
+    expect(run(state, device, s, "ztp bogus").text).toContain("Invalid input detected");
   });
 });

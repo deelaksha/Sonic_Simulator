@@ -253,7 +253,7 @@ export async function saveSession(params: {
       const db = await getFirestoreDb();
       const docRef = doc(db, SESSIONS_COLLECTION, sessionId);
       const { storage: _local, access: _access, ...doc1 } = sessionData;
-      const packed: Record<string, unknown> = cleanForFirestore({ ...packForFirestore(doc1, [...SESSION_JSON_KEYS]), shared: access !== "private", ...(owner ? { owner } : {}) });
+      const packed: Record<string, unknown> = cleanForFirestore({ ...packForFirestore({ ...doc1, configChanges: doc1.configChanges?.map(({ effects: _local, ...c }) => c) }, [...SESSION_JSON_KEYS]), shared: access !== "private", ...(owner ? { owner } : {}) });
       if (JSON.stringify(packed).length > MAX_DOC_BYTES) delete packed.configChangesJson; // rather lose the list of changes than the lab
       if (JSON.stringify(packed).length > MAX_DOC_BYTES) throw new Error("the lab is larger than the cloud's 1 MB limit (clear long terminal output and save again)");
       await withTimeout(setDoc(docRef, { ...packed, firebaseUpdatedAt: serverTimestamp() }), CLOUD_TIMEOUT_MS);

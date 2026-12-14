@@ -11,6 +11,7 @@ import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { featureState, peekFeatureState } from "../../models/feature-state";
 import { isValidIpv4 } from "../../models/ip";
+import { parseIpv6 } from "../../models/ipv6";
 
 interface DnsState {
   nameservers: string[];
@@ -23,6 +24,17 @@ function dnsState(ctx: CommandContext): DnsState {
   return featureState<DnsState>(ctx.device, "dns", () => ({ nameservers: [] }));
 }
 
+/** sonic-utilities config/dns.py to_ip_address: reserved, multicast, loopback and all-zero addresses are refused. */
+function usableNameserver(ip: string): boolean {
+  if (isValidIpv4(ip)) {
+    const first = Number(ip.split(".")[0]);
+    return ip !== "0.0.0.0" && first !== 127 && first < 224;
+  }
+  // 0::/8 (unspecified, loopback) is reserved, ff00::/8 is multicast
+  const n = parseIpv6(ip);
+  return n !== null && n >> 120n !== 0n && n >> 120n !== 0xffn;
+}
+
 const config: SonicCmd[] = [
   {
     path: ["dns", "nameserver", "add"],
@@ -30,13 +42,15 @@ const config: SonicCmd[] = [
     run(args, ctx): CommandResult {
       const ip = positional(args)[0];
       if (!ip) return { output: [err("Usage: config dns nameserver add <ip_address>")] };
-      if (!isValidIpv4(ip)) return { output: [err(`Error: ${ip} invalid nameserver ip address`)] };
+      if (!usableNameserver(ip)) return { output: [err(`Error: ${ip} invalid nameserver ip address`)] };
       const st = dnsState(ctx);
       if (st.nameservers.includes(ip)) return { output: [err(`Error: DNS nameserver ${ip} is already configured`)] };
       if (st.nameservers.length >= MAX_NAMESERVERS)
         return { output: [err(`Error: the maximum number of nameservers (${MAX_NAMESERVERS}) would be exceeded`)] };
       st.nameservers.push(ip);
-      return { output: [muted(`DNS nameserver ${ip} added`)] };
+      const out = [muted(`DNS nameserver ${ip} added`)];
+      if (ip.includes(":")) out.push(muted("(simulator) saved, but not simulated: the resolver sends DNS queries over IPv4 only"));
+      return { output: out };
     },
   },
   {

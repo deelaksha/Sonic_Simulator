@@ -35,6 +35,7 @@ import type { FbsClassifier, FbsFlow, FbsFlowAction, FbsPolicy, FbsState } from 
 import { buildFrame, ETH_HEADER_BYTES, ETH_FCS_BYTES, DOT1Q_BYTES } from "./ethernet";
 import { resolveArp } from "./arp";
 import { IPV4_HEADER_BYTES } from "./ipv4";
+import { AclState, AclType, DSCP_NAME, ETHERTYPE, FLAG_ORDER, ParsedRule, PCP_NAME, parseRule, ruleMatches } from "./acl-rules";
 
 const IPPROTO: Record<string, number> = { ICMP: 1, TCP: 6, UDP: 17, OSPF: 89 };
 
@@ -61,9 +62,23 @@ function portIn(port: number | undefined, spec: string): boolean {
   return b === undefined ? port === a : port >= a && port <= b;
 }
 
+/** An ACL classifier takes the packets the ACL permits: the lowest matching `seq` decides, no match = not permitted. */
+function aclPermits(device: Device, value: string, f: Frame): boolean {
+  const name = value.slice(value.indexOf(":") + 1);
+  const type = value.slice(0, value.indexOf(":")) as AclType;
+  const rules = peekFeatureState<AclState>(device, "acl")?.rules[name] ?? [];
+  const hit = [...rules].sort((a, b) => a.seq - b.seq).find((r) => ruleMatches(parseRule(type, r.match), f, null));
+  return hit !== undefined && /^(permit|accept|forward)/i.test(hit.action);
+}
+
+/** One header field checked by the ACL matcher, so ACL rules and class-maps read frames the same way. */
+const hdr = (f: Frame, r: Partial<ParsedRule>) => ruleMatches({ family: "ip", flagsSet: [], flagsClear: [], ...r }, f, null);
+const tcpFlags = (bits: number) => FLAG_ORDER.filter((_, i) => bits & (1 << i)).map((x) => x.toUpperCase());
+
 /** Every match criterion of a `match-type fields match-all` classifier must hold. */
-export function classifierMatches(c: FbsClassifier, f: Frame): boolean {
+export function classifierMatches(device: Device, c: FbsClassifier, f: Frame): boolean {
   if (!f.ipv4) return false;
+  if (c.matchType === "acl" && !c.matches.length) return false;
   const l4 = f.tcp ?? f.udp;
   return c.matches.every((m) => {
     switch (m.field) {
@@ -84,6 +99,30 @@ export function classifierMatches(c: FbsClassifier, f: Frame): boolean {
         return portIn(l4?.srcPort, m.value);
       case "dst-port":
         return portIn(l4?.dstPort, m.value);
+      case "src-mac":
+      case "dst-mac": {
+        const [mac, mask] = m.value.split("/");
+        return hdr(f, { family: "mac", [m.field === "src-mac" ? "srcMac" : "dstMac"]: { mac, mask } });
+      }
+      case "ethertype":
+        return hdr(f, { family: "mac", etherType: Number(m.value) });
+      case "dei":
+        return hdr(f, { family: "mac", dei: Number(m.value) });
+      case "ecn":
+        return Number(m.value) === 0; // frames carry no ECN bits: every packet is Not-ECT
+      case "tcp-flags": {
+        const [val, mask] = m.value.split("/").map(Number);
+        return hdr(f, { flagsSet: tcpFlags(val), flagsClear: tcpFlags(mask & ~val) });
+      }
+      case "icmp-type":
+        return hdr(f, { icmpType: Number(m.value) });
+      case "icmp-code":
+        return hdr(f, { icmpCode: Number(m.value) });
+      case "src-ipv6":
+      case "dst-ipv6":
+        return false; // only routed IPv4 packets reach a forwarding policy
+      case "acl":
+        return aclPermits(device, m.value, f);
     }
   });
 }
@@ -144,7 +183,7 @@ export function pbrDecide(device: Device, ingress: NetInterface, frame: Frame, v
     if (!p) continue;
     for (const f of byPriority(p)) {
       const c = st.classifiers.find((x) => x.name === f.classifier);
-      if (!c || !classifierMatches(c, frame)) continue;
+      if (!c || !classifierMatches(device, c, frame)) continue;
       const counters = featureState<FbsCounters>(device, "_fbs", () => ({}));
       const k = counterKey(p.name, ingress.name, "ingress", f.classifier);
       const ctr = (counters[k] ??= { pkts: 0, bytes: 0 });
@@ -235,9 +274,44 @@ function actionText(a: FbsFlowAction, nh: "nexthop" | "next-hop"): string {
 /** sonic_cli_qos_acl.py:1667 ip_protocol_to_user_fmt. */
 const protoText = (v: string) => ({ "6": "tcp", "17": "udp", "1": "icmp", "58": "icmpv6" })[v] ?? v;
 /** sonic_cli_qos_acl.py:902 convert_ip_addr_to_user_fmt. */
-const addrText = (v: string) => (v.endsWith("/32") ? `host ${v.slice(0, -3)}` : v);
+const addrText = (v: string, full = "/32") => (v.endsWith(full) ? `host ${v.slice(0, -full.length)}` : v);
+const ECN_NAME = ["non-ect", "ect-1", "ect-0", "ce"];
 
-const MATCH_ORDER = ["vlan", "pcp", "ip-protocol", "src-ip", "dst-ip", "dscp", "src-port", "dst-port"];
+const MATCH_ORDER = [
+  "acl", "ethertype", "src-mac", "dst-mac", "vlan", "pcp", "dei", "ip-protocol", "src-ip", "src-ipv6", "dst-ip", "dst-ipv6",
+  "dscp", "ecn", "src-port", "dst-port", "tcp-flags", "icmp-type", "icmp-code",
+];
+
+/** A stored match value in the words of the CLI (sonic_cli_acl.py *_to_user_fmt). */
+export function fbsValueText(field: string, v: string): string {
+  switch (field) {
+    case "ip-protocol":
+      return protoText(v);
+    case "src-ip":
+    case "dst-ip":
+      return addrText(v);
+    case "src-ipv6":
+    case "dst-ipv6":
+      return addrText(v, "/128");
+    case "src-mac":
+    case "dst-mac":
+      return v.includes("/") ? v.replace("/", " ") : `host ${v}`;
+    case "dscp":
+      return DSCP_NAME[Number(v)] ?? v;
+    case "pcp":
+      return PCP_NAME[Number(v)] ?? v;
+    case "ecn":
+      return ECN_NAME[Number(v)] ?? v;
+    case "ethertype":
+      return Object.keys(ETHERTYPE).find((k) => ETHERTYPE[k] === Number(v)) ?? v;
+    case "tcp-flags": {
+      const [val, mask] = v.split("/").map(Number);
+      return FLAG_ORDER.filter((_, i) => mask & (1 << i)).map((x) => (val & (1 << FLAG_ORDER.indexOf(x)) ? x : `not-${x}`)).join(" ");
+    }
+    default:
+      return v;
+  }
+}
 
 /** show_classifier.j2 */
 export function renderClassMaps(device: Device, only?: string): string[] {
@@ -247,12 +321,12 @@ export function renderClassMaps(device: Device, only?: string): string[] {
   const out: string[] = [];
   list.forEach((c, i) => {
     if (i) out.push("");
-    out.push(`Class-map ${c.name} match-type fields`, `  Description: ${c.description ?? ""}`, "  Match:");
+    out.push(`Class-map ${c.name} match-type ${c.matchType ?? "fields"}`, `  Description: ${c.description ?? ""}`, "  Match:");
     for (const field of MATCH_ORDER) {
       const m = c.matches.find((x) => x.field === field);
       if (!m) continue;
-      const v = field === "ip-protocol" ? `ip protocol ${protoText(m.value)}` : field === "src-ip" || field === "dst-ip" ? `${field} ${addrText(m.value)}` : `${field} ${m.value}`;
-      out.push(`    ${v}`);
+      if (field === "acl") out.push(`    ${m.value.replace(":", " access-group ")}`);
+      else out.push(`    ${field === "ip-protocol" ? "ip protocol" : field} ${fbsValueText(field, m.value)}`);
     }
     out.push("  Referenced in flows:");
     for (const p of st!.policies) {

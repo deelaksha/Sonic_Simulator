@@ -17,13 +17,14 @@ import { isValidMac, isUnicast, normalizeMac } from "../models/mac";
 import { CommandHandler, CommandContext, CommandResult, OutputLine, line, err, muted } from "./types";
 import { Device, findInterface, interfaceByName } from "../models/device";
 import { NetInterface } from "../models/interface";
-import { Route } from "../models/route";
+import { Route, isSelectedRoute } from "../models/route";
 import { broadcastAddress, isValidIpv4, isValidPrefix, networkAddress, unusableHostAddress } from "../models/ip";
 import { rebuildConnectedRoutes } from "../models/factory";
 import { markStatic } from "../models/auto-dhcp";
 import { renderIp6Addr, renderIp6Route } from "../protocols/radv-daemon";
 import { addGlobal6, ensureLinkLocal, syncConnected6 } from "../protocols/ipv6";
 import { contains6, isLinkLocal6, isValidIpv6, isValidPrefix6, networkAddress6, normalizeIpv6 } from "../models/ipv6";
+import { PMTU_STATE } from "../protocols/ipv4";
 import { renderMaddr } from "../protocols/mcast-host";
 
 // ---- formatting shared with other commands ----
@@ -63,7 +64,8 @@ function showAddr(device: Device, withAddr: boolean, args: string[] = []): Outpu
 function showRoute(device: Device): OutputLine[] {
   if (device.routingTable.length === 0) return [muted("(no routes)")];
   // default routes last, longest prefix first — mirrors typical `ip route` output
-  const sorted = [...device.routingTable].sort((a, b) => b.prefix - a.prefix);
+  // zebra gives the kernel only the selected route of a prefix; an IS-IS route to a connected prefix stays in the RIB.
+  const sorted = device.routingTable.filter((r) => r.type !== "isis" || isSelectedRoute(device.routingTable, r)).sort((a, b) => b.prefix - a.prefix);
   return sorted.map((r) => line(formatRouteLine(device, r)));
 }
 
@@ -356,6 +358,7 @@ export const ipCommand: CommandHandler = {
     "  ip route [show]                ip link set <if> up|down|mtu <bytes>",
     "  ip neigh [show]                ip route add <cidr|default> via <gw>",
     "                                 ip route del <cidr|default>",
+    "                                 ip route flush cache",
     "                                 ip neigh add <ip> lladdr <mac> dev <if>",
     "                                 ip neigh del <ip> [dev <if>]",
     "                                 ip neigh flush [dev <if>]",
@@ -404,6 +407,11 @@ export const ipCommand: CommandHandler = {
         if (isShow) return { output: showRoute(ctx.device) };
         if (action === "add") return routeAdd(ctx, rest);
         if (action === "del" || action === "delete") return routeDel(ctx, rest);
+        if (action === "flush" && rest[0] === "cache") {
+          // Learned path MTUs live in the route exceptions that this command drops.
+          delete ctx.device.config.features?.[PMTU_STATE];
+          return { output: [] };
+        }
         return { output: [err(`ip route: unknown action "${action}"`)] };
       case "n":
       case "neigh":

@@ -9,7 +9,7 @@
  * have NO Click equivalent, so this handler returns null for them and lets the
  * grammar-aware fallback report them as recognized-but-not-cloned.
  */
-import { err, muted } from "../../types";
+import { muted } from "../../types";
 import { registerModal } from "../registry";
 
 registerModal({
@@ -24,11 +24,13 @@ registerModal({
     // `[no] ip name-server source-interface ...` — no Click equivalent; fall through.
     if (sub?.toLowerCase() === "source-interface") return null;
 
-    if (!sub) return { output: [err("% DNS nameserver IP address required.")] };
+    if (!sub || !/[.:]/.test(sub)) return null; // the dispatcher prints the klish error
+    const vrf = args.slice(2).join(" ").toLowerCase();
+    if (vrf && (isNo || vrf !== "vrf mgmt")) return null; // the grammar has no other VRF here
 
     const out = delegate(`config dns nameserver ${isNo ? "del" : "add"} ${sub}`);
     // `vrf mgmt` is accepted by real KLISH but the resolver VRF is not modelled.
-    if (!isNo && args[2]?.toLowerCase() === "vrf") out.push(muted("(nameserver vrf is not modelled yet)"));
+    if (vrf) out.push(muted("(simulator) the server is used, but queries leave from the default VRF: DNS in the management VRF is not simulated"));
     return { output: out };
   },
 });

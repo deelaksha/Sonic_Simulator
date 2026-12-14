@@ -1,7 +1,7 @@
 /**
- * Every registered mission is solvable and starts unsolved: missions have at
- * least one objective open after the lab converges; troubleshooting labs are
- * broken after `inject` and fixed by their reference solution.
+ * Every guided mission is solvable and starts unsolved: at least one objective
+ * is open after the lab converges. Troubleshooting missions are played in
+ * tests/troubleshooting-missions.test.ts.
  */
 import "../lib/commands/sonic-cli/features";
 import "../lib/labs";
@@ -34,7 +34,7 @@ describe("lab missions", () => {
     }
   });
 
-  for (const m of allMissions()) {
+  for (const m of allMissions().filter((x) => x.kind === "mission")) {
     it(`${m.kind} ${m.id}: unsolved at start, solved by its reference solution`, () => {
       S().startMission(m.id);
       settle(CONVERGE_MS);

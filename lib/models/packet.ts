@@ -6,6 +6,8 @@
  * the packet inspector (§14) is derived from it via `describeFrame`, never the
  * other way around.
  */
+import { describeIsis } from "../protocols/isis-wire";
+import { tunnelParts } from "../protocols/srv6-wire";
 
 /** "Other" = an EtherType the engine does not model (LLDP, LACP, MPLS, …); see typeCode. */
 export type EtherType = "IPv4" | "IPv6" | "ARP" | "Other";
@@ -282,7 +284,11 @@ const ETHERTYPE_HEX: Record<EtherType, string> = {
 };
 const IP_PROTO_NUM: Record<IpProtocol, number> = { ICMP: 1, TCP: 6, UDP: 17, OSPF: 89, OTHER: 0 };
 
+/** An IS-IS PDU: 802.2 LLC FE FE 03, not IP (lib/protocols/isis-wire.ts). */
+const isIsis = (f: Frame) => f.ethernet.etherType === "Other" && f.rawL3?.[0] === 0xfe && f.rawL3[1] === 0xfe && f.rawL3[3] === 0x83;
+
 function etherTypeLabel(e: EthernetHeader): string {
+  if (e.etherType === "Other" && (e.typeCode ?? 0) < 0x600) return `Length ${e.typeCode} (IEEE 802.3)`;
   if (e.etherType === "Other") return `0x${(e.typeCode ?? 0).toString(16).padStart(4, "0").toUpperCase()}`;
   return `${ETHERTYPE_HEX[e.etherType]} (${e.etherType})`;
 }
@@ -404,6 +410,7 @@ export function describeFrame(f: Frame): InspectorLayer[] {
   }
 
   if (f.ipv6) {
+    const tunnel = tunnelParts(f.rawL3);
     layers.push({
       osiLayer: 3,
       title: "Internet Protocol Version 6",
@@ -413,9 +420,24 @@ export function describeFrame(f: Frame): InspectorLayer[] {
         { label: "Source", value: f.ipv6.srcIp },
         { label: "Destination", value: f.ipv6.dstIp },
         { label: "Hop Limit", value: String(f.ipv6.hopLimit) },
-        { label: "Next Header", value: f.ipv6.nextHeader },
+        { label: "Next Header", value: tunnel ? (tunnel.srh ? "43 (Routing)" : tunnel.proto === 4 ? "4 (IPv4)" : "41 (IPv6)") : f.ipv6.nextHeader },
       ],
     });
+    if (tunnel?.srh) {
+      // RFC 8754 §2: on the wire the last segment comes first.
+      const { segments, segmentsLeft, nextHeader } = tunnel.srh;
+      layers.push({
+        osiLayer: 3,
+        title: "Segment Routing Header",
+        fields: [
+          { label: "Routing Type", value: "4 (Segment Routing)" },
+          { label: "Next Header", value: nextHeader === 4 ? "4 (IPv4)" : nextHeader === 41 ? "41 (IPv6)" : String(nextHeader) },
+          { label: "Segments Left", value: String(segmentsLeft) },
+          ...[...segments].reverse().map((value, i) => ({ label: `Segment List[${i}]`, value })),
+        ],
+      });
+    }
+    if (tunnel?.inner) layers.push(...describeFrame(tunnel.inner).slice(1));
   }
 
   if (f.icmp6) {
@@ -572,6 +594,22 @@ export function describeFrame(f: Frame): InspectorLayer[] {
     });
   }
 
+  if (isIsis(f)) {
+    const [head, ...tlvs] = describeIsis(f, true)?.split("\n").map((l) => l.trim()) ?? [];
+    if (head) {
+      layers.push({
+        osiLayer: 3,
+        title: "IS-IS (ISO 10589)",
+        unit: "PDU",
+        fields: [
+          { label: "LLC", value: "DSAP 0xFE, SSAP 0xFE, control 0x03 (OSI network layer)" },
+          { label: "PDU", value: head.replace(/^IS-IS, /, "") },
+          ...tlvs.map((t) => ({ label: t.slice(0, t.indexOf(":")), value: t.slice(t.indexOf(":") + 2) })),
+        ],
+      });
+    }
+  }
+
   return layers;
 }
 
@@ -583,6 +621,7 @@ export function encapsulationStack(f: Frame): string[] {
   const stack: string[] = ["Ethernet Frame"];
   if (f.vlan) stack.push("802.1Q Tag");
   if (f.stp) stack.push("STP BPDU");
+  if (isIsis(f)) stack.push("IS-IS PDU");
   if (f.arp) stack.push("ARP Message");
   if (f.ipv4) stack.push("IPv4 Packet");
   if (f.icmp) stack.push("ICMP Message");

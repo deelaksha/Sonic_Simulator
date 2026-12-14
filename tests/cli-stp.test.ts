@@ -84,6 +84,6 @@ describe("sonic-cli spanning-tree (config-plane clone)", () => {
   it("rejects an out-of-range forward-time", () => {
     const { state, device } = sw();
     const s = drive(state, device, ["configure terminal"]);
-    expect(run(state, device, s, "spanning-tree forward-time 99").text).toContain("value must be an integer 4-30");
+    expect(run(state, device, s, "spanning-tree forward-time 99").text).toContain("Value out of range(");
   });
 });

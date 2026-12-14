@@ -57,6 +57,10 @@
  *   VRF                `router ospf vrf NAME`: one instance per VRF (config in
  *                      features["ospf:NAME"], state in features["ospfd:NAME"]),
  *                      only that VRF's interfaces, routes tagged Route.vrf.
+ *   Authentication     ospf_auth.c / RFC 2328 Appendix D: simple password and
+ *                      keyed MD5, per area or per interface; packets with another
+ *                      type, key or an older sequence number are dropped, so the
+ *                      neighbour never comes up or dies after the dead interval.
  *   BFD                `ip ospf bfd`: session registered when a neighbour
  *                      reaches 2-Way (ospf_bfd.c); BFD up→down kills the
  *                      neighbour immediately (NSM InactivityTimer).
@@ -66,7 +70,7 @@
  * initial SPF delay is 0), a flushed MaxAge LSA is removed right after it is
  * flooded, no virtual links/transit areas, no NSSA ranges or type-7 defaults,
  * range discard routes are listed in `show ip ospf route` but not installed in
- * the RIB, no authentication.
+ * the RIB.
  */
 import { registerDaemon } from "../control/daemon";
 import { transmitIpv4, multicastMac, ipPayload } from "../control/packet";
@@ -89,6 +93,7 @@ import {
   ospfConfig,
   ospfInterfaces,
   ospfRouterId,
+  ospfAuth,
   ospfConfiguredVrfs,
   areaType,
   areaCfg,
@@ -128,6 +133,7 @@ import {
   RouterLink,
   LsaHeader,
   encodePacket,
+  checkAuth,
   decodePacket,
   encodeHello,
   decodeHello,
@@ -193,6 +199,8 @@ export interface OspfNbr {
   rxmt: Record<string, number>;
   bfdReg?: boolean;
   bfdLast?: string;
+  /** Highest cryptographic sequence number received. */
+  cryptSeq?: number;
 }
 
 export interface OspfIf {
@@ -220,6 +228,8 @@ export interface OspfIf {
   lsRxmt: number;
   pendNbrChange?: boolean;
   pendBackupSeen?: boolean;
+  /** Cryptographic sequence number of the last packet sent (ospf_auth_make). */
+  cryptSeq?: number;
 }
 
 export interface LsaEntry {
@@ -374,7 +384,7 @@ function send(d: D, oif: OspfIf, to: "spf" | "dr" | OspfNbr, type: number, body:
     dstMac: mac,
     src: oif.ip,
     dst,
-    payload: encodePacket(type, d.rt.routerId, oif.area, body),
+    payload: encodePacket(type, d.rt.routerId, oif.area, body, ospfAuth(d.cfg, oif.name, oif.area), (oif.cryptSeq = Math.max((oif.cryptSeq ?? 0) + 1, Math.floor(d.now / 1000)))),
     summary: `OSPFv2 ${PACKET_NAMES[type]}`,
   });
 }
@@ -1670,6 +1680,19 @@ function nextDue(device: Device, now: number): number | undefined {
   return due;
 }
 
+/** Authentication of a received packet (RFC 2328 D.5); a refused one is as good as lost. */
+function authOk(d: D, oif: OspfIf, payload: ArrayLike<number>, rid: string, srcIp: string): boolean {
+  const r = checkAuth(payload, ospfAuth(d.cfg, oif.name, oif.area));
+  const n = oif.nbrs.find((x) => (oif.type === "point-to-point" ? x.rid === rid : x.ip === srcIp));
+  const why = typeof r === "string" ? r : n?.cryptSeq !== undefined && r > 0 && n.cryptSeq > r ? `bad sequence ${r} (expect ${n.cryptSeq})` : undefined;
+  if (why !== undefined) {
+    emit(d, oif, "OSPF_NEIGHBOR", `interface ${oif.name}: ${why}, Router-ID ${rid}: OSPF packet dropped`);
+    return false;
+  }
+  if (n && typeof r === "number" && r > 0) n.cryptSeq = r;
+  return true;
+}
+
 function receiveL3(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame): boolean {
   const ip = frame.ipv4;
   if (!ip || ip.protocol !== "OSPF" || !ospfCapable(device)) return false;
@@ -1686,6 +1709,7 @@ function receiveL3(ctx: SimContext, device: Device, ingress: NetInterface, frame
     if (ip.dstIp === OSPF_ALL_DR ? oif.state !== "DR" && oif.state !== "Backup" : ip.dstIp !== OSPF_ALL_SPF && ip.dstIp !== oif.ip) return;
     if (pkt.hdr.routerId === d.rt.routerId || pkt.hdr.areaId !== oif.area) return;
     if (oif.type !== "point-to-point" && !sameSubnet(ip.srcIp, oif.ip, oif.prefix)) return;
+    if (!authOk(d, oif, payload, pkt.hdr.routerId, ip.srcIp)) return;
     if (pkt.hdr.type === T_HELLO) return recvHello(d, oif, ip.srcIp, frame.ethernet.srcMac, pkt.hdr.routerId, pkt.body);
     const n = oif.type === "point-to-point" ? oif.nbrs.find((x) => x.rid === pkt.hdr.routerId) : oif.nbrs.find((x) => x.ip === ip.srcIp);
     if (!n) return;

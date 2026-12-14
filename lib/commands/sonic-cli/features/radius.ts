@@ -25,6 +25,7 @@ import { err } from "../../types";
 import { registerModal } from "../registry";
 import { peekFeatureState } from "../../../models/feature-state";
 import type { RadiusServer, RadiusState } from "../../sonic/radius";
+import { peekAaaRuntime } from "../../../protocols/aaa/client";
 
 const HOST_FIELD: Record<string, Exclude<keyof RadiusServer, "ip">> = {
   "auth-port": "authPort", "auth-type": "authType", key: "key", priority: "priority", retransmit: "retransmit", timeout: "timeout", "source-interface": "sourceInterface", vrf: "vrf",
@@ -146,5 +147,18 @@ registerModal({
       default:
         return null;
     }
+  },
+});
+
+/** `clear radius-server statistics` (sonic_cli_radius rpc_sonic_clear_radius_statistics). */
+registerModal({
+  id: "radius-clear",
+  views: ["enable-view"],
+  keywords: ["clear"],
+  run({ ctx, args }) {
+    if (args[0] !== "radius-server" || args[1] !== "statistics") return null;
+    const rt = peekAaaRuntime(ctx.device);
+    if (rt) rt.radius = {};
+    return { output: [] };
   },
 });

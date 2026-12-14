@@ -64,6 +64,7 @@ function participates(sw: Device, iface: NetInterface, vid: number): boolean {
   if (iface.management || (iface.logical && !isBridgeLogical(iface))) return false; // mgmt + SVIs/loopbacks are not bridge ports
   if (lagOf(sw, iface) !== undefined) return false; // LAG members are represented by their PortChannel
   if (iface.operState !== "up" || iface.adminState !== "up") return false;
+  if (iface.ipv4.length && !iface.logical) return false; // a routed port is not in the bridge
   if (iface.vlan.mode === "access") return iface.vlan.accessVlan === vid;
   return iface.vlan.allowedVlans.includes(vid);
 }

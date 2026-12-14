@@ -80,6 +80,6 @@ describe("sonic-cli das (RADIUS dynamic-authorization, config-plane)", () => {
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
     s = run(state, device, s, "aaa server radius dynamic-author").stack;
-    expect(run(state, device, s, "port 99999").text).toContain("port must be an integer in the range 1025-65535");
+    expect(run(state, device, s, "port 99999").text).toContain("Value out of range(");
   });
 });

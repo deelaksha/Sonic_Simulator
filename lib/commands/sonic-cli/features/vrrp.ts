@@ -63,6 +63,8 @@ registerModal({
     const iface = ifname ?? "";
     const vrid = args[0];
     if (!vrid) return { output: [err("% VRRP ID (1-255) required.")] };
+    // vrrp.xml: `[no] vrrp <1-255> [address-family ipv4|ipv6]`; the rest is set in the sub-mode.
+    if (!/^\d+$/.test(vrid) || (args.length > 1 && !(args.length === 3 && /^address-family ipv[46]$/i.test(args.slice(1).join(" "))))) return null;
     const afiIdx = args.indexOf("address-family");
     const afi = (afiIdx >= 0 ? args[afiIdx + 1] : "ipv4")?.toLowerCase();
     if (isNo) {

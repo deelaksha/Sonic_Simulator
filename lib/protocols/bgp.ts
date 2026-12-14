@@ -24,8 +24,12 @@ import { featureState, peekFeatureState } from "../models/feature-state";
 import { runBgpToConvergence } from "./bgp-daemon";
 
 export interface BgpNeighbor {
+  /** IPv4 or (canonical) IPv6 address; the session runs over that family. */
   peer: string;
+  /** With asType "external": 0 until the peer's OPEN names its AS (FRR peer->as). */
   remoteAs?: number;
+  /** `remote-as internal|external` */
+  asType?: "internal" | "external";
   description?: string;
   ebgpMultihop?: number;
   /** neighbor X timers <keepalive> <hold> */

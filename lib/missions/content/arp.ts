@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "SW1 (gateway Vlan10 192.168.10.1/24) with PC1 .11 on Ethernet0, PC2 .12 on Ethernet1 and PC3 .13 on Ethernet2, all in VLAN 10.";
+
 /** MAC a device has cached for `ip` (lower-case), if any. */
 const cached = (c: CheckCtx, dev: string, ip: string) => c.dev(dev).arpTable.find((e) => e.ip === ip && e.state !== "incomplete")?.mac.toLowerCase();
 const nicMac = (c: CheckCtx, dev: string) => c.dev(dev).interfaces[0].mac.toLowerCase();
@@ -90,9 +93,18 @@ registerMission({
       check: (c) => c.ping("PC3", "192.168.10.11"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "PC3 reaches its gateway 192.168.10.1, PC1 and PC2.",
+  diagnostics: [
+    { device: "PC3", shell: "ping -c 1 192.168.10.1", look: "'Destination Host Unreachable' from PC3 itself: it found no MAC address for the gateway.", shows: /Destination Host Unreachable/ },
+    { device: "PC3", shell: "ip neigh", look: "INCOMPLETE means: PC3 sent an ARP request and nobody answered.", shows: /192\.168\.10\.1 .*INCOMPLETE/ },
+    { device: "SW1", klish: "show Vlan", look: "Which VLAN has the port of PC3, and which VLAN have the other PCs?", shows: /Vlan20 +Up +A +Ethernet2/ },
+  ],
+  traceHint: "The ARP request of PC3 arrives on SW1 Ethernet2 and is not sent out of any other port.",
+  rootCause: "Ethernet2 on SW1, the port of PC3, is an access port in VLAN 20. The gateway and the other PCs are in VLAN 10.",
   solution: [{ device: "SW1", klish: ["configure terminal", "interface Ethernet 2", "switchport access Vlan 10", "end"], waitMs: 2000 }],
   explanation:
-    "SW1's Ethernet2 had been made an access port of VLAN 20. An ARP request is a broadcast and a switch floods it only inside the VLAN it arrived in (IEEE 802.1Q), so PC3's requests for 192.168.10.1 never reached Vlan10 or the other PCs and stayed INCOMPLETE. Putting the port back in VLAN 10 puts PC3 in the same broadcast domain as its subnet, and ARP resolves at the next ping.",
+    "An ARP request is a broadcast, and a switch sends a broadcast only to ports of the same VLAN. In VLAN 20 there is nobody who could answer. A port in the wrong VLAN looks healthy: the link is up and the IP settings are right.",
 });
 
 registerMission({
@@ -123,7 +135,16 @@ registerMission({
       check: (c) => cached(c, "PC2", "192.168.10.1") === sviMac(c),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "PC2 reaches its gateway 192.168.10.1.",
+  diagnostics: [
+    { device: "PC2", shell: "ping -c 1 192.168.10.1", look: "A timeout, not 'Host Unreachable'. PC2 has a MAC address for the gateway and sends to it.", shows: /Request timeout/ },
+    { device: "PC2", shell: "ip neigh", look: "Look at the MAC address and the state of 192.168.10.1. PERMANENT means that a person entered it.", shows: /192\.168\.10\.1 .*PERMANENT/ },
+    { device: "PC2", shell: "arping -c 1 192.168.10.1", look: "This asks the network again. Compare the MAC address in the reply with the one in the table." },
+  ],
+  traceHint: "The destination MAC of the echo request is not the MAC of SW1. SW1 floods the frame, and PC1 and PC3 drop it: 'frame not addressed to eth0'.",
+  rootCause: "PC2 has a static ARP entry for 192.168.10.1 with a MAC address that no device has.",
   solution: [{ device: "PC2", shell: ["sudo ip neigh del 192.168.10.1 dev eth0", "ping -c 1 192.168.10.1"] }],
   explanation:
-    "PC2 carried a static (PERMANENT) neighbour entry for 192.168.10.1 pointing at an old MAC — typical after a gateway is replaced. Linux never re-ARPs for a permanent entry, so PC2 kept sending its frames to a MAC nobody owns and SW1 never saw them. Deleting the entry lets PC2 ARP normally; the reply from Vlan10 installs the real MAC and the gateway answers.",
+    "Linux never asks again for a static (PERMANENT) entry and no ARP reply changes it. Such entries often stay behind after a gateway was replaced. Without the entry PC2 sends a normal ARP request and learns the right MAC address.",
 });

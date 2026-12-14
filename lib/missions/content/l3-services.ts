@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - Ethernet2 S1 Ethernet0 (10.0.12.1, primary) and Ethernet1 (10.0.13.1, backup) - S2 (the ISP) - WEB 203.0.113.10.";
+
 const natTable = (c: CheckCtx) => c.shell("S1", "show nat translations");
 /** S1 has a default route via this next hop (the tracked primary or the floating backup). */
 const defaultVia = (c: CheckCtx, nh: string) => c.dev("S1").routingTable.some((r) => r.destination === "0.0.0.0" && r.prefix === 0 && r.nextHop === nh && (r.vrf ?? "default") === "default");
@@ -86,9 +89,17 @@ registerMission({
       check: (c) => defaultVia(c, "10.0.12.2") && sla1(c)[0] === "Up",
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 reaches WEB (203.0.113.10). On the way S1 replaces the source address by 100.64.0.1.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 203.0.113.10", look: "A timeout: nobody reports an error, so find out where the reply is lost.", shows: /100% packet loss/ },
+    { device: "S1", shell: "show nat config zones", look: "Inside ports are in zone 0, and both uplinks should be in zone 1.", shows: /Ethernet0 +0\b/ },
+  ],
+  traceHint: "Open the echo request when it leaves S1 Ethernet0: its source is still 192.168.1.10. WEB answers, and the reply ends at S2: 'no route to 192.168.1.10'.",
+  rootCause: "Ethernet0 on S1, the primary uplink, is in NAT zone 0. It must be in zone 1.",
   solution: [{ device: "S1", klish: ["configure terminal", "interface Ethernet 0", "nat-zone 1", "end"], waitMs: 2000 }],
   explanation:
-    "SONiC NAT translates a packet only when it is routed from one NAT zone to another: the inside interfaces keep the default zone 0 and the uplinks must be in zone 1. Ethernet0 had lost its `nat-zone 1`, so packets leaving through the primary uplink stayed in zone 0 and went out untranslated with source 192.168.1.10; S2 had no route back to the private LANs and dropped the replies (visible in S2's RX_DROPS). `show nat config zones` lists the zone per interface; restoring zone 1 on Ethernet0 brings back the dynamic translations.",
+    "SONiC translates a packet only when it goes from one NAT zone to another. From zone 0 to zone 0 it left unchanged, with a private source address. The ISP has a route only to 100.64.0.0/24, so it could not send the reply back.",
 });
 
 registerMission({
@@ -122,7 +133,15 @@ registerMission({
       },
     },
   ],
+  topology: TOPOLOGY,
+  expected: "The default route goes to 10.0.12.2 (primary). S1 uses 10.0.13.2 (backup) only when the primary fails.",
+  diagnostics: [
+    { device: "S1", klish: "show ip route", look: "Which next hop does the default route have? The number 200 is the distance of the backup route.", shows: /S>\* 0\.0\.0\.0\/0 \[200\/0\]/ },
+    { device: "S1", klish: "show ip sla 1", look: "The primary route depends on this probe. Which address does it ping, and does it get a reply?", shows: /destination IP address: 10\.0\.12\.6/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 with `sudo tcpdump -i Ethernet0 -nn`: you see the probes of S2 to 10.0.12.1 with replies, but S1 gets no reply to its own.",
+  rootCause: "IP SLA 1 on S1 pings 10.0.12.6. The next hop on the primary link is 10.0.12.2.",
   solution: [{ device: "S1", klish: ["configure terminal", "ip sla 1", "icmp-echo 10.0.12.2", "end"], waitMs: 12000 }],
   explanation:
-    "The primary default route is installed only while IP SLA 1 reports Up (`ip route 0.0.0.0/0 10.0.12.2 track 1`). The probe had been pointed at 10.0.12.6, an address outside the primary /30, so every echo failed, the SLA stayed Down, the tracked route was withdrawn and the floating static (distance 200) via 10.0.13.2 carried everything. With the probe back on the real next hop the SLA comes Up after the next probe interval (frequency 5 s), the distance-1 route wins again, and a real failure of 10.0.12.2 still fails over to the backup.",
+    "The route to the primary uplink has `track 1`: it is used only while the probe gets replies. Nobody has 10.0.12.6, so the probe failed, the route was taken out, and the backup route took over. With the right address the next probe succeeds and the primary route returns. If 10.0.12.2 really fails, S1 still changes to the backup.",
 });

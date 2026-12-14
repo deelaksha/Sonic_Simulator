@@ -6,6 +6,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - E1 (AS 65001) - ISPA (AS 65002) and ISPB (AS 65003) - REMOTE (AS 65004) - H4 192.168.4.10.";
+
 const paths = (c: CheckCtx, dev: string, prefix: string) => Number(c.shell(dev, `show ip bgp ${prefix}`).match(/Paths: \((\d+) available/)?.[1] ?? 0);
 const advertisedCount = (c: CheckCtx, peer: string) =>
   Number(c.shell("E1", `show ip bgp neighbors ${peer} advertised-routes`).match(/Total number of prefixes (\d+)/)?.[1] ?? 0);
@@ -132,6 +135,15 @@ registerMission({
       check: (c) => advertisedCount(c, "10.0.12.2") === 1 && advertisedCount(c, "10.0.13.2") === 1,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "E1 announces exactly one network, 192.168.1.0/24, to both ISPs, and H1 reaches H4.",
+  diagnostics: [
+    { device: "REMOTE", klish: "show ip bgp 192.168.1.0/24", look: "H4 can only answer if REMOTE knows the network of H1.", shows: /Network not in table/ },
+    { device: "E1", klish: "show ip bgp summary", look: "The column PfxSnt: how many networks does E1 send to each ISP?", shows: /10\.0\.12\.2 .* 0 N\/A/ },
+    { device: "E1", klish: "show ip prefix-list", look: "Compare the network in the list with the network of H1, digit by digit.", shows: /permit 192\.168\.10\.0\/24/ },
+  ],
+  traceHint: "The echo request reaches H4 and H4 answers. The reply ends at REMOTE: 'no route to 192.168.1.10'.",
+  rootCause: "The prefix list ONLY-LAN on E1 permits 192.168.10.0/24. The network of H1 is 192.168.1.0/24.",
   solution: [
     {
       device: "E1",
@@ -140,7 +152,7 @@ registerMission({
     },
   ],
   explanation:
-    "Both ISP neighbours had `prefix-list ONLY-LAN out`, but the list's only entry permitted 192.168.10.0/24 — a typo. A prefix-list ends with an implicit deny, so E1 announced nothing at all; H1's pings reached H4, but REMOTE had no route back to 192.168.1.0/24. Fixing the entry makes FRR re-run the outbound policy and announce exactly the LAN, which satisfies the security rule and restores the return path.",
+    "A prefix list denies everything that it does not permit, so E1 announced nothing at all. The path to H4 worked, but no router behind the ISPs knew the way back. With the right network in the list, E1 announces only this network, as the security rule asks.",
 });
 
 registerMission({
@@ -186,7 +198,16 @@ registerMission({
       check: (c) => c.ping("H1", "192.168.4.10"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "REMOTE learns 192.168.1.0/24 from both ISPs, and H1 reaches H4.",
+  diagnostics: [
+    { device: "REMOTE", klish: "show ip bgp 192.168.1.0/24", look: "REMOTE has no route to the network of H1, so H4's replies have no way back.", shows: /Network not in table/ },
+    { device: "ISPA", klish: "show ip bgp 192.168.1.0/24", look: "The ISP has the route. Read what it says about passing it on, and the line Community.", shows: /Community: no-export/ },
+    { device: "E1", klish: "show route-map", look: "Which route map changes the routes that E1 sends to the ISPs, and what does it set?", shows: /community no-export/ },
+  ],
+  traceHint: "The echo request reaches H4 and H4 answers. The reply ends at REMOTE: 'no route to 192.168.1.10'.",
+  rootCause: "The route map TO-ISP on E1 adds the community no-export to every route that E1 announces.",
   solution: [{ device: "E1", klish: ["configure terminal", "route-map TO-ISP permit 10", "no set community", "end"], waitMs: 3000 }],
   explanation:
-    "The route-map TO-ISP tagged everything E1 announced with the well-known community NO_EXPORT. RFC 1997 says a route carrying NO_EXPORT must not be advertised outside the receiving AS, so ISPA and ISPB installed it but never passed it on to REMOTE, which had no return path to H1. Removing the `set community` (or tagging with a regular community such as 65001:100) lets the ISPs propagate the route again.",
+    "The community no-export tells the AS that receives a route not to announce it to other ASes (RFC 1997). The ISPs used the route, but did not pass it on to REMOTE. Without the community they announce it again. A community of your own, such as 65001:100, would do no harm.",
 });

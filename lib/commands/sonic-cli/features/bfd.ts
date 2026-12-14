@@ -39,8 +39,8 @@ registerModal({
   id: "bfd-enter",
   views: ["configure-view"],
   keywords: ["bfd"],
-  run({ isNo }) {
-    if (isNo) return null; // `no bfd` is not a real command; fall through.
+  run({ isNo, args }) {
+    if (isNo || args.length) return null; // `no bfd` and `bfd <word>` are not real commands; fall through.
     return { output: [], enter: subViewFrame("configure-bfd-view") };
   },
 });
@@ -168,11 +168,13 @@ registerModal({
       return out(all.length ? ["BFD Peers:", "", ...all.flatMap((s) => klishDetail(s, now))] : ["No BFD peers configured"]);
     }
     if (sub === "peer") {
-      const ip = args[2];
+      // `show bfd peer counters <ip> ...` (bfd.xml) or `show bfd peer <ip> ... counters`
+      const at = args[2]?.toLowerCase() === "counters" ? 3 : 2;
+      const ip = args[at];
       if (!ip) return null;
-      const rest = args.slice(3).map((a) => a.toLowerCase());
-      const ifIdx = rest.indexOf("interface");
-      const ifname = ifIdx >= 0 ? args[3 + ifIdx + 1] : undefined;
+      const rest = args.slice(at === 3 ? 2 : 3).map((a) => a.toLowerCase());
+      const ifIdx = args.findIndex((a) => a.toLowerCase() === "interface");
+      const ifname = ifIdx >= 0 ? args.slice(ifIdx + 1).join("").match(/^[A-Za-z]+\d+/)?.[0] : undefined;
       const found = all.filter((s) => s.peer === ip && (!ifname || s.ifname === ifname));
       if (rest.includes("counters")) return out(found.length ? found.flatMap(klishCounters) : ["No BFD peer found with specified filters"]);
       return out(found.length ? ["BFD Peers:", "", ...found.flatMap((s) => klishDetail(s, now))] : [`BFD peer ${ip} not found`]);

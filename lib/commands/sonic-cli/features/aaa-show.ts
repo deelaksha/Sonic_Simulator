@@ -100,7 +100,7 @@ function radiusShow(ctx: CommandContext): string[] {
   if (g.statistics === "enable") {
     out.push("-".repeat(57), "RADIUS Statistics", "-".repeat(57));
     const stats = peekAaaRuntime(ctx.device)?.radius ?? {};
-    for (const s of servers) if (stats[s.ip]) out.push(`Server: ${s.ip}`, ...Object.entries(stats[s.ip]).map(([k, v]) => `${k.padEnd(28)}: ${v}`));
+    for (const s of servers) if (stats[s.ip]) out.push("", `Statistics for RADIUS_SERVER address ${s.ip}`, ...Object.entries(stats[s.ip]).map(([k, v]) => `               ${k} ${v}`)); // layout of Click show radius
   }
   return out;
 }

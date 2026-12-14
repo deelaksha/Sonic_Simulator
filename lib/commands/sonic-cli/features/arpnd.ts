@@ -19,9 +19,13 @@
  *   `show` reaches enable-view handlers today; exec-mode `clear` needs the core
  *   dispatcher to consult enable-view handlers for "clear" (see report).
  */
-import { err, line } from "../../types";
+import { err, line, OutputLine } from "../../types";
 import { registerModal } from "../registry";
 import { featureState } from "../../../models/feature-state";
+import type { Device } from "../../../models/device";
+import { vrfOf } from "../../../models/vrf";
+import { normalizeIpv6 } from "../../../models/ipv6";
+import { checkLine } from "../../../sonic/grammar";
 import { ArpRuntime, ARP_RT, deleteArp, isPermanent } from "../../../protocols/arp";
 import { flushDynamicArp, nativeIf, renderShowIpArp } from "../../sonic/arpnd";
 
@@ -79,7 +83,8 @@ registerModal({
   id: "arpnd-clear",
   views: ["enable-view"],
   keywords: ["clear"],
-  run({ ctx, args }) {
+  run({ ctx, args, raw }) {
+    if (args[0]?.toLowerCase() === "ipv6" && args[1]?.toLowerCase() === "neighbors") return clearNdp(ctx.device, args.slice(2), raw);
     if (args[0]?.toLowerCase() !== "ip" || args[1]?.toLowerCase() !== "arp") return null;
     const rest = args.slice(2);
     if (rest[0]?.toLowerCase() === "interface") {
@@ -95,3 +100,25 @@ registerModal({
     return { output: [line("Dynamic ipv4 neighbors cleared successfully")] };
   },
 });
+
+/** `clear ipv6 neighbors [<ip>] [vrf <vrf>|mgmt|all] | interface <if>` (captured grammar, ipv6-neighbors). */
+function clearNdp(device: Device, args: string[], raw: string): { output: OutputLine[] } | null {
+  if (args.length && !checkLine("enable-view", raw).ok) return null;
+  let vrf: string | undefined = "default";
+  let ifn: string | undefined;
+  let ip: string | undefined;
+  if (args[0]?.toLowerCase() === "interface") {
+    ifn = nativeIf(args.slice(1));
+    if (!ifn) return { output: [err("% Error: Invalid interface")] };
+  } else {
+    const v = args.findIndex((x) => x.toLowerCase() === "vrf");
+    if (v >= 0) vrf = args[v + 1].toLowerCase() === "all" ? undefined : args[v + 1];
+    if (args[0] && v !== 0) ip = normalizeIpv6(args[0]);
+  }
+  device.ndpTable = device.ndpTable.filter((e) => {
+    const iface = device.interfaces.find((i) => i.id === e.interfaceId);
+    const hit = ifn ? iface?.name === ifn : (!vrf || vrfOf(device, iface) === vrf) && (!ip || normalizeIpv6(e.ip) === ip);
+    return !hit;
+  });
+  return { output: [line("Dynamic ipv6 neighbors cleared successfully")] };
+}

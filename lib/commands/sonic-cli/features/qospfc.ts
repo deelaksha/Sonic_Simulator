@@ -1,48 +1,51 @@
 /**
- * PFC / PFC-watchdog modal behaviour (feature "qospfc"). The KLISH grammar puts
- * this feature's config in two EXISTING views (no dedicated sub-mode):
+ * PFC and PFC watchdog in KLISH (qos_pfc.xml, qos_interface.xml; actioner
+ * sonic_cli_qos_pfc.py), written to the same state as the Click commands
+ * (lib/commands/sonic/qospfc.ts):
  *
- * configure-view (global, qos_pfc.xml):
- *   priority-flow-control watchdog polling-interval <100-3000>
- *                                            -> config pfcwd interval <n>
- *
- * configure-if-view (per physical interface, qos_interface.xml):
- *   priority-flow-control priority <dot1p>   -> config pfc priority <if> <p> on
- *   no priority-flow-control priority <dot1p>-> config pfc priority <if> <p> off
- *   priority-flow-control asymmetric         -> config pfc asymmetric <if> on
- *   no priority-flow-control asymmetric      -> config pfc asymmetric <if> off
- *
- * Delegates to the tested Click module (lib/commands/sonic/qospfc.ts); behaviour,
- * validation and warnings (e.g. the platform "asymmetric not applied" notice) are
- * NOT duplicated here — the Click command owns them.
+ * configure-view
+ *   [no] priority-flow-control watchdog polling-interval [<100-3000>]
+ *   [no] priority-flow-control watchdog counter-poll
+ * configure-if-view
+ *   [no] priority-flow-control priority <0-7, list or range>
+ *   [no] priority-flow-control asymmetric
+ *   priority-flow-control watchdog on detect-time <ms> | restore-time <ms> | action <a> | off
+ *   no priority-flow-control watchdog on | restore-time | action
  */
-import { err } from "../../types";
+import { err, line } from "../../types";
+import { pfcState, WatchdogAction } from "../../sonic/qospfc";
 import { registerModal } from "../registry";
 
-// configure-view: only the global watchdog polling-interval maps to a Click command.
+const range = (tok: string | undefined, lo: number, hi: number) => (/^\d+$/.test(tok ?? "") && Number(tok) >= lo && Number(tok) <= hi ? Number(tok) : undefined);
+const badValue = (what: string, lo: number, hi: number) => ({ output: [err(`%Error: ${what} must be in the range ${lo}..${hi}`)] });
+
 registerModal({
   id: "qospfc-global",
   views: ["configure-view"],
   keywords: ["priority-flow-control"],
-  run({ isNo, args, delegate }) {
-    if (args[0]?.toLowerCase() === "watchdog" && args[1]?.toLowerCase() === "polling-interval") {
-      // `no ... polling-interval` resets to default, which `config pfcwd interval`
-      // cannot express (it requires a value) — not ours, fall through.
-      if (isNo) return null;
-      const ms = args[2];
-      if (!ms) return { output: [err("% Watchdog polling-interval value required.")] };
-      return { output: delegate(`config pfcwd interval ${ms}`) };
+  run({ isNo, args, ctx, delegate }) {
+    if (args[0]?.toLowerCase() !== "watchdog") return null;
+    const sub = args[1]?.toLowerCase();
+    const wd = pfcState(ctx.device).pfcwd;
+    if (sub === "counter-poll") {
+      wd.counterPoll = isNo ? "disable" : "enable";
+      return { output: [] };
     }
-    return null; // e.g. `... watchdog counter-poll` — not supported by the Click module
+    if (sub !== "polling-interval") return null;
+    if (isNo) {
+      delete wd.pollInterval;
+      return { output: [] };
+    }
+    if (!args[2]) return { output: [err("% Watchdog polling-interval value required.")] };
+    return { output: delegate(`config pfcwd interval ${args[2]}`) };
   },
 });
 
-// configure-if-view: per-interface PFC priority + asymmetric.
 registerModal({
   id: "qospfc",
   views: ["configure-if-view"],
   keywords: ["priority-flow-control"],
-  run({ isNo, args, ifname, delegate }) {
+  run({ isNo, args, ctx, ifname, delegate }) {
     const name = ifname ?? "";
     const sub = args[0]?.toLowerCase();
 
@@ -51,12 +54,56 @@ registerModal({
     }
 
     if (sub === "priority") {
-      const dot1p = args[1];
-      if (!dot1p) return { output: [err("% PFC priority value (0-7) required.")] };
-      // Click validates the range/value and emits its own usage error.
-      return { output: delegate(`config pfc priority ${name} ${dot1p} ${isNo ? "off" : "on"}`) };
+      const st = pfcState(ctx.device);
+      const list = args[1] ?? (isNo ? (st.interfaces[name]?.priorities ?? []).join(",") : "");
+      if (!list) return isNo ? { output: [] } : { output: [err("% PFC priority value (0-7) required.")] };
+      const prios = list.split(",").flatMap((x) => {
+        const m = /^([0-7])-([0-7])$/.exec(x);
+        return m ? Array.from({ length: Number(m[2]) - Number(m[1]) + 1 }, (_, i) => String(Number(m[1]) + i)) : [x];
+      });
+      // Click validates the value and emits its own usage error.
+      return { output: prios.flatMap((p) => delegate(`config pfc priority ${name} ${p} ${isNo ? "off" : "on"}`)) };
     }
 
-    return null; // `... watchdog on|off|action|restore-time` map to pfcwd_if_* (not in this module)
+    if (sub !== "watchdog" || !name.startsWith("Ethernet")) return null;
+    const st = pfcState(ctx.device);
+    const ports = (st.pfcwd.ports ??= {});
+    const p = ports[name] ?? {};
+    const what = args[1]?.toLowerCase();
+    const out = [];
+    const late = (detect: number) => line(`%Warning: restore_time is less than 2*detect_time(${detect}) on the interface `);
+    if (what === "off") {
+      delete ports[name];
+      return { output: [] };
+    } else if (what === "on") {
+      if (isNo) delete p.detectionTime;
+      else {
+        const ms = range(args[3], 100, 5000);
+        if (args[2]?.toLowerCase() !== "detect-time" || args[3] === undefined) return { output: [err("%Error: Incomplete command.")] };
+        if (ms === undefined) return badValue("Detection time", 100, 5000);
+        if (p.restorationTime && p.restorationTime < 2 * ms) out.push(late(ms));
+        if (!st.interfaces[name]?.priorities?.length)
+          out.push(line("%Warning: Lossless pfc priorities not configured, PFC Watchdog is disabled for this port."), line("          PFC Watchdog should be set after configuring lossless priorities."));
+        p.detectionTime = ms;
+      }
+    } else if (what === "restore-time") {
+      if (isNo) delete p.restorationTime;
+      else {
+        const ms = range(args[2], 100, 60000);
+        if (ms === undefined) return args[2] === undefined ? { output: [err("%Error: Incomplete command.")] } : badValue("Restoration time", 100, 60000);
+        if (ms < 2 * (p.detectionTime ?? 0)) out.push(late(ms)); // the actioner prints the restoration time here
+        p.restorationTime = ms;
+      }
+    } else if (what === "action") {
+      if (isNo) delete p.action;
+      else {
+        const a = args[2]?.toLowerCase();
+        if (a !== "alert" && a !== "drop" && a !== "forward") return { output: [err("%Error: Incomplete command.")] };
+        p.action = a satisfies WatchdogAction;
+      }
+    } else return null;
+    if (Object.keys(p).length) ports[name] = p;
+    else delete ports[name];
+    return { output: out };
   },
 });

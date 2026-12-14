@@ -29,6 +29,7 @@ import { registerModal } from "../registry";
 import { subViewFrame } from "../../../sonic/grammar";
 import { featureState } from "../../../models/feature-state";
 import { isValidIpv4 } from "../../../models/ip";
+import { isLinkLocal6, isValidIpv6, slaacAddress } from "../../../models/ipv6";
 import { normalizeArea } from "../../sonic/ospf";
 import { ND_KEY, NdIfConfig, renderRaInterfaces } from "../../../protocols/radv-daemon";
 import { OSPF6_KEY, Ospf6Config, Ospf6IfParams } from "../../../protocols/ospf6-config";
@@ -59,7 +60,19 @@ registerModal({
     if (sub === "address") {
       // `ipv6 address autoconfig` is a distinct, unsupported command.
       if (args[1]?.toLowerCase() === "autoconfig") return null;
-      return { output: delegate(`config interface ipv6 ${isNo ? "del" : "add"} ${name} ${args[1] ?? ""}`) };
+      const iface = ctx.device.interfaces.find((i) => i.name === name);
+      if (isNo && !args[1]) {
+        // all of them (sonic_cli_if.py delete_phy_if_ip); the link-local is the kernel's
+        const all = (iface?.ipv6 ?? []).filter((a) => !isLinkLocal6(a.address));
+        return { output: all.flatMap((a) => delegate(`config interface ipv6 del ${name} ${a.address}/${a.prefix}`)) };
+      }
+      let addr = args[1] ?? "";
+      const [prefix, len] = addr.split("/");
+      if (!isNo && args[2]?.toLowerCase() === "eui-64" && iface && isValidIpv6(prefix)) {
+        if (len !== "64") return { output: [err("% Error: eui-64 needs a /64 prefix")] };
+        addr = `${slaacAddress(prefix, iface.mac)}/64`;
+      }
+      return { output: delegate(`config interface ipv6 ${isNo ? "del" : "add"} ${name} ${addr}`) };
     }
     if (sub === "nd") return nd(ctx.device, name, isNo, args.slice(1));
     if (sub === "ospf6") return ospf6If(ctx.device, name, isNo, args.slice(1));

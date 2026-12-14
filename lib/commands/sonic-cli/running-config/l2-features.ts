@@ -22,6 +22,7 @@ import { AclState, ruleData, AclType } from "../../../protocols/acl-rules";
 import { peekSflowState, DEFAULT_COLLECTOR_PORT } from "../../../sflow/agent";
 import { peekSnmpConfig } from "../../../protocols/snmp-config";
 import { QosState } from "../../sonic/qos";
+import type { PfcState } from "../../sonic/qospfc";
 import { CoppState } from "../../../protocols/cpu-traps";
 import { cpGet, cpList } from "../config-plane";
 import { showRunning as snmpRunning } from "../features/snmp";
@@ -133,6 +134,33 @@ registerRcSection({
     return out;
   },
   ifOrder: 150,
+});
+
+// PFC and its watchdog: rendered as they are typed (qos_pfc.xml, qos_interface.xml).
+registerRcSection({
+  id: "pfc",
+  order: 45.2,
+  keywords: [["priority-flow-control"]],
+  global(dev) {
+    const wd = peekFeatureState<PfcState>(dev, "pfc")?.pfcwd;
+    const out: string[][] = [];
+    if (wd?.pollInterval) out.push([`priority-flow-control watchdog polling-interval ${wd.pollInterval}`]);
+    if (wd?.counterPoll) out.push([`${wd.counterPoll === "disable" ? "no " : ""}priority-flow-control watchdog counter-poll`]);
+    return out;
+  },
+  iface(dev, name) {
+    const st = peekFeatureState<PfcState>(dev, "pfc");
+    const i = st?.interfaces[name];
+    const p = st?.pfcwd.ports?.[name];
+    const out: string[] = [];
+    if (i?.asymmetric) out.push(" priority-flow-control asymmetric");
+    if (i?.priorities?.length) out.push(` priority-flow-control priority ${i.priorities.join(",")}`);
+    if (p?.action) out.push(` priority-flow-control watchdog action ${p.action}`);
+    if (p?.detectionTime) out.push(` priority-flow-control watchdog on detect-time ${p.detectionTime}`);
+    if (p?.restorationTime) out.push(` priority-flow-control watchdog restore-time ${p.restorationTime}`);
+    return out;
+  },
+  ifOrder: 151,
 });
 
 // Scheduler policies (show_qos_scheduler_policy_config.j2), printed right after the

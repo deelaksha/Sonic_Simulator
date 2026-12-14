@@ -72,6 +72,6 @@ describe("sonic-cli pim (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "ip pim join-prune-interval 5").text).toContain("60-600");
+    expect(run(state, device, s, "ip pim join-prune-interval 5").text).toContain("Value out of range(");
   });
 });

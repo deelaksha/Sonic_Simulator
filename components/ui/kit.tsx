@@ -115,16 +115,22 @@ export function IconButton({ label, onClick, active, disabled, children, classNa
 }
 
 export function TabBar<T extends string>({ tabs, value, onChange, label, right }: { tabs: { id: NoInfer<T>; label: string; icon?: ReactNode; badge?: number }[]; value: T; onChange(t: T): void; label: string; right?: ReactNode }) {
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // Not scrollIntoView: that would also move the page.
+    const [box, tab] = [list.current!, list.current!.querySelector<HTMLElement>("[aria-selected=true]")];
+    if (tab) box.scrollLeft = Math.max(tab.offsetLeft - box.offsetLeft + tab.offsetWidth - box.clientWidth, Math.min(box.scrollLeft, tab.offsetLeft - box.offsetLeft));
+  }, [value]);
   return (
     <div className="flex h-9 shrink-0 items-stretch border-b border-edge bg-panel">
-      <div role="tablist" aria-label={label} className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none]">
+      <div ref={list} role="tablist" aria-label={label} className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none]">
         {tabs.map((t) => (
           <button
             key={t.id}
             role="tab"
             aria-selected={value === t.id}
             onClick={() => onChange(t.id)}
-            className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium transition-colors ${value === t.id ? "border-accent-2 text-fg" : "border-transparent text-muted hover:text-fg"}`}
+            className={`flex shrink-0 items-center gap-1.5 border-b-2 px-2 text-xs font-medium transition-colors ${value === t.id ? "border-accent-2 text-fg" : "border-transparent text-muted hover:text-fg"}`}
           >
             {t.icon}
             {t.label}
@@ -215,7 +221,7 @@ export function MenuList({ items, x, y, onClose, label }: { items: MenuItem[]; x
           >
             <span className="flex w-4 shrink-0 justify-center text-muted">{i.checked ? <Check size={14} className="text-accent-2" /> : i.icon}</span>
             <span className="flex-1">{i.label}</span>
-            {i.keys && <kbd className="pl-4 font-sans text-[10.5px] text-faint">{i.keys}</kbd>}
+            {i.keys && <kbd className="pl-4 font-sans text-[10.5px] text-muted">{i.keys}</kbd>}
           </button>
         ) : (
           <div key={n} role="separator" className="my-1 border-t border-edge" />

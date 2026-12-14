@@ -35,6 +35,7 @@ import { SimContext } from "../engine/context";
 import { IsisConfig, IsisInstance, CircuitSpec, LEVELS, Level, LevelMask, LSP_GEN_DEFAULT, METRIC_DEFAULT, PerLevel, PRIORITY_DEFAULT, isisCircuits, isisConfig, liveIsisConfig, parseNet } from "./isis-config";
 import * as w from "./isis-wire";
 import { ospfRouterId } from "./ospf-config";
+import { featureEnabled } from "./cpu-features";
 
 export const ISISD_KEY = "isisd";
 const LSP_MTU = 1497; // area lsp-mtu default
@@ -43,13 +44,15 @@ const REFRESH_MS = 900_000;
 const ZERO_AGE = 60;
 const RXMT_MS = 5000;
 const SPF_MIN_MS = 1000;
+const OVERTAKE_MS = 100;
 const TRIGGERED_IIH_MS = 50;
 const MAX_NARROW_LINK = 63;
 const MAX_NARROW_PATH = 1023;
 const MAX_WIDE_PATH = 0xfe000000;
 const NO_NODE = "0".repeat(14);
 
-export type AdjState = "Up" | "Initializing" | "Down";
+/** "Unknown": just created, as the first log line of FRR says. */
+export type AdjState = "Up" | "Initializing" | "Down" | "Unknown";
 
 export interface IsisAdj {
   sysid: string;
@@ -354,14 +357,14 @@ function fragments(tlvs: w.Tlv[], space: number): w.Tlv[][] {
 }
 
 /** Build, store and flood an LSP set of ours; fragments that are no longer needed are purged. */
-function originate(d: D, level: Level, node: string, bits: number, tlvs: w.Tlv[], seqAbove = 0): void {
+function originate(d: D, level: Level, node: string, bits: number, tlvs: w.Tlv[]): void {
   const auth = d.rt.auth[level - 1] ?? undefined;
   const authTlv = w.tlvAuth(auth);
   const frags = fragments(tlvs, LSP_MTU - w.LSP_HDR - authTlv.reduce((n, t) => n + 2 + t.v.length, 0));
   const db = d.rt.level[level - 1].lspdb;
   frags.forEach((f, i) => {
     const id = node + hex(i, 2);
-    const seq = Math.max(db[id] ? w.parseLsp(db[id].pdu).seq : 0, i === 0 ? seqAbove : 0) + 1;
+    const seq = (db[id] ? w.parseLsp(db[id].pdu).seq : 0) + 1;
     store(d, level, w.buildLsp({ level, life: MAX_AGE, id, seq, bits }, [...authTlv, ...f], auth), true);
     flood(d, level, id);
   });
@@ -478,6 +481,8 @@ function overtake(d: D, level: Level, id: string, seq: number): void {
   const auth = d.rt.auth[level - 1] ?? undefined;
   store(d, level, w.buildLsp({ level, life: MAX_AGE, id, seq: next, bits: h.bits }, [...w.tlvAuth(auth), ...tlvs], auth), true);
   flood(d, level, id);
+  // Two routers with one system ID answer each other without end: one step at a time, not all within one instant.
+  for (const c of d.rt.circuits) if (c.srm[key(level, id)]) c.srm[key(level, id)].due = d.now + OVERTAKE_MS;
 }
 
 /** Purge an LSP of ours that we no longer originate, learned from a neighbour (lsp_purge_non_exist). */
@@ -538,7 +543,7 @@ function setAdj(d: D, c: IsisCircuit, a: IsisAdj, state: AdjState, reason?: stri
 }
 
 function newAdj(d: D, sysid: string, snpa: string, level: LevelMask): IsisAdj {
-  return { sysid, snpa, level, circuitT: level, state: "Down", hold: 0, lastMs: d.now, flaps: 0, lastFlapMs: d.now, priority: 0, lanId: NO_NODE, areas: [], ips: [], threeWay: 2, disFlaps: 0, disMs: d.now };
+  return { sysid, snpa, level, circuitT: level, state: "Unknown", hold: 0, lastMs: d.now, flaps: 0, lastFlapMs: d.now, priority: 0, lanId: NO_NODE, areas: [], ips: [], threeWay: 2, disFlaps: 0, disMs: d.now };
 }
 
 const NEIGHBOR_STATE = { up: 0, init: 1, down: 2 } as const;
@@ -558,6 +563,8 @@ function threeWay(d: D, c: IsisCircuit, a: IsisAdj, t: w.ThreeWay | undefined): 
   else if (a.state === "Up") setAdj(d, c, a, "Initializing");
 }
 
+const OWN_SYSID = "it has our own system ID";
+
 /** process_hello. Returns why the hello was refused, or undefined. */
 function rxHello(d: D, c: IsisCircuit, pdu: number[], snpa: string): string | undefined {
   const { rt } = d;
@@ -572,7 +579,7 @@ function rxHello(d: D, c: IsisCircuit, pdu: number[], snpa: string): string | un
   if (!t.areas.length) return "No Area addresses TLV";
   if (!t.protocols) return "No supported protocols TLV";
   if (!w.authOk(pdu, t, c.password)) return "IIH authentication failure";
-  if (h.sysid === rt.sysid) return "Received IIH with our own sysid";
+  if (h.sysid === rt.sysid) return OWN_SYSID;
   const sameArea = t.areas.some((a) => rt.areas.includes(a));
   if (!p2p && level === 1 && !sameArea) return "Area mismatch";
   if (!c.ips.length || !t.ips.length) return "Neither IPv4 not IPv6 considered usable";
@@ -629,7 +636,7 @@ function commence(d: D, c: IsisCircuit, level: Level): void {
 
 function resign(d: D, c: IsisCircuit, level: Level): void {
   const dr = c.dr[level - 1];
-  purgeNode(d, level, dr.desig);
+  purgeNode(d, level, d.rt.sysid + hex(c.id, 2));
   Object.assign(dr, { isDis: false, desig: NO_NODE, elect: false, runDue: d.now + 2000 * c.hello[level - 1] });
   c.csnpDue[level - 1] = null;
 }
@@ -637,7 +644,7 @@ function resign(d: D, c: IsisCircuit, level: Level): void {
 /** isis_dr_elect, run before each hello once the waiting time is over. */
 function elect(d: D, c: IsisCircuit, level: Level): void {
   const dr = c.dr[level - 1];
-  const rank = (prio: number, mac: string) => prio * 2 ** 48 + parseInt(w.macHex(mac), 16);
+  const rank = (prio: number, mac: string) => hex(prio, 2) + w.macHex(mac);
   const up = upAdjs(c, level);
   const best = up.reduce<IsisAdj | undefined>((b, a) => (!b || rank(a.priority, a.snpa) > rank(b.priority, b.snpa) ? a : b), undefined);
   const self = !!best && rank(c.priority[level - 1], c.mac) > rank(best.priority, best.snpa);
@@ -781,6 +788,7 @@ function receive(d: D, c: IsisCircuit, pdu: number[], snpa: string): void {
   else if (pdu[4] <= w.PDU.P2P_IIH) {
     const why = rxHello(d, c, pdu, snpa);
     ok = !why;
+    if (why && c.refused !== why && why === OWN_SYSID) logEvent(d.device, d.now, "WARNING", "bgp#isisd", `ISIS-Adj (${rt.tag}): Received IIH with own sysid on ${c.name} - discard`);
     if (why && c.refused !== why) emit(d, "ISIS_NEIGHBOR", `IS-IS hello from ${isisName(d.device, rt, w.parseHello(pdu).sysid)} on ${c.name} ignored: ${why}`, c);
     c.refused = why;
   } else ok = w.isLsp(pdu[4]) ? rxLsp(d, c, pdu, snpa) : rxSnp(d, c, pdu);
@@ -884,11 +892,11 @@ function spf(d: D, level: Level): IsisVertex[] {
   return paths;
 }
 
-/** Prefix → cost and next hops. A prefix of our own has no next hop, and hides other paths to it (isis_route_verify_merge). */
+/** Prefix → cost and next hops; the wide-metric path wins over a narrow one. Our own prefixes have no next hop and give no route. */
 function levelRoutes(paths: IsisVertex[]): Map<string, IsisVertex> {
   const out = new Map<string, IsisVertex>();
   for (const v of paths) {
-    if (isNode(v.type) || !(v.depth === 1 || v.adjs.length)) continue;
+    if (isNode(v.type) || !v.adjs.length) continue;
     const te = v.type === VTYPE.IP_TE;
     const old = out.get(v.id);
     if (!old || te || (v.dist < old.dist && old.type !== VTYPE.IP_TE)) out.set(v.id, v);
@@ -1006,7 +1014,9 @@ function reconcile(d: D): void {
 const newLevel = (): LevelRt => ({ lspdb: {}, generated: 0, purged: 0, spfUs: 0, spfRuns: 0, paths: [] });
 
 function teardown(d: D): void {
-  for (const c of [...d.rt.circuits]) circuitDown(d, c, d.device.interfaces.some((x) => x.id === c.ifId && x.operState === "up" && x.adminState === "up"));
+  // A stopped container kills isisd (stopsignal=KILL): nobody is left to send a last hello.
+  const running = featureEnabled(d.device, "bgp");
+  for (const c of [...d.rt.circuits]) circuitDown(d, c, running && d.device.interfaces.some((x) => x.id === c.ifId && x.operState === "up" && x.adminState === "up"));
   d.rt.level = [newLevel(), newLevel()];
   installRoutes(d);
   delete d.device.config.features![ISISD_KEY];

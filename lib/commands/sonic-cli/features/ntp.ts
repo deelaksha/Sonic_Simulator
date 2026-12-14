@@ -15,12 +15,13 @@
  */
 import { err } from "../../types";
 import { registerModal } from "../registry";
+import { vrfNames } from "../../../models/vrf";
 
 registerModal({
   id: "ntp",
   views: ["configure-view"],
   keywords: ["ntp"],
-  run({ isNo, args, delegate }) {
+  run({ ctx, isNo, args, delegate }) {
     const sub = args[0]?.toLowerCase();
 
     if (sub === "server") {
@@ -40,6 +41,7 @@ registerModal({
       if (isNo) return { output: delegate("config ntp vrf del") };
       const name = args[1];
       if (!name) return { output: [err("% NTP vrf requires a name.")] };
+      if (!/^(mgmt|default)$/i.test(name) && !vrfNames(ctx.device).includes(name)) return { output: [err(`% Error: VRF ${name} does not exist`)] };
       return { output: delegate(`config ntp vrf ${name}`) };
     }
 

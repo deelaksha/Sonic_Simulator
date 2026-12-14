@@ -4,6 +4,9 @@ import { CheckCtx } from "../check";
 import { mclagRuntime } from "../../protocols/mclag-daemon";
 import { lacpRuntime } from "../../protocols/lacp-daemon";
 
+const TOPOLOGY =
+  "P1 and P2 are MCLAG peers: keepalive Ethernet2 (10.0.0.1 - 10.0.0.2), peer-link Ethernet1. S3 connects to both with PortChannel1. H1 192.168.10.11 on P1, H2 .12 on P2, H3 .13 on S3, all in VLAN 10.";
+
 const session = (c: CheckCtx) => !!mclagRuntime(c.dev("P1"))?.session && !!mclagRuntime(c.dev("P2"))?.session;
 /** S3 bundles both uplinks (one to each peer) into its PortChannel1. */
 const dualHomed = (c: CheckCtx) => ["Ethernet0", "Ethernet1"].every((m) => lacpRuntime(c.dev("S3"))?.lags.PortChannel1?.ports[m]?.enabled);
@@ -85,9 +88,17 @@ registerMission({
       check: dualHomed,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "The MCLAG session between P1 (10.0.0.1) and P2 (10.0.0.2) is up, and S3 uses both ports of PortChannel1.",
+  diagnostics: [
+    { device: "S3", klish: "show PortChannel summary", look: "One uplink is (D). Its cable is good and its link is up.", shows: /Ethernet1\(D\)/ },
+    { device: "P2", klish: "show mclag brief", look: "The session has no status. Compare Peer Address with the address of P1.", shows: /Peer Address +: 10\.0\.0\.5/ },
+  ],
+  traceHint: "Capture in the Linux shell of P2 with `sudo tcpdump -i Ethernet2 -nn`: P1 tries to open a TCP connection to port 8888 again and again, and P2 refuses it (flag R).",
+  rootCause: "The peer address on P2 is 10.0.0.5. P1 has the address 10.0.0.1.",
   solution: [{ device: "P2", klish: ["configure terminal", "mclag domain 10", "peer-ip 10.0.0.1", "end"], waitMs: 5000 }],
   explanation:
-    "P2's peer-ip pointed at 10.0.0.5, so iccpd connected to an address nobody owns and the ICCP session never came up. Without a session P2 keeps its own PortChannel MAC, S3 sees two different LACP partner systems and 802.1AX only aggregates the links that share one partner — one uplink stays out. With the correct peer address ICCP establishes, P2 adopts P1's system ID and S3 bundles both links.",
+    "P1 and P2 must talk to each other before they can act as one switch. Without the session, P2 uses its own MAC address in LACP. S3 then sees two different partners and uses only the cable to one of them. With the session up, P2 takes over the MAC address of P1, and S3 uses both cables.",
 });
 
 registerMission({
@@ -126,9 +137,17 @@ registerMission({
       check: (c) => session(c) && dualHomed(c),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1, H2 and H3 reach each other in VLAN 10.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 192.168.10.12", look: "H1 gets no ARP reply from H2. H1 is only on P1 and H2 only on P2.", shows: /Destination Host Unreachable/ },
+    { device: "P2", shell: "show vlan brief", look: "Which ports are in VLAN 10? Compare the list with P1.", shows: /^(?![\s\S]*Ethernet1 )[\s\S]*Ethernet3 / },
+  ],
+  traceHint: "The ARP request of H1 goes from P1 over the peer-link to P2 Ethernet1. P2 does not send it to H2.",
+  rootCause: "Ethernet1 on P2, the peer-link, is not in VLAN 10.",
   solution: [{ device: "P2", klish: ["configure terminal", "interface Ethernet 1", "switchport access Vlan 10", "end"], waitMs: 2000 }],
   explanation:
-    "P2's peer-link Ethernet1 had been removed from VLAN 10. ICCP runs over the separate keepalive link, so the session stayed up and S3 kept both uplinks, but no VLAN 10 frame could cross between the peers: H1↔H2 broke, and any H3 flow hashed to the peer that does not own the destination was dropped. The peer-link must carry every MCLAG VLAN so the peers can forward to orphan ports and to each other; adding it back restores those paths.",
+    "The peer-link must carry every VLAN of the MCLAG. Hosts that are connected to only one peer need it, and so does H3 when its frames arrive at the other peer. The session runs over the keepalive link, so it stayed up and did not show the fault.",
 });
 
 registerMission({
@@ -154,8 +173,18 @@ registerMission({
     },
     { id: "dual-homed", title: "S3 bundles both uplinks in PortChannel1", check: dualHomed },
   ],
+  topology: TOPOLOGY,
+  expected: "The MCLAG session between P1 (10.0.0.1) and P2 (10.0.0.2) is up, and S3 uses both ports of PortChannel1.",
+  diagnostics: [
+    { device: "S3", klish: "show PortChannel summary", look: "One uplink is (D), so half of the capacity is gone.", shows: /Ethernet1\(D\)/ },
+    { device: "P1", klish: "show mclag brief", look: "The peer-link is up, but the session has no status. The settings are right, so test the way to the peer.", shows: /Session Status +: *\n/ },
+    { device: "P1", klish: "show interface status", look: "Find the port that has the address 10.0.0.1.", shows: /Ethernet2 .* down +admin-down/ },
+  ],
+  traceHint: "Capture in the Linux shell of S3 with `sudo tcpdump -i Ethernet0 -nn -v ether proto 0x8809`, then on Ethernet1. The partner has another System address on each port.",
+  rootCause: "The keepalive port Ethernet2 on P1 is shut down.",
   solution: [{ device: "P1", klish: ["configure terminal", "interface Ethernet 2", "no shutdown", "end"], waitMs: 6000 }],
-  explanation: "",
+  explanation:
+    "The peers check each other over the keepalive link. When nothing arrives for 30 seconds, the session goes down. P2 (the standby) then goes back to its own MAC address, so S3 sees two different partners and keeps only one cable. This is the safe choice when the peers do not know the state of each other. The peer-link still carried VLAN 10, so the hosts kept their connection.",
 });
 
 registerMission({
@@ -182,6 +211,16 @@ registerMission({
     { id: "h3", title: "H3 reaches H1 and H2", check: (c) => c.ping("H3", "192.168.10.11") && c.ping("H3", "192.168.10.12") },
     { id: "healthy", title: "The MCLAG session is up and S3 uses both uplinks", check: (c) => session(c) && dualHomed(c) },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 and H2 reach each other over the peer-link between P1 and P2.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 192.168.10.12", look: "H1 gets no ARP reply from H2.", shows: /Destination Host Unreachable/ },
+    { device: "P1", klish: "show mclag brief", look: "The session is up. Look at the status of the peer-link.", shows: /Peer Link Status +: down/ },
+    { device: "P1", shell: "show interfaces status", look: "Is the port down because of the cable, or did somebody shut it down? Look at the column Admin.", shows: /Ethernet1 .* down +down/ },
+  ],
+  traceHint: "The ARP request of H1 goes from P1 only to S3. S3 does not send it to P2, because both cables belong to the same PortChannel.",
+  rootCause: "The peer-link port Ethernet1 on P1 is shut down.",
   solution: [{ device: "P1", klish: ["configure terminal", "interface Ethernet 1", "no shutdown", "end"], waitMs: 3000 }],
-  explanation: "",
+  explanation:
+    "H1 is connected only to P1 and H2 only to P2, so their frames must cross the peer-link. The session runs over another cable, the keepalive link. It stayed up, and S3 kept both uplinks. This is dangerous, because S3 may send a frame to the peer that cannot reach the destination. In a real network, build the peer-link from at least two cables.",
 });

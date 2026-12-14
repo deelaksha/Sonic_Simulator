@@ -17,6 +17,27 @@ export function packetKey(f: Frame): string {
   return `frame|${f.id}`;
 }
 
+/** A packet and its answers: the same addresses, ports and numbers, whatever the direction. */
+function conversation(f: Frame): string {
+  const p = f.tcp ?? f.udp;
+  const ends = (a: string, b: string) => [a, b].sort().join("|");
+  if (f.arp) return `arp|${ends(f.arp.senderIp, f.arp.targetIp)}`;
+  const ip = f.ipv4 ?? f.ipv6;
+  if (!ip) return packetKey(f);
+  if (p) return `${f.tcp ? "tcp" : "udp"}|${ends(`${ip.srcIp} ${p.srcPort}`, `${ip.dstIp} ${p.dstPort}`)}`;
+  const echo = f.icmp ?? (f.icmp6?.type.startsWith("echo") ? f.icmp6 : undefined);
+  return echo ? `icmp|${ends(ip.srcIp, ip.dstIp)}|${echo.identifier}|${echo.sequence}` : packetKey(f);
+}
+
+/** The trace a packet belongs to: named after its first packet, with all its packets in order. */
+export function traceOf(events: readonly SimEvent[], key: string): { id: string; packets: string[] } {
+  const sent = events.filter((e) => e.type === "FRAME_SENT" && e.frame);
+  const one = sent.find((e) => packetKey(e.frame!) === key);
+  const name = one && conversation((one.clear ?? one.frame)!);
+  const packets = [...new Set(sent.filter((e) => conversation((e.clear ?? e.frame)!) === name).map((e) => packetKey(e.frame!)))];
+  return { id: `T-${packets[0] ?? key}`, packets };
+}
+
 export interface HeaderChange {
   layer: string;
   field: string;

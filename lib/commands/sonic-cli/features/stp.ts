@@ -100,7 +100,7 @@ registerModal({
         const m = MODE_MAP[(args[1] ?? "").toLowerCase()];
         if (!m) return { output: [err("% mode must be one of pvst|rapid-pvst|mst")] };
         cpSet(dev, "stp", "mode", m);
-        return { output: [] };
+        return { output: m === "mst" ? [muted("(simulator) saved, but MSTP is not simulated: the switch keeps one spanning tree per VLAN")] : [] };
       }
       case "forward-time":
         return scalar("forward_delay", 4, 30);

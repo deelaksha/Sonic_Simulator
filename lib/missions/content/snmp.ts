@@ -7,6 +7,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "NMS 192.168.100.250 in the management network with S1 192.168.100.1, S2 .2 and S3 .3. The switches also form a routed triangle.";
+
 const get = (c: CheckCtx, community: string, ip: string, oid: string) => c.shell("NMS", `snmpget -v2c -c ${community} ${ip} ${oid}`);
 /** snmptrapd's log holds a linkDown/linkUp trap sent from this agent address. */
 const linkTrapFrom = (c: CheckCtx, ip: string) =>
@@ -102,9 +105,17 @@ registerMission({
       check: (c) => /STRING: S1/.test(get(c, "public", "192.168.100.1", "sysName.0")) && /STRING: S3/.test(get(c, "public", "192.168.100.3", "sysName.0")),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "The NMS can read S2 (192.168.100.2) with SNMP, as it reads S1 and S3.",
+  diagnostics: [
+    { device: "NMS", shell: "snmpwalk -v2c -c public 192.168.100.2 system", look: "No response. Try 192.168.100.1 to see a good answer.", shows: /Timeout: No Response/ },
+    { device: "S2", shell: "show feature status", look: "Every service of SONiC is a feature with its own container. Which one is off?", shows: /snmp +disabled/ },
+  ],
+  traceHint: "The SNMP request arrives at S2. S2 answers with the ICMP error 'dest-unreachable', because no program listens on UDP port 161.",
+  rootCause: "The feature snmp is disabled on S2, so its container does not run.",
   solution: [{ device: "S2", shell: ["exit", "show feature status", "sudo config feature state snmp enabled"], waitMs: 3000 }],
   explanation:
-    "The snmp FEATURE on S2 had been set to disabled, so featured stopped the snmp container (snmpd + sonic-snmpagent). The switch still routed and answered ping, but nothing was listening on UDP 161, so the NMS's GETs were silently discarded and timed out. The coldStart trap from S2 was missing from snmptrapd's log for the same reason. `show feature status` / `docker ps` show it. Enabling the feature starts the container again, and snmpd answers as soon as it is up.",
+    "A switch can forward packets and answer a ping while one of its services is off. Ping tests the way to the device, not the service. When the feature is enabled, SONiC starts the container again and S2 answers.",
 });
 
 registerMission({
@@ -140,6 +151,14 @@ registerMission({
       check: (c) => adminUp(c, "S3", "Ethernet0") && adminUp(c, "S3", "Ethernet1"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "When a port of S3 goes down or up, a trap arrives at the NMS (192.168.100.250).",
+  diagnostics: [
+    { device: "S3", klish: "show running-configuration snmp", look: "To which address does S3 send its traps?", shows: /host 192\.168\.100\.25 / },
+    { device: "S1", klish: "show running-configuration snmp", look: "Compare it with a switch whose traps arrive." },
+  ],
+  traceHint: "Capture in the Linux shell of S3 with `sudo tcpdump -i eth0 -nn`, then shut down a port of S3. S3 asks with ARP for 192.168.100.25 and gets no answer.",
+  rootCause: "S3 sends its traps to 192.168.100.25. The NMS has the address 192.168.100.250.",
   solution: [
     {
       device: "S3",
@@ -150,5 +169,5 @@ registerMission({
     { device: "S3", klish: ["configure terminal", "interface Ethernet 0", "no shutdown", "end"], waitMs: 2000 },
   ],
   explanation:
-    "S3's trap destination had a typo: 192.168.100.25 instead of the NMS at .250. Polling still worked, because GETs go NMS → agent, but notifications go to the configured trap sinks only (snmpd.conf trap2sink). Every linkDown/linkUp from S3 went to an address nobody listens on, and UDP traps get no acknowledgement, so nothing on S3 complains. `show running-configuration snmp` on S3 next to S1 shows the difference. With the right host, the next port flap reaches snmptrapd.",
+    "Reading values and traps go in opposite directions. The NMS asks the switch, so reading worked. Traps are sent by the switch itself to the configured address. They go over UDP and nobody confirms them, so a lost trap leaves no sign on S3. The old traps are gone: only a new event shows that the repair works.",
 });

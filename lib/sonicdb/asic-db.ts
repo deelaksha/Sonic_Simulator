@@ -29,7 +29,12 @@ import { PollType, countersDb, neverPolled, pollConfig } from "../protocols/flex
 import { fibRoutes } from "./appl-state-db";
 import { projectQosCounters } from "./qos-copp-db";
 import { projectMacsecAsic, projectMacsecCounters } from "./macsec-db";
+import { projectSrv6Asic, projectSrv6Counters } from "./srv6-db";
+import { peekFeatureState } from "../models/feature-state";
+import { pauseOf } from "../protocols/pfc";
+import type { PfcCounters } from "../protocols/qos-model";
 import { portDiscards } from "../control/drops";
+import { peekAaaRuntime } from "../protocols/aaa/client";
 
 const T = {
   PORT: 0x1,
@@ -220,6 +225,10 @@ export function projectAsicDb(d: Device): Tables {
       route(vrf, dest, { SAI_ROUTE_ENTRY_ATTR_NEXT_HOP_ID: go });
     }
   }
+  projectSrv6Asic(d, t, [...fibRoutes(d), ...fibRoutes(d, d.routingTable6 ?? [])], (vrf) => vrOid.get(vrf) ?? vrOid.get("default")!, SWITCH_OID, (iface, ip) => {
+    const rif = rifOid.get(d.interfaces.find((i) => i.name === iface)?.id ?? "");
+    return rif && nextHop(ip, rif);
+  });
   // ip2me: every local address is a /32 trapped to the CPU port (intfsorch addIp2MeRoute)
   for (const i of d.interfaces) {
     if (i.management) continue;
@@ -228,6 +237,17 @@ export function projectAsicDb(d: Device): Tables {
   }
   projectMacsecAsic(d, t, portOid);
   return t;
+}
+
+function pfcStats(d: Device, port: string): Row {
+  const c = peekFeatureState<PfcCounters>(d, "qos-pfc")?.[port];
+  const row: Row = {};
+  for (let p = 0; p < 8; p++) {
+    row[`SAI_PORT_STAT_PFC_${p}_RX_PKTS`] = String(Math.floor(c?.rx[p] ?? 0));
+    row[`SAI_PORT_STAT_PFC_${p}_TX_PKTS`] = String(Math.floor(c?.tx[p] ?? 0));
+    row[`SAI_PORT_STAT_PFC_${p}_RX_PAUSE_DURATION_US`] = String(pauseOf(d, port, p)?.us ?? 0);
+  }
+  return row;
 }
 
 export function projectCountersDb(chip: Device): Tables {
@@ -258,10 +278,12 @@ export function projectCountersDb(chip: Device): Tables {
       SAI_PORT_STAT_IF_OUT_MULTICAST_PKTS: String(outM),
       SAI_PORT_STAT_IF_OUT_DISCARDS: String(disc.tx),
       SAI_PORT_STAT_IF_OUT_ERRORS: "0",
+      ...pfcStats(d, p.name),
     });
   }
   if (Object.keys(map).length) put(t, "COUNTERS_PORT_NAME_MAP", "", map);
   projectMacsecCounters(d, t);
+  projectSrv6Counters(chip, t);
   for (const [ip, s] of Object.entries(peekAaaRuntime(d)?.radius ?? {})) put(t, "RADIUS_SERVER_STATS", ip, Object.fromEntries(Object.entries(s).map(([k, v]) => [k, String(v)])));
   projectQosCounters(d, t); // queue + trap flow counters: ./qos-copp-db.ts
   return t;
@@ -278,6 +300,7 @@ const FLEX_GROUPS: [string, PollType, "READ" | "READ_AND_CLEAR"][] = [
   ["PORT_BUFFER_DROP_STAT", "port-buffer-drop", "READ"],
   ["RIF_STAT_COUNTER", "rif", "READ"],
   ["HOSTIF_TRAP_FLOW_COUNTER", "flowcnt-trap", "READ"],
+  ["SRV6_STAT_COUNTER", "srv6", "READ"],
 ];
 
 /** FLEX_COUNTER_DB: the port-stat polling group and one entry per port (flex_counter_manager). */

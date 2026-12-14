@@ -68,7 +68,7 @@ describe("sonic-cli ssh (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "ip ssh max-auth-retries 99").text).toContain("must be an integer 0-10");
+    expect(run(state, device, s, "ip ssh max-auth-retries 99").text).toContain("Value out of range(");
     expect(run(state, device, s, "ip ssh permit-root-login yes").text).toContain("must be true|false");
   });
 });

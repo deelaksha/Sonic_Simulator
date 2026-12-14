@@ -29,6 +29,10 @@ import { MODAL_HANDLERS, registerModal } from "../registry";
 import { peekFeatureState } from "../../../models/feature-state";
 import type { QosMap, QosState } from "../../sonic/qos";
 import type { PfcState } from "../../sonic/qospfc";
+import { pfcwdQueues } from "../../../protocols/pfcwd";
+import { countersDb } from "../../../protocols/flex-counters";
+import type { PfcCounters } from "../../../protocols/qos-model";
+import type { Device } from "../../../models/device";
 import { ifArg, incomplete, lines, noAction } from "./klish-show-util";
 
 const RULE = "-".repeat(28);
@@ -109,12 +113,11 @@ function showIntf(ctx: CommandContext, port: string, physical: boolean): string[
     if (pi.priorities?.length) out.push(`    pfc-priority  : ${[...pi.priorities].sort((x, y) => x - y).join(",")}`);
   }
   // show_port_pfc_watchdog (sonic_cli_qos_pfc.py:852-888): defaults off / N/A / 0 / 0.
-  const wd = pfc?.pfcwd;
-  const armed = !!wd?.started && (!wd.ports || wd.ports.includes("all") || wd.ports.includes(port));
-  const det = armed && wd!.detectionTime !== undefined ? String(wd!.detectionTime) : "0";
-  const rest = armed && wd!.restorationTime !== undefined ? String(wd!.restorationTime) : "0";
-  const status = armed && det !== "0" && !!pi?.priorities?.length ? "on" : "off";
-  const action = armed && det !== "0" ? wd!.action ?? "drop" : "N/A";
+  const wd = pfc?.pfcwd.ports?.[port];
+  const det = String(wd?.detectionTime ?? 0);
+  const rest = String(wd?.restorationTime ?? 0);
+  const status = det !== "0" && !!pi?.priorities?.length ? "on" : "off";
+  const action = wd?.action ?? (det !== "0" ? "drop" : "N/A");
   out.push(
     "          PFC Watchdog",
     `${"            Status".padEnd(30)}: ${status}`,
@@ -129,12 +132,20 @@ function showIntf(ctx: CommandContext, port: string, physical: boolean): string[
 const PFC_HDR = "Interface              PFC0           PFC1           PFC2           PFC3           PFC4           PFC5           PFC6           PFC7";
 const PFC_RULE = "------------   ------------  -------------  -------------  -------------  -------------  -------------  -------------  -------------";
 
-function pfcStats(port: string): string[] {
-  const row = `${port.padEnd(12)}${" ".concat("0".padStart(14)).repeat(8)}`;
-  return ["", " ", "Flow Control frames received", PFC_HDR, PFC_RULE, row, " ", "Flow Control frames transmitted", PFC_HDR, PFC_RULE, row, " "];
+function pfcStats(d: Device, port: string): string[] {
+  const c = peekFeatureState<PfcCounters>(countersDb(d), "qos-pfc")?.[port];
+  const row = (n: number[] = Array(8).fill(0)) => `${port.padEnd(12)}${n.map((x) => ` ${String(Math.floor(x)).padStart(14)}`).join("")}`;
+  return ["", " ", "Flow Control frames received", PFC_HDR, PFC_RULE, row(c?.rx), " ", "Flow Control frames transmitted", PFC_HDR, PFC_RULE, row(c?.tx), " "];
 }
 
-function pfcQueueStats(): string[] {
+/** show_qos_interface_pfc_queue_statistics.j2: every queue of the port. */
+function pfcQueueStats(d: Device, port: string): string[] {
+  const rows = Array.from({ length: 8 }, (_, q) => {
+    const e = pfcwdQueues(d).find((x) => x.port === port && x.q === q);
+    const n = e ? [e.total.tx, e.total.txDrop, e.total.rx, e.total.rxDrop, e.last.tx, e.last.txDrop, e.last.rx, e.last.rxDrop] : Array<number>(8).fill(0);
+    const status = e?.stormed ? "stormed" : e?.armed ? "operational" : "N/A";
+    return `${port.padEnd(11)} ${String(q).padStart(5)} ${status.padStart(12)} ${String(e?.detected ?? 0).padStart(9)} ${String(e?.restored ?? 0).padStart(9)} ${n.map((x) => String(x).padStart(13)).join(" ")}`;
+  });
   return [
     "",
     " ",
@@ -142,7 +153,7 @@ function pfcQueueStats(): string[] {
     "                                      Storms                Transmitted                  Received                    TX Last                     RX Last",
     "Interface   Queue       Status  Detected  Restored        OK           Drop           OK           Drop           OK           Drop           OK           Drop",
     "----------- ----- ------------  --------  --------  ------------  ------------  ------------  ------------  ------------  ------------  ------------  ------------",
-    "N/A".padStart(10).repeat(10),
+    ...rows,
     " ",
   ];
 }
@@ -175,9 +186,9 @@ registerModal({
     const rest = a.slice(2 + p.used);
     if (!port.startsWith("Ethernet")) return rest.length ? null : lines(showIntf(ctx, port, false));
     if (rest.length === 0) return lines(showIntf(ctx, port, true));
-    if (rest[0] === "priority-flow-control" && rest[1] === "statistics") return lines(pfcStats(port));
+    if (rest[0] === "priority-flow-control" && rest[1] === "statistics") return lines(pfcStats(ctx.device, port));
     if (rest[0] === "queue" && rest[1] !== undefined) {
-      if (rest[2] === "priority-flow-control") return lines(pfcQueueStats());
+      if (rest[2] === "priority-flow-control") return lines(pfcQueueStats(ctx.device, port));
       const wred = qos(ctx)?.interfaces[port]?.wredPolicy ?? "";
       const qs = rest[1] === "all" ? ["0", "1", "2", "3", "4", "5", "6", "7"] : [rest[1]];
       return lines(qs.flatMap((q) => [`interface queue ${q} config:`, `    WRED profile: ${wred}`]));

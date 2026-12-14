@@ -21,7 +21,7 @@
  * exist only to toggle nht). The physical, SVI, LAG and Loopback (vrf.xml:492-499)
  * if-views are served; sub-interface / range views are not.
  */
-import { err, muted } from "../../types";
+import { err } from "../../types";
 import { registerModal } from "../registry";
 
 registerModal({
@@ -35,10 +35,8 @@ registerModal({
     if (view === "configure-view") {
       const name = args[1];
       if (!name) return { output: [err("% VRF name required.")] };
-      // `ip vrf <name> nht resolve-via-default` has no Click equivalent.
-      if (args[2]) {
-        return { output: [muted(`(ip vrf ${name} ${args.slice(2).join(" ")}: nht resolve-via-default is not modelled in this lab)`)] };
-      }
+      // `ip vrf <name> nht resolve-via-default` is not simulated; the dispatcher says so.
+      if (args[2] || name.length > 15) return null; // VRF_NAME ptype
       return { output: delegate(`config vrf ${isNo ? "del" : "add"} ${name}`) };
     }
 

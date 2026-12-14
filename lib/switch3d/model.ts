@@ -134,9 +134,6 @@ export function portViews(d: Device, net: NetworkState): PortView[] {
   });
 }
 
-/** Total frames seen on a port — the activity LED blinks when this changes. */
-export const activityOf = (s: InterfaceStats): number => s.rxFrames + s.txFrames;
-
 export interface CpuView {
   /** CPU queues the hostif traps land in (CoPP): queue → counters. */
   queues: { queue: string; pkts: number; bytes: number; dropPkts: number }[];

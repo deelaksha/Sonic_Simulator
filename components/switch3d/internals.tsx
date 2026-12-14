@@ -4,9 +4,11 @@
  *   switch  ports → switching ASIC (forwards in hardware) — PCIe → CPU (control plane only)
  *   router  ports → route processor: the CPU forwards in software and runs the protocols
  *   pc/srv  ports → NIC — PCIe → CPU running the OS network stack and applications
- * Dots run along a trace whenever that path's real counters changed in the last tick.
+ * Dots run along a trace whenever that path's real counters changed, the way the frames went.
+ * Every part can be clicked: lib/switch3d/board.ts has what the device holds there.
  */
 import { ChassisKind, CpuView, PacketHop, PortView, fmtBps } from "@/lib/switch3d/model";
+import type { PartId } from "@/lib/switch3d/board";
 import { PacketOnPath } from "./packetPlayer";
 
 /** The current hop as seen by this device: which port, in or out, and whether the CPU is an end. */
@@ -17,6 +19,26 @@ export interface DevicePacket {
   cpu: boolean;
   ms: number;
   animKey: string;
+}
+
+/** Which way frames crossed each port since the last beat. */
+export type PortFlow = Map<string, "in" | "out">;
+
+function Part({ id, label, part, onPart, children }: { id: PartId; label: string; part?: PartId; onPart(p: PartId): void; children: React.ReactNode }) {
+  return (
+    <g
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      aria-pressed={part === id}
+      data-part={id}
+      className={`sw-part ${part === id ? "on" : ""}`}
+      onClick={() => onPart(id)}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onPart(id))}
+    >
+      {children}
+    </g>
+  );
 }
 
 interface Chip {
@@ -51,7 +73,10 @@ export function Internals(props: {
   W: number;
   D: number;
   ports: PortView[];
-  active: Set<string>;
+  flow: PortFlow;
+  beat: number;
+  part?: PartId;
+  onPart(p: PartId): void;
   cpuActive: boolean;
   cpu?: CpuView;
   mgmtActive: boolean;
@@ -60,17 +85,18 @@ export function Internals(props: {
   sel?: string;
   packet?: DevicePacket;
 }) {
-  const { kind, W, D, ports, active, sel } = props;
+  const { kind, W, D, ports, flow, beat, sel, part, onPart } = props;
   const spec = CHIPS[kind];
   const host = kind === "pc" || kind === "server";
   const x0 = host ? W * 0.45 : 330;
   const x1 = W - 90;
   const px = (i: number) => (ports.length > 1 ? x0 + (i * (x1 - x0)) / (ports.length - 1) : (x0 + x1) / 2);
-  const fwd = host ? { x: W * 0.5, y: D * 0.5, w: 200, h: 70 } : { x: W * 0.52, y: D * 0.42, w: kind === "router" ? 300 : 240, h: 110 };
+  const fwd = host ? { x: W * 0.5, y: D * 0.5, w: 200, h: 92 } : { x: W * 0.52, y: D * 0.42, w: kind === "router" ? 300 : 240, h: 116 };
   const cpuBox = { x: 100, y: 70, w: 230, h: 96 };
   const fx = fwd.x + fwd.w / 2;
   const trace = (i: number) => `M ${px(i)} ${D - 20} C ${px(i)} ${D - 90}, ${fx} ${fwd.y + fwd.h + 60}, ${fx} ${fwd.y + fwd.h}`;
   const pcie = `M ${fwd.x} ${fwd.y + 40} C ${fwd.x - 120} ${fwd.y + 40}, ${cpuBox.x + cpuBox.w + 80} ${cpuBox.y + 50}, ${cpuBox.x + cpuBox.w} ${cpuBox.y + 50}`;
+  const macs = kind === "router" ? { x: x0 - 24, y: D - 104, w: x1 - x0 + 48 } : { x: fwd.x + 8, y: fwd.y + fwd.h - 22, w: fwd.w - 16 };
   const mgmtX = 215;
   const mgmtPath = `M ${mgmtX} ${D - 20} L ${mgmtX} ${cpuBox.y + cpuBox.h}`;
   const fans = kind === "pc" ? 1 : 4;
@@ -113,9 +139,9 @@ export function Internals(props: {
       {ports.map((p, i) => (
         <g key={p.id}>
           <path d={trace(i)} className={`sw-trace ${p.oper === "up" ? "up" : ""} ${sel === p.id ? "sel" : ""}`} />
-          {active.has(p.id) && (
-            <circle r="4" className="sw-dot">
-              <animateMotion dur="0.6s" repeatCount="1" path={trace(i)} keyPoints={i % 2 ? "0;1" : "1;0"} keyTimes="0;1" />
+          {flow.has(p.id) && (
+            <circle r="4" className="sw-dot" key={beat}>
+              <animateMotion dur="0.6s" repeatCount="1" fill="freeze" path={trace(i)} keyPoints={flow.get(p.id) === "in" ? "0;1" : "1;0"} keyTimes="0;1" />
             </circle>
           )}
           <rect x={px(i) - 13} y={D - 22} width="26" height="16" rx="2" fill={p.oper === "up" ? "#94a3b8" : "#4b5563"} />
@@ -127,15 +153,31 @@ export function Internals(props: {
           </text>
         </g>
       ))}
-      <rect x={fwd.x} y={fwd.y} width={fwd.w} height={fwd.h} rx="6" fill="#1b1f27" stroke={spec.fwd.color} strokeWidth="1.5" />
-      <text x={fx} y={fwd.y + 20} textAnchor="middle" className="sw-t big">
-        {spec.fwd.title}
-      </text>
-      {spec.fwd.lines.map((l, i) => (
-        <text key={i} x={fx} y={fwd.y + 42 + i * 18} textAnchor="middle" className="sw-t">
-          {l}
+      <Part id={host ? "mac" : "fwd"} label={spec.fwd.title} part={part} onPart={onPart}>
+        <rect x={fwd.x} y={fwd.y} width={fwd.w} height={fwd.h} rx="6" fill="#1b1f27" stroke={spec.fwd.color} strokeWidth="1.5" />
+        <text x={fx} y={fwd.y + 20} textAnchor="middle" className="sw-t big">
+          {spec.fwd.title}
         </text>
-      ))}
+        {spec.fwd.lines.map((l, i) => (
+          <text key={i} x={fx} y={fwd.y + 40 + i * 16} textAnchor="middle" className="sw-t">
+            {l}
+          </text>
+        ))}
+      </Part>
+      {!host && (
+        <Part id="mac" label="MACs" part={part} onPart={onPart}>
+          <rect x={macs.x} y={macs.y} width={macs.w} height="17" rx="2" fill="#0f2a3a" stroke="#38bdf8" strokeOpacity="0.6" />
+          <text x={macs.x + macs.w / 2} y={macs.y + 12} textAnchor="middle" className="sw-t">
+            MACs
+          </text>
+        </Part>
+      )}
+      <Part id="phy" label="PHYs" part={part} onPart={onPart}>
+        <rect x={x0 - 24} y={D - 80} width={x1 - x0 + 48} height="17" rx="2" fill="#2a2138" stroke="#c084fc" strokeOpacity="0.7" />
+        <text x={(x0 + x1) / 2} y={D - 68} textAnchor="middle" className="sw-t">
+          PHYs
+        </text>
+      </Part>
       {spec.cpu && (
         <>
           <path d={pcie} className={`sw-trace pcie ${props.cpuActive ? "hot" : ""}`} />
@@ -147,22 +189,36 @@ export function Internals(props: {
           <text x={host ? cpuBox.x + cpuBox.w / 2 : (fwd.x + cpuBox.x + cpuBox.w) / 2} y={host ? cpuBox.y + cpuBox.h + 68 : fwd.y + 18} textAnchor="middle" className="sw-t">
             {spec.link}
           </text>
-          <rect x={cpuBox.x} y={cpuBox.y} width={cpuBox.w} height={cpuBox.h} rx="6" fill="#1b1f27" stroke={spec.cpu.color} strokeWidth="1.5" />
-          <text x={cpuBox.x + cpuBox.w / 2} y={cpuBox.y + 20} textAnchor="middle" className="sw-t big">
-            {spec.cpu.title}
-          </text>
-          {[...spec.cpu.lines, ...(cpuStats ? [cpuStats] : [])].map((l, i) => (
-            <text key={i} x={cpuBox.x + cpuBox.w / 2} y={cpuBox.y + 42 + i * 18} textAnchor="middle" className="sw-t">
-              {l}
+          <Part id="cpu" label={spec.cpu.title} part={part} onPart={onPart}>
+            <rect x={cpuBox.x} y={cpuBox.y} width={cpuBox.w} height={cpuBox.h} rx="6" fill="#1b1f27" stroke={spec.cpu.color} strokeWidth="1.5" />
+            <text x={cpuBox.x + cpuBox.w / 2} y={cpuBox.y + 20} textAnchor="middle" className="sw-t big">
+              {spec.cpu.title}
             </text>
-          ))}
-          {[0, 1].map((i) => (
-            <rect key={i} x={cpuBox.x + 10 + i * 90} y={cpuBox.y + cpuBox.h + 16} width="80" height="14" rx="2" fill="#2a2f38" stroke="#475161" />
-          ))}
-          <text x={cpuBox.x + cpuBox.w / 2} y={cpuBox.y + cpuBox.h + 48} textAnchor="middle" className="sw-t dim">
-            DRAM
-          </text>
+            {[...spec.cpu.lines, ...(cpuStats ? [cpuStats] : [])].map((l, i) => (
+              <text key={i} x={cpuBox.x + cpuBox.w / 2} y={cpuBox.y + 42 + i * 18} textAnchor="middle" className="sw-t">
+                {l}
+              </text>
+            ))}
+          </Part>
         </>
+      )}
+      <Part id="ram" label="Memory (RAM)" part={part} onPart={onPart}>
+        <rect x={cpuBox.x} y={cpuBox.y + cpuBox.h + 18} width="102" height="44" rx="3" fill="#1b1f27" stroke="#475161" />
+        {[0, 1, 2, 3].map((i) => (
+          <rect key={i} x={cpuBox.x + 8 + i * 22} y={cpuBox.y + cpuBox.h + 24} width="18" height="12" rx="1" fill="#2f3743" />
+        ))}
+        <text x={cpuBox.x + 51} y={cpuBox.y + cpuBox.h + 54} textAnchor="middle" className="sw-t">
+          RAM
+        </text>
+      </Part>
+      {kind === "switch" && (
+        <Part id="ssd" label="Storage (SSD)" part={part} onPart={onPart}>
+          <rect x={cpuBox.x + 128} y={cpuBox.y + cpuBox.h + 18} width="102" height="44" rx="3" fill="#1b1f27" stroke="#475161" />
+          <rect x={cpuBox.x + 136} y={cpuBox.y + cpuBox.h + 24} width="60" height="12" rx="1" fill="#2f3743" />
+          <text x={cpuBox.x + 179} y={cpuBox.y + cpuBox.h + 54} textAnchor="middle" className="sw-t">
+            SSD
+          </text>
+        </Part>
       )}
       {props.hasMgmt && spec.cpu && (
         <>
@@ -172,10 +228,12 @@ export function Internals(props: {
               <animateMotion dur="0.6s" repeatCount="1" path={mgmtPath} />
             </circle>
           )}
-          <rect x={mgmtX - 13} y={D - 22} width="26" height="16" rx="2" fill="#94a3b8" />
-          <text x={mgmtX} y={D - 28} textAnchor="middle" className="sw-t">
-            eth0 (mgmt → CPU)
-          </text>
+          <Part id="mgmt" label="Management port" part={part} onPart={onPart}>
+            <rect x={mgmtX - 13} y={D - 22} width="26" height="16" rx="2" fill="#94a3b8" />
+            <text x={mgmtX} y={D - 28} textAnchor="middle" className="sw-t">
+              eth0 (mgmt → CPU)
+            </text>
+          </Part>
         </>
       )}
       {pk && pkPath && <PacketOnPath hop={pk.hop} path={pkPath} forward={pk.dir === "in"} ms={pk.ms} animKey={pk.animKey} />}
@@ -184,8 +242,8 @@ export function Internals(props: {
 }
 
 /** Inside the ISP handoff: optics → SoC → LAN, and the fiber out to the (simulated) internet. */
-export function InternetInternals({ W, D, ports, active, packet }: { W: number; D: number; ports: PortView[]; active: Set<string>; packet?: DevicePacket }) {
-  const busy = ports.some((p) => active.has(p.id));
+export function InternetInternals({ W, D, ports, flow, beat, packet }: { W: number; D: number; ports: PortView[]; flow: PortFlow; beat: number; packet?: DevicePacket }) {
+  const busy = flow.size > 0;
   const soc = { x: W * 0.45, y: D * 0.55, w: 170, h: 60 };
   const optics = { x: 70, y: D * 0.55, w: 120, h: 60 };
   const px = (i: number) => (ports.length > 1 ? W * 0.55 + (i * W * 0.3) / (ports.length - 1) : W * 0.7);
@@ -232,9 +290,9 @@ export function InternetInternals({ W, D, ports, active, packet }: { W: number; 
       {ports.map((p, i) => (
         <g key={p.id}>
           <path d={lan(i)} className={`sw-trace ${p.oper === "up" ? "up" : ""}`} />
-          {active.has(p.id) && (
-            <circle r="4" className="sw-dot">
-              <animateMotion dur="0.6s" repeatCount="1" path={lan(i)} />
+          {flow.has(p.id) && (
+            <circle r="4" className="sw-dot" key={beat}>
+              <animateMotion dur="0.6s" repeatCount="1" fill="freeze" path={lan(i)} keyPoints={flow.get(p.id) === "in" ? "0;1" : "1;0"} keyTimes="0;1" />
             </circle>
           )}
           <rect x={px(i) - 13} y={D - 22} width="26" height="16" rx="2" fill={p.oper === "up" ? "#94a3b8" : "#4b5563"} />

@@ -27,6 +27,7 @@ import { isExtraLocalIp6, isExtraLocalMac } from "../control/hooks";
 import { frameToBytes, inetChecksum } from "../sflow/wire";
 import { buildFrame, DOT1Q_BYTES, ETH_HEADER_BYTES } from "./ethernet";
 import { l3Length } from "./fragment";
+import { srv6Output } from "./srv6";
 
 export const IPV6_HEADER_BYTES = 40;
 export const ICMP6_HEADER_BYTES = 8;
@@ -352,11 +353,13 @@ export interface Ip6OutputOpts {
   forwarded?: boolean;
   /** Identity of the transit packet (FrameMeta.packetId), kept across the hop. */
   packetId?: string;
+  /** The outer packet of an SRv6 tunnel: not encapsulated again. */
+  underlay?: boolean;
 }
 
 export interface Ip6OutputResult {
   ok: boolean;
-  reason?: "no-route" | "no-egress" | "ndp-failed" | "too-big";
+  reason?: "no-route" | "no-egress" | "ndp-failed" | "too-big" | "srv6";
   /** "too-big": the MTU the packet does not fit. */
   mtu?: number;
 }
@@ -389,7 +392,7 @@ export function ip6Output(ctx: SimContext, device: Device, opts: Ip6OutputOpts):
     ctx.loopback(device.id, at.id, ip6Frame(opts, at.mac, at.mac));
     return { ok: true };
   }
-  const match = longestPrefixMatch6(device.routingTable6 ?? [], opts.dstIp, opts.vrf);
+  const match = longestPrefixMatch6((device.routingTable6 ?? []).filter((r) => !opts.underlay || !r.srv6), opts.dstIp, opts.vrf);
   const egress = match ? findInterface(device, match.route.interfaceId) : undefined;
   ctx.emit({
     type: "ROUTE_LOOKUP",
@@ -401,6 +404,7 @@ export function ip6Output(ctx: SimContext, device: Device, opts: Ip6OutputOpts):
     osiLayers: [3],
   });
   if (!match) return { ok: false, reason: "no-route" };
+  if (match.route.srv6) return srv6Output(ctx, device, match.route.srv6.segments, ip6Frame(opts, NULL_MAC, NULL_MAC), !!opts.forwarded);
   if (!egress) return { ok: false, reason: "no-egress" };
 
   // Only the sender may fragment IPv6 (RFC 8200 §5), and the simulated hosts do not: too big is an error.

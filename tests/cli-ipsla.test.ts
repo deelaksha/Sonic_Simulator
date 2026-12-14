@@ -79,6 +79,6 @@ describe("sonic-cli ip sla (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "ip sla 999").text).toContain("IP SLA ID must be an integer (1-255)");
+    expect(run(state, device, s, "ip sla 999").text).toContain("Value out of range(");
   });
 });

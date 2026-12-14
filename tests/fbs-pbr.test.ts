@@ -5,6 +5,7 @@ import "../lib/labs";
 import { resetAll } from "./helpers";
 import { S, advance, byName } from "./control-helpers";
 import { bash, klish } from "./nat-helpers";
+import { classifierMatches, peekFbs } from "../lib/protocols/pbr";
 
 const port = (name: string) => byName("S1").interfaces.find((i) => i.name === name)!.id;
 /** IPv4 packets S1 sends out of each uplink while `fn` runs (ARP excluded). */
@@ -100,5 +101,66 @@ describe("FBS forwarding policy overrides the routing table", () => {
   it("show service-policy summary / Click show fbs reflect the binding", () => {
     expect(klish("S1", "show service-policy summary")).toBe("Ethernet3\n    forwarding policy PBR-LAN2 at ingress");
     expect(bash("S1", "show fbs policy PBR-LAN2")).toContain("set-ip-nexthop 10.0.13.2 priority 10");
+  });
+});
+
+describe("class-map matches of the real grammar", () => {
+  const map = (...m: string[]) => klish("S1", "configure terminal", "no class-map LAN2", "class-map LAN2 match-type fields match-all", ...m, "exit", "policy-map PBR-LAN2 type forwarding", "class LAN2 priority 10", "set ip next-hop 10.0.13.2 priority 10", "end");
+  const ping = () => uplinks(() => bash("H2", "ping -c 1 203.0.113.10"));
+  const VIA_POLICY = { e0: 0, e1: 1 };
+  const VIA_ROUTE = { e0: 1, e1: 0 };
+
+  it("DSCP and PCP names are stored as numbers, classify packets and are shown as names", () => {
+    expect(map("match dscp ef")).not.toMatch(/Error|Invalid/);
+    expect(ping()).toEqual(VIA_ROUTE); // ping sends DSCP 0
+    const st = peekFbs(byName("S1"))!;
+    const frame = S().captures.find((c) => c.frame.ipv4)!.frame;
+    const hit = (dscp: number) => classifierMatches(byName("S1"), st.classifiers.find((c) => c.name === "LAN2")!, { ...frame, ipv4: { ...frame.ipv4!, dscp } });
+    expect([hit(46), hit(0)]).toEqual([true, false]);
+    expect(klish("S1", "show class-map LAN2")).toContain("    dscp ef");
+    expect(klish("S1", "show running-configuration")).toContain(" match dscp ef");
+    map("match dscp default", "match pcp be", "match ethertype ip", "match dei 0", "match ecn non-ect");
+    expect(ping()).toEqual(VIA_POLICY);
+    map("match pcp nc");
+    expect(ping()).toEqual(VIA_ROUTE);
+  });
+
+  it("icmp-type, tcp-flags and MAC matches classify packets", () => {
+    map("match icmp-type 8", "match icmp-code 0");
+    expect(ping()).toEqual(VIA_POLICY);
+    map("match icmp-type 0");
+    expect(ping()).toEqual(VIA_ROUTE);
+    const mac = byName("H2").interfaces[0].mac;
+    map(`match source-address mac host ${mac}`);
+    expect(ping()).toEqual(VIA_POLICY);
+    map("match source-address mac host 00:AA:BB:CC:DD:EE");
+    expect(ping()).toEqual(VIA_ROUTE);
+    map("match tcp-flags syn not-ack");
+    expect(klish("S1", "show class-map LAN2")).toContain("    tcp-flags syn not-ack");
+    expect(ping()).toEqual(VIA_ROUTE);
+    const web = uplinks(() => bash("H2", "nc -v 203.0.113.10 80 hi"));
+    expect(web.e1).toBe(1); // only the SYN
+    expect(web.e0).toBeGreaterThan(0);
+  });
+
+  it("ICMPv6 and IPv6 addresses are kept, and the CLI says they never match", () => {
+    expect(map("match ip protocol icmpv6", "match source-address ipv6 2001:db8::/32", "match destination-address ipv6 host 2001:db9::1")).toMatch(/not simulated: service policies only see routed IPv4/);
+    expect(klish("S1", "show class-map LAN2")).toMatch(/ip protocol icmpv6\n    src-ipv6 2001:db8::\/32\n    dst-ipv6 host 2001:db9::1/);
+    expect(ping()).toEqual(VIA_ROUTE);
+  });
+
+  it("match-type acl: packets the access-list permits take the policy; removing the reference stops it", () => {
+    const out = klish("S1", "configure terminal", "ip access-list WEB", "seq 10 deny icmp any host 203.0.113.99", "seq 20 permit icmp any any", "exit", "no class-map LAN2", "class-map LAN2 match-type acl", "match access-group ip WEB", "exit", "policy-map PBR-LAN2 type forwarding", "class LAN2 priority 10", "set ip next-hop 10.0.13.2 priority 10", "end");
+    expect(out).not.toMatch(/Error|Invalid|\$\{/);
+    expect(ping()).toEqual(VIA_POLICY);
+    expect(uplinks(() => bash("H2", "ping -c 1 203.0.113.99"))).toEqual(VIA_ROUTE); // denied by the ACL = not classified
+    expect(klish("S1", "show class-map LAN2")).toMatch(/match-type acl\n  Description: \n  Match:\n    ip access-group WEB/);
+    expect(klish("S1", "show running-configuration")).toContain("class-map LAN2 match-type acl\n match access-group ip WEB");
+    klish("S1", "configure terminal", "class-map LAN2 match-type acl", "no match access-group", "end");
+    expect(ping()).toEqual(VIA_ROUTE);
+  });
+
+  it("a class that names a missing access-list says so", () => {
+    expect(klish("S1", "configure terminal", "class-map A1 match-type acl", "match access-group ip NOPE", "end")).toMatch(/access-list NOPE does not exist/);
   });
 });

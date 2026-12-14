@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "S1, S2 and S3 in a triangle. S1 Ethernet0 10.0.12.1 - S2 Ethernet0 10.0.12.2. S1 Ethernet1 10.0.13.1 - S3 Ethernet0 10.0.13.2. One BFD session per link.";
+
 /** FRR `show bfd peer <ip>` split into the session part and the remote-timers part. */
 const peer = (c: CheckCtx, sw: string, ip: string) => {
   const [local, remote = ""] = c.shell(sw, `show bfd peer ${ip}`).split("Remote timers:");
@@ -103,9 +106,18 @@ registerMission({
       check: (c) => allUp(c, "S2", 2),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "The BFD session between S1 (10.0.12.1) and S2 (10.0.12.2) is up.",
+  diagnostics: [
+    { device: "S1", shell: "ping -c 1 10.0.12.2", look: "The link works. Only BFD is down." },
+    { device: "S1", klish: "show bfd peer 10.0.12.2", look: "Read both lines with diagnostics. The second one is what S2 says about itself.", shows: /Remote diagnostics: administratively down/ },
+    { device: "S2", klish: "show bfd peer 10.0.12.1", look: "Look at the state of the same session on the other end.", shows: /Status: admin_down/ },
+  ],
+  traceHint: "BFD packets are not in the activity list. Capture them in the Linux shell of S1 with `sudo tcpdump -i Ethernet0 -nn -v udp port 3784`: S1 sends State Down and never Up, because S2 told it to stay down.",
+  rootCause: "The session to 10.0.12.1 is shut down in the BFD configuration of S2.",
   solution: [{ device: "S2", klish: ["configure terminal", "bfd", "peer 10.0.12.1 interface Ethernet0", "no shutdown", "end"], waitMs: 4000 }],
   explanation:
-    "S2's peer 10.0.12.1 had been administratively shut. An AdminDown session keeps telling its neighbour State AdminDown with diagnostic 7, and the neighbour must take its own session Down with diagnostic 3 'neighbor signaled session down' (RFC 5880 §6.8.6) — which S1 reported, while the link and pings were fine. `no shutdown` on S2 restarts the three-way handshake and both sides come Up within a couple of seconds.",
+    "A BFD session that is shut down tells its neighbour so (state AdminDown). The neighbour must then set its own session to Down, even if the link is good (RFC 5880). After `no shutdown` both ends start again with Down, Init and Up.",
 });
 
 registerMission({
@@ -136,9 +148,17 @@ registerMission({
       check: (c) => allUp(c, "S3", 2),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "The BFD session between S1 (10.0.13.1) and S3 (10.0.13.2) is up.",
+  diagnostics: [
+    { device: "S1", klish: "show bfd peer 10.0.13.2", look: "'Remote ID: 0' means that S1 has never received a BFD packet from S3.", shows: /Remote ID: 0\b/ },
+    { device: "S3", klish: "show bfd peers brief", look: "Compare the peer addresses of S3 with the address of S1 on this link.", shows: /10\.0\.13\.11 / },
+  ],
+  traceHint: "Capture in the Linux shell of S3 with `sudo tcpdump -i Ethernet0 -nn udp port 3784`: packets come from 10.0.13.1, and S3 sends none to it.",
+  rootCause: "S3 has a BFD session to 10.0.13.11. The address of S1 is 10.0.13.1.",
   solution: [
     { device: "S3", klish: ["configure terminal", "bfd", "no peer 10.0.13.11 interface Ethernet0", "peer 10.0.13.1 interface Ethernet0", "end"], waitMs: 4000 },
   ],
   explanation:
-    "S3 had been configured with `peer 10.0.13.11` — a typo — so it sent its BFD packets to an address nobody owns and never answered S1. A single-hop session is identified by the peer address and interface (RFC 5881 §3), and S1's packets for 10.0.13.2 matched no session on S3. With the correct peer 10.0.13.1 both ends exchange discriminators and the session moves Down → Init → Up.",
+    "Both ends must configure the address of the other. S3 sent its packets to an address that nobody has, and for the packets of S1 it had no session. With the right address both ends hear each other, and the session goes from Down to Init to Up.",
 });

@@ -9,7 +9,7 @@ import { ipv6Bytes } from "../models/ipv6";
 import { dhcpBytes, dnsBytes, ntpBytes } from "./app-bytes";
 import { ETH_FCS_BYTES } from "../protocols/ethernet";
 
-const ETHERTYPE: Record<string, number> = { IPv4: 0x0800, ARP: 0x0806, IPv6: 0x86dd };
+export const ETHERTYPE: Record<string, number> = { IPv4: 0x0800, ARP: 0x0806, IPv6: 0x86dd };
 const IPPROTO: Record<string, number> = { ICMP: 1, TCP: 6, UDP: 17, OSPF: 89 };
 const ICMP_TYPE: Record<string, number> = {
   "echo-reply": 0,

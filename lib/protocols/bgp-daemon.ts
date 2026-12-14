@@ -16,6 +16,11 @@
  *                Packets are processed through a FIFO (receive queue) so each
  *                TCP stream is handled strictly in order even though the engine
  *                delivers frames synchronously.
+ *   IPv6         a neighbor with an IPv6 address gets the same TCP over IPv6
+ *                (rawL3 only, ip6Output / registerV6Receiver). IPv4 routes on such
+ *                a session carry the interface's IPv4 address as next hop, the
+ *                router-id without one (bgp_zebra.c bgp_nexthop_set). Not
+ *                simulated: link-local and unnumbered (interface) peers.
  *
  * FSM (RFC 4271 §8; FRR bgp_fsm.c table :2440+): Idle → Connect (SYN sent) →
  * OpenSent (TCP up, OPEN sent; hold 240 s per RFC 4271 §8.2.2) → OpenConfirm (OPEN
@@ -88,13 +93,14 @@ import { NetInterface, primaryIpv4 } from "../models/interface";
 import { Frame, TcpHeader } from "../models/packet";
 import { Route, isSelectedRoute, longestPrefixMatch, longestPrefixMatch6 } from "../models/route";
 import { cidrContains, networkAddress } from "../models/ip";
-import { isLinkLocal6, networkAddress6, sameSubnet6 } from "../models/ipv6";
+import { isLinkLocal6, networkAddress6, normalizeIpv6, sameSubnet6 } from "../models/ipv6";
 import { vrfOf } from "../models/vrf";
 import { ipOutput } from "./ipv4";
+import { globalIpv6, ip6NextHeader, ip6Output, ip6Payload, ipv6Packet, pseudoChecksum6, registerV6Receiver } from "./ipv6";
 import { featureState, peekFeatureState } from "../models/feature-state";
 import { SimContext } from "../engine/context";
 import { registerDaemon } from "../control/daemon";
-import { sendIpv4, l4Payload, ownsAddress, ipv4Packet, tcpSegment } from "../control/packet";
+import { IPPROTO, sendIpv4, l4Payload, ownsAddress, ipv4Packet, tcpSegment } from "../control/packet";
 import { bfd } from "../control/bfd-api";
 import { logEvent } from "../control/syslog";
 import { BgpConfig, BgpNeighbor, BgpSummary, RedistProto, afConfig, bgpVrfNames, getBgpConfig } from "./bgp";
@@ -115,6 +121,7 @@ import {
   decodeMessages,
   describeBgpPayload,
   encodeKeepalive,
+  encodeRefresh,
   encodeNotification,
   encodeOpen,
   encodeUpdate,
@@ -217,6 +224,8 @@ export interface PeerRt {
   adjIn: Record<string, BgpPath>;
   /** Adj-RIB-Out: prefix → attribute signature last advertised. */
   adjOut: Record<string, string>;
+  /** Pending `clear bgp`. */
+  clear?: BgpClear;
   aspathLoop: number;
   /** Config fields whose change resets the session. */
   cfgSig: string;
@@ -335,6 +344,21 @@ export function bgpRouterId(device: Device, cfg: BgpConfig): string {
   return ips.reduce((a, b) => (ipInt(b) > ipInt(a) ? b : a));
 }
 
+/** `clear bgp`: reset the session, or a soft refresh of one AFI (all negotiated ones without afi). */
+export interface BgpClear {
+  mode: "hard" | "in" | "out" | "both";
+  afi?: 1 | 2;
+}
+
+/** Mark the peers `match` selects for a clear; the daemon acts on its next tick. Returns the peers. */
+export function clearBgpPeers(device: Device, vrf: string, match: (nb: BgpNeighbor, ebgp: boolean) => boolean, c: BgpClear): string[] {
+  const cfg = liveBgpConfig(device, vrf);
+  const rt = peekBgpRuntime(device, vrf);
+  const peers = (cfg?.neighbors ?? []).filter((nb) => match(nb, isEbgp(cfg!, nb))).map((nb) => nb.peer);
+  for (const peer of peers) if (rt?.peers[peer]) rt.peers[peer].clear = c;
+  return peers;
+}
+
 const isEbgp = (cfg: BgpConfig, nb: BgpNeighbor) => nb.remoteAs !== cfg.localAs;
 
 function nbCfg(cfg: BgpConfig, peer: string): BgpNeighbor | undefined {
@@ -357,6 +381,15 @@ function nextHopUsable(device: Device, nh: string, vrf = "default"): NetInterfac
   return r && r.iface.operState === "up" && r.iface.adminState === "up" ? r.iface : undefined;
 }
 
+const isV6 = (ip: string) => ip.includes(":");
+
+/** Non-BGP route to a peer address of either family; `gateway`: not directly connected. */
+function peerRoute(device: Device, ip: string, vrf: string): { iface: NetInterface; gateway: boolean } | undefined {
+  if (isV6(ip)) return igpLookup6(device, ip, vrf);
+  const r = igpLookup(device, ip, vrf);
+  return r && { iface: r.iface, gateway: !!r.route.nextHop };
+}
+
 function inputSig(device: Device, cfg: BgpConfig | undefined): string {
   const routes = [...device.routingTable, ...(device.routingTable6 ?? [])]
     .filter((r) => r.type !== "bgp")
@@ -367,7 +400,7 @@ function inputSig(device: Device, cfg: BgpConfig | undefined): string {
 }
 
 function peerCfgSig(_cfg: BgpConfig, nb: BgpNeighbor): string {
-  return JSON.stringify([nb.remoteAs, nb.updateSource, nb.ebgpMultihop, !!nb.evpn, !!nb.ipv6]);
+  return JSON.stringify([nb.asType ?? nb.remoteAs, nb.updateSource, nb.ebgpMultihop, !!nb.evpn, !!nb.ipv6]);
 }
 
 function newPeer(cfg: BgpConfig, nb: BgpNeighbor, now: number): PeerRt {
@@ -453,17 +486,53 @@ function sendSegment(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpNei
   return r.ok;
 }
 
-/** sendIpv4, routed in the instance's VRF (lib/control/packet sendIpv4 has no VRF option). */
+/** TCP segment with the IPv6 pseudo-header checksum. */
+function tcpSegment6(src: string, dst: string, t: TcpHeader, payload: number[]): number[] {
+  const seg = tcpSegment("0.0.0.0", "0.0.0.0", t, payload);
+  seg[16] = seg[17] = 0;
+  const ck = pseudoChecksum6(src, dst, IPPROTO.TCP, seg);
+  seg[16] = ck >> 8;
+  seg[17] = ck & 0xff;
+  return seg;
+}
+
+/** sendIpv4, routed in the instance's VRF (lib/control/packet sendIpv4 has no VRF option); or the same over IPv6. */
 function sendTcp(ctx: SimContext, device: Device, vrf: string, o: { src: string; dst: string; ttl: number; tos: number; tcp: TcpHeader; payload: number[]; summary: string }) {
+  if (isV6(o.dst)) {
+    const raw6 = ipv6Packet({ src: o.src, dst: o.dst, nextHeader: IPPROTO.TCP, hopLimit: o.ttl, trafficClass: o.tos, payload: tcpSegment6(o.src, o.dst, o.tcp, o.payload) });
+    return ip6Output(ctx, device, { srcIp: o.src, dstIp: o.dst, hopLimit: o.ttl, nextHeader: "TCP", upperBytes: 0, summary: o.summary, rawL3: raw6, vrf });
+  }
   if (vrf === "default") return sendIpv4(ctx, device, o);
   const rawL3 = ipv4Packet({ src: o.src, dst: o.dst, proto: 6, ttl: o.ttl, tos: o.tos, payload: tcpSegment(o.src, o.dst, o.tcp, o.payload) });
   return ipOutput(ctx, device, { srcIp: o.src, dstIp: o.dst, ttl: o.ttl, protocol: "TCP", identification: 0, tcp: o.tcp, rawL3, upperBytes: 0, summary: o.summary, vrf });
 }
 
+interface Segment {
+  srcIp: string;
+  dstIp: string;
+  t: TcpHeader;
+  payload: Uint8Array;
+}
+
+/** The BGP (TCP/179) segment in a frame, over IPv4 or IPv6. */
+function segmentOf(frame: Frame): Segment | undefined {
+  let seg: Segment | undefined;
+  if (frame.ipv4 && frame.tcp && frame.rawL3) seg = { srcIp: frame.ipv4.srcIp, dstIp: frame.ipv4.dstIp, t: frame.tcp, payload: l4Payload(frame) ?? new Uint8Array() };
+  else if (frame.ipv6 && ip6NextHeader(frame) === IPPROTO.TCP) {
+    const b = ip6Payload(frame) ?? [];
+    if (b.length < 20) return undefined;
+    const u32 = (o: number) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+    const flags = (["FIN", "SYN", "RST", "PSH", "ACK", "URG"] as const).filter((_, i) => b[13] & (1 << i));
+    const t: TcpHeader = { srcPort: (b[0] << 8) | b[1], dstPort: (b[2] << 8) | b[3], seq: u32(4), ack: u32(8), flags, window: (b[14] << 8) | b[15] };
+    seg = { srcIp: normalizeIpv6(frame.ipv6.srcIp), dstIp: normalizeIpv6(frame.ipv6.dstIp), t, payload: Uint8Array.from(b.slice((b[12] >> 4) * 4)) };
+  }
+  return seg && (seg.t.dstPort === BGP_PORT || seg.t.srcPort === BGP_PORT) ? seg : undefined;
+}
+
 /** Bare RST for a segment that matches no connection (RFC 793 reset generation). */
-function sendRstVrf(ctx: SimContext, device: Device, frame: Frame, payloadLen: number, vrf = "default"): void {
-  const ip = frame.ipv4!;
-  const t = frame.tcp!;
+function sendRstVrf(ctx: SimContext, device: Device, seg: Segment, payloadLen: number, vrf = "default"): void {
+  const ip = seg;
+  const t = seg.t;
   const hasAck = t.flags.includes("ACK");
   const tcp: TcpHeader = hasAck
     ? { srcPort: t.dstPort, dstPort: t.srcPort, seq: t.ack, ack: 0, flags: ["RST"], window: 0 }
@@ -483,16 +552,17 @@ function sendMsg(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpNeighbo
 // FSM actions
 
 function localAddressFor(device: Device, nb: BgpNeighbor, vrf = "default"): { ip: string; iface: NetInterface } | undefined {
-  const route = igpLookup(device, nb.peer, vrf);
+  const v6 = isV6(nb.peer);
+  const route = peerRoute(device, nb.peer, vrf);
   if (nb.updateSource) {
     const byName = interfaceByName(device, nb.updateSource);
-    const iface = byName ?? device.interfaces.find((i) => i.ipv4.some((a) => a.address === nb.updateSource));
-    const ip = byName ? primaryIpv4(byName)?.address : nb.updateSource;
+    const iface = byName ?? device.interfaces.find((i) => [...i.ipv4, ...i.ipv6].some((a) => a.address === nb.updateSource));
+    const ip = byName ? (v6 ? globalIpv6(byName) : primaryIpv4(byName)?.address) : isV6(nb.updateSource) === v6 ? nb.updateSource : undefined;
     if (!iface || !ip || !route) return undefined;
     return { ip, iface: route.iface };
   }
   if (!route) return undefined;
-  const ip = primaryIpv4(route.iface)?.address;
+  const ip = v6 ? globalIpv6(route.iface) : primaryIpv4(route.iface)?.address;
   return ip ? { ip, iface: route.iface } : undefined;
 }
 
@@ -504,8 +574,8 @@ function startConnect(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpNe
   };
   const local = localAddressFor(device, nb, vrfOfCfg(cfg));
   // eBGP single-hop needs a directly connected peer (FRR: "not directly connected").
-  const route = igpLookup(device, nb.peer, vrfOfCfg(cfg));
-  if (!local || local.iface.operState !== "up" || (isEbgp(cfg, nb) && !nb.ebgpMultihop && route?.route.nextHop)) return fail();
+  const route = peerRoute(device, nb.peer, vrfOfCfg(cfg));
+  if (!local || local.iface.operState !== "up" || (isEbgp(cfg, nb) && !nb.ebgpMultihop && route?.gateway)) return fail();
   const iss = hash32(`${device.id}|${nb.peer}|${now}|iss`);
   const tcb: Tcb = { state: "SYN_SENT", localIp: local.ip, localPort: 32768 + (hash32(`${device.id}|${nb.peer}|${now}`) % 28232), remotePort: BGP_PORT, sndNxt: (iss + 1) >>> 0, rcvNxt: 0, ifaceId: local.iface.id };
   p.tcb = tcb;
@@ -597,7 +667,9 @@ function handleOpen(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpNeig
   const { as, as4 } = openAs(m);
   const bad = (subcode: number) => stopPeer(ctx, device, cfg, p, now, { reason: "BGP Notification send", notify: { code: 2, subcode } });
   if (m.version !== 4) return bad(1);
-  if (as !== nb.remoteAs) return bad(2); // bgp_packet.c:1850 BGP_NOTIFY_OPEN_BAD_PEER_AS
+  // bgp_packet.c:1850 BGP_NOTIFY_OPEN_BAD_PEER_AS; `remote-as external` takes any AS but ours
+  if (nb.asType === "external" ? as === cfg.localAs : as !== nb.remoteAs) return bad(2);
+  nb.remoteAs = as;
   if (!isEbgp(cfg, nb) && m.bgpId === bgpRouterId(device, cfg)) return bad(3);
   if (m.holdTime !== 0 && m.holdTime < 3) return bad(6); // bgp_packet.c:2025
   p.remoteAs = as;
@@ -695,6 +767,24 @@ function handleUpdate(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpNe
   converge(ctx, device, now, vrfOfCfg(cfg));
 }
 
+/** Forget what was sent for an AFI, so that the next pass sends all of it again. */
+function forgetAdjOut(p: PeerRt, afi: number): void {
+  if (afi === 1) p.adjOut = {};
+  else if (afi === 2) p.adjOut6 = {};
+  else p.evpnOut = {};
+}
+
+/** `clear bgp ... in|out`: ask the peer for its routes again / send ours again (bgpd.c peer_clear_soft). */
+function softClear(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpNeighbor, p: PeerRt, c: BgpClear, now: number): void {
+  if (p.state !== "Established") return;
+  const afis = [1, ...(v6Up(nb, p) ? [2] : []), ...(evpnUp(nb, p) ? [AFI_L2VPN] : [])].filter((a) => !c.afi || a === c.afi);
+  for (const afi of afis) {
+    if (c.mode !== "out") sendMsg(ctx, device, cfg, nb, p, encodeRefresh(afi, afi === AFI_L2VPN ? SAFI_EVPN : 1), "refresh", now);
+    if (c.mode !== "in") forgetAdjOut(p, afi);
+  }
+  peekBgpRuntime(device, vrfOfCfg(cfg))!.dirty = true;
+}
+
 function handleMessage(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpNeighbor, p: PeerRt, m: BgpMsg, now: number): void {
   p.lastReadMs = now;
   const kind: keyof MsgCounters = ({ 1: "open", 2: "update", 3: "notify", 4: "keepalive", 5: "refresh" } as const)[m.type];
@@ -707,21 +797,19 @@ function handleMessage(ctx: SimContext, device: Device, cfg: BgpConfig, nb: BgpN
     if (p.tcb) p.tcb.state = "CLOSE_WAIT";
     stopPeer(ctx, device, cfg, p, now, { reason: "BGP Notification received", received: { code: m.code, subcode: m.subcode } });
   } else if (m.type === 5 && p.state === "Established") {
-    for (const k of Object.keys(p.adjOut)) delete p.adjOut[k];
-    p.adjOut6 = {};
+    forgetAdjOut(p, m.afi);
     converge(ctx, device, now, vrfOfCfg(cfg));
   }
 }
 
 function processSegment(ctx: SimContext, device: Device, ingressId: string, frame: Frame): void {
-  const ip = frame.ipv4!;
-  const vrf = vrfOf(device, device.interfaces.find((i) => i.ipv4.some((a) => a.address === ip.dstIp)));
+  const ip = segmentOf(frame)!;
+  const { t, payload } = ip;
+  const vrf = vrfOf(device, device.interfaces.find((i) => [...i.ipv4, ...i.ipv6].some((a) => a.address === ip.dstIp)));
   const cfg = liveBgpConfig(device, vrf);
-  const t = frame.tcp!;
-  const payload = l4Payload(frame) ?? new Uint8Array();
   const now = Math.floor(ctx.wallNow());
   const has = (f: string) => t.flags.includes(f);
-  const sendRst = (c: SimContext, d: Device, f: Frame, len: number) => sendRstVrf(c, d, f, len, vrf);
+  const sendRst = (c: SimContext, d: Device, _f: Frame, len: number) => sendRstVrf(c, d, ip, len, vrf);
   if (!cfg) {
     if (!has("RST")) sendRst(ctx, device, frame, payload.length);
     return;
@@ -858,13 +946,13 @@ function multipathEqual(a: BgpPath, b: BgpPath, relax: boolean): boolean {
 }
 
 /** Non-BGP IPv6 route or connected subnet reaching `ip` (switches keep no connected v6 routes). */
-function igpLookup6(device: Device, ip: string, vrf: string): { metric: number; iface: NetInterface } | undefined {
+function igpLookup6(device: Device, ip: string, vrf: string): { metric: number; iface: NetInterface; gateway: boolean } | undefined {
   const m = longestPrefixMatch6(
     (device.routingTable6 ?? []).filter((r) => r.type !== "bgp" && (r.vrf ?? "default") === vrf),
     ip,
   );
   const iface = m ? findInterface(device, m.route.interfaceId) : device.interfaces.find((i) => vrfOf(device, i) === vrf && i.ipv6.some((a) => !isLinkLocal6(a.address) && sameSubnet6(a.address, ip, a.prefix)));
-  return iface ? { metric: m?.route.metric ?? 0, iface } : undefined;
+  return iface ? { metric: m?.route.metric ?? 0, iface, gateway: !!m && m.route.type !== "connected" } : undefined;
 }
 
 const ifUp = (i: NetInterface | undefined) => !!i && i.operState === "up" && i.adminState === "up";
@@ -1033,7 +1121,7 @@ function outboundAttrs(device: Device, cfg: BgpConfig, nb: BgpNeighbor, p: PeerR
   const pol = nb.af?.[af];
   if (pol?.prefixListOut && !prefixListPermits(device, pol.prefixListOut, k, af)) return undefined;
   if (pol?.filterListOut && !asPathListPermits(device, pol.filterListOut, b.asPath)) return undefined;
-  const nh = af === "ipv4" ? { nextHop: p.tcb!.localIp } : selfNextHop6(device, cfg, p);
+  const nh = af === "ipv4" ? { nextHop: selfNextHop4(device, cfg, p) } : selfNextHop6(device, cfg, p);
   const shown: BgpPath = { ...b, asPath: [...b.asPath], communities: b.communities ? [...b.communities] : undefined };
   const a: PathAttrs & { nextHopLL?: string } = ebgp
     ? { origin: b.origin, asPath: [...b.asPath], ...nh, med: local ? b.med : undefined, communities: b.communities }
@@ -1051,6 +1139,14 @@ function outboundAttrs(device: Device, cfg: BgpConfig, nb: BgpNeighbor, p: PeerR
   return { wire: a, shown };
 }
 
+/** IPv4 next hop we advertise: the session's address, or over an IPv6 session the interface's IPv4 address, else the router-id. */
+function selfNextHop4(device: Device, cfg: BgpConfig, p: PeerRt): string {
+  const { localIp, ifaceId } = p.tcb!;
+  if (!isV6(localIp)) return localIp;
+  const iface = ifaceId ? findInterface(device, ifaceId) : undefined;
+  return (iface && primaryIpv4(iface)?.address) ?? bgpRouterId(device, cfg);
+}
+
 /**
  * IPv6 next hop we advertise (bgp_zebra.c bgp_nexthop_set): the global address of
  * the session's interface (IPv4-mapped ::ffff:a.b.c.d when it has none) plus its
@@ -1058,6 +1154,12 @@ function outboundAttrs(device: Device, cfg: BgpConfig, nb: BgpNeighbor, p: PeerR
  */
 function selfNextHop6(device: Device, cfg: BgpConfig, p: PeerRt): { nextHop: string; nextHopLL?: string } {
   const iface = p.tcb?.ifaceId ? findInterface(device, p.tcb.ifaceId) : undefined;
+  const local = p.tcb?.localIp;
+  if (local && isV6(local)) {
+    const onLink = iface?.ipv6.some((a) => !isLinkLocal6(a.address) && sameSubnet6(a.address, p.peer, a.prefix));
+    const lla = iface?.ipv6.find((a) => isLinkLocal6(a.address));
+    return { nextHop: local, ...(lla && onLink ? { nextHopLL: lla.address } : {}) };
+  }
   const g = iface?.ipv6.find((a) => !isLinkLocal6(a.address));
   const ll = iface?.ipv6.find((a) => isLinkLocal6(a.address));
   const shared = !!iface?.ipv4.some((a) => cidrContains(networkAddress(a.address, a.prefix), a.prefix, p.peer));
@@ -1370,6 +1472,7 @@ function nextDueVrf(device: Device, now: number, vrf: string): number | undefine
   };
   for (const p of Object.values(rt.peers)) {
     if (sessionIfaceDown(device, cfg, p) || bfdDown(device, p)) return now;
+    if (p.clear) return now;
     at(p.connectAt);
     at(p.holdAt);
     at(p.kaAt);
@@ -1395,6 +1498,13 @@ function tickVrf(ctx: SimContext, device: Device, now: number, vrf: string): voi
     for (const p of Object.values(live.peers)) {
       const nb = nbCfg(cfg, p.peer);
       if (!nb) continue;
+      if (p.clear) {
+        const c = p.clear;
+        delete p.clear;
+        if (c.mode !== "hard") softClear(ctx, device, cfg, nb, p, c, now);
+        // peer_clear (bgpd.c): Cease / Administrative Reset
+        else if (p.state !== "Idle") stopPeer(ctx, device, cfg, p, now, { reason: "User reset", notify: { code: 6, subcode: 4 } });
+      }
       if (sessionIfaceDown(device, cfg, p)) {
         // bgp_zebra.c:273-286: BGP_Stop, last_reset = PEER_DOWN_IF_DOWN (no NOTIFICATION).
         if (p.tcb) p.tcb = undefined;
@@ -1426,25 +1536,26 @@ function tickVrf(ctx: SimContext, device: Device, now: number, vrf: string): voi
   }
 }
 
-function isBgpSegment(frame: Frame): boolean {
-  return !!frame.ipv4 && !!frame.tcp && !!frame.rawL3 && (frame.tcp.dstPort === BGP_PORT || frame.tcp.srcPort === BGP_PORT);
+/** Take a BGP segment addressed to this device off the wire (either IP version). */
+function receiveSegment(ctx: SimContext, device: Device, ingress: NetInterface, frame: Frame): boolean {
+  const seg = segmentOf(frame);
+  if (!seg || !runsBgp(device) || !instanceVrfs(device).some((v) => liveBgpConfig(device, v))) return false;
+  if (!device.interfaces.some((i) => [...i.ipv4, ...i.ipv6].some((a) => a.address === seg.dstIp))) return false; // transit: let the router forward it
+  queue.push({ ctx, device, ingressId: ingress.id, frame });
+  withDrain(() => undefined);
+  return true;
 }
+registerV6Receiver("bgp", receiveSegment);
 
 registerDaemon({
   id: "bgp",
   nextDue,
   tick,
-  receiveL3(ctx, device, ingress, frame) {
-    if (!isBgpSegment(frame) || !runsBgp(device) || !instanceVrfs(device).some((v) => liveBgpConfig(device, v))) return false;
-    if (!ownsAddress(device, frame.ipv4!.dstIp)) return false; // transit: let the router forward it
-    queue.push({ ctx, device, ingressId: ingress.id, frame });
-    withDrain(() => undefined);
-    return true;
-  },
+  receiveL3: receiveSegment,
   describe(frame, verbose) {
-    if (!frame.ipv4 || !frame.tcp || (frame.tcp.dstPort !== BGP_PORT && frame.tcp.srcPort !== BGP_PORT)) return undefined;
-    const payload = l4Payload(frame) ?? new Uint8Array();
-    const t = frame.tcp;
+    const seg = segmentOf(frame);
+    if (!seg) return undefined;
+    const { t, payload } = seg;
     const ack = t.flags.includes("ACK") ? `, ack ${t.ack}` : "";
     // tcpdump prints the TCP payload length from the IP header (not the padded frame).
     if (payload.length === 0) return `Flags [${tcpFlagText(t.flags)}], seq ${t.seq}${ack}, win ${t.window}, length 0`;

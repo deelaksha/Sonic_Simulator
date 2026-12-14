@@ -1,7 +1,7 @@
 "use client";
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
-import { Activity, ChevronDown, ChevronUp, Database, History, ListTree, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Radio, TerminalSquare, X } from "lucide-react";
+import { Activity, ChevronDown, ChevronUp, Database, Gauge, History, ListTree, LoaderCircle, Maximize2, Minimize2, PanelRightOpen, Radio, ScrollText, TerminalSquare, X } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { DeviceType } from "@/lib/models/device";
 import { Header } from "@/components/shell/Header";
@@ -26,6 +26,8 @@ const DeviceView = dynamic(() => import("@/components/switch3d/DeviceView").then
 const ConfigChangesPanel = dynamic(() => import("@/components/switch3d/ConfigChangesPanel").then((m) => m.ConfigChangesPanel), { ssr: false, loading });
 const CapturePanel = dynamic(() => import("@/components/capture/CapturePanel").then((m) => m.CapturePanel), { ssr: false, loading });
 const TrafficTab = dynamic(() => import("@/components/capture/TrafficTab").then((m) => m.TrafficTab), { ssr: false, loading });
+const CountersPane = dynamic(() => import("@/components/dock/CountersPane").then((m) => m.CountersPane), { ssr: false, loading });
+const LogsPane = dynamic(() => import("@/components/dock/LogsPane").then((m) => m.LogsPane), { ssr: false, loading });
 const DatabaseExplorer = dynamic(() => import("@/components/database/DatabaseExplorer").then((m) => m.DatabaseExplorer), { ssr: false, loading });
 const MissionsPanel = dynamic(() => import("@/components/inspector/MissionsPanel").then((m) => m.MissionsPanel), { ssr: false, loading });
 const FeatureLibrary = dynamic(() => import("@/components/toolbox/FeatureLibrary").then((m) => m.FeatureLibrary), { ssr: false });
@@ -34,7 +36,7 @@ const ShareDialog = dynamic(() => import("@/components/shell/ShareDialog").then(
 const DiagnoseDialog = dynamic(() => import("@/components/shell/DiagnoseDialog").then((m) => m.DiagnoseDialog), { ssr: false });
 
 /** What stands next to the terminal in the bottom panel. */
-type Pane = "capture" | "traffic" | "events" | "database";
+type Pane = "capture" | "traffic" | "events" | "counters" | "logs" | "database";
 interface Layout {
   left: number;
   right: number;
@@ -53,6 +55,8 @@ const PANES: { id: Pane; label: string; icon: React.ReactNode }[] = [
   { id: "capture", label: "Packet capture", icon: <Radio size={13} /> },
   { id: "traffic", label: "Traffic", icon: <Activity size={13} /> },
   { id: "events", label: "Events", icon: <ListTree size={13} /> },
+  { id: "counters", label: "Counters", icon: <Gauge size={13} /> },
+  { id: "logs", label: "Logs", icon: <ScrollText size={13} /> },
   { id: "database", label: "Database", icon: <Database size={13} /> },
 ];
 
@@ -88,6 +92,7 @@ export default function LabPage() {
   const [dialog, setDialog] = useState<"features" | "labs" | "share" | "diagnose" | null>(null);
   const [newSwitch, setNewSwitch] = useState<{ position?: { x: number; y: number } } | null>(null);
   const [showChanges, setShowChanges] = useState(false);
+  const [followed, setFollowed] = useState<{ id: number }>(); // a change to show in the database panel
   const wide = useMinWidth(1024); // side panels next to the canvas; below, they open over it
   const [drawer, setDrawer] = useState(false); // the inspector on a small screen
   const inspector = wide ? (hasSelection && layout.inspector) || !!layout.pinned : hasSelection && drawer;
@@ -139,6 +144,7 @@ export default function LabPage() {
     else if (selectedCable) act().disconnect(selectedCable);
   };
 
+  useEscape(() => setLeft(null), !wide && !!left && !dialog);
   useEscape(() => setShowChanges(false), showChanges);
   useEscape(() => act().setMainMaximized(false), maximized && !dialog && !deviceViewOpen);
   useEffect(() => {
@@ -197,7 +203,7 @@ export default function LabPage() {
   const addDevice = (type: DeviceType, position?: { x: number; y: number }) => (type === "switch" ? setNewSwitch({ position }) : void act().addDevice(type, position));
   const paneBody = pane && (
     <Boundary key={pane} name="This panel">
-      {pane === "capture" ? <CapturePanel /> : pane === "traffic" ? <TrafficTab /> : pane === "events" ? <PacketTimeline /> : <DatabaseExplorer />}
+      {pane === "capture" ? <CapturePanel /> : pane === "traffic" ? <TrafficTab /> : pane === "events" ? <PacketTimeline /> : pane === "counters" ? <CountersPane /> : pane === "logs" ? <LogsPane /> : <DatabaseExplorer change={followed} />}
     </Boundary>
   );
   const collapse = (
@@ -209,7 +215,7 @@ export default function LabPage() {
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-canvas font-sans text-fg">
-      {!maximized && <Header menus={menus} tabs={session.peers} onShare={() => setDialog("share")} onDiagnose={() => setDialog("diagnose")} onTraffic={() => showPane("traffic")} settings={left === "settings"} onSettings={() => go("settings")} />}
+      {!maximized && <Header menus={menus} tabs={session.peers} onShare={() => setDialog("share")} onDiagnose={() => setDialog("diagnose")} onTraffic={() => showPane("traffic")} />}
       {session.problem && (
         <div role="alert" className="flex items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-1.5 text-xs text-amber-300">
           <span className="flex-1">{session.problem.text}</span>
@@ -291,7 +297,14 @@ export default function LabPage() {
                     </IconButton>
                   </div>
                   <div className="min-h-0 flex-1">
-                    <ConfigChangesPanel />
+                    <ConfigChangesPanel
+                      onFollow={(c) => {
+                        act().selectDevice(c.deviceId);
+                        setFollowed({ id: c.id });
+                        setShowChanges(false);
+                        showPane("database");
+                      }}
+                    />
                   </div>
                 </div>
               )}
@@ -330,7 +343,7 @@ export default function LabPage() {
             </div>
           )}
           <div style={{ height: layout.bottom }} className={`${dock ? "flex" : "hidden"} max-h-[60%] shrink-0 flex-col border-t border-edge bg-panel [@media(max-height:480px)]:max-h-[52%]`} data-testid="dock">
-            {!wide && <TabBar<Pane | "terminal"> label="Bottom panel" value={pane ?? "terminal"} onChange={(t) => showPane(t === "terminal" ? null : t)} tabs={[{ id: "terminal", label: "Terminal", icon: <TerminalSquare size={13} /> }, ...PANES]} right={collapse} />}
+            {!wide && dock && <TabBar<Pane | "terminal"> label="Bottom panel" value={pane ?? "terminal"} onChange={(t) => showPane(t === "terminal" ? null : t)} tabs={[{ id: "terminal", label: "Terminal", icon: <TerminalSquare size={13} /> }, ...PANES]} right={collapse} />}
             <div className="flex min-h-0 flex-1">
               <section aria-label="Terminals" className={`min-w-0 flex-1 ${!wide && pane ? "hidden" : ""}`}>
                 <TerminalTabs
@@ -339,8 +352,8 @@ export default function LabPage() {
                     !pane && (
                       <>
                         {PANES.map((p) => (
-                          <button key={p.id} className={bar} onClick={() => showPane(p.id)}>
-                            {p.icon} {p.label}
+                          <button key={p.id} className={bar} title={p.label} onClick={() => showPane(p.id)}>
+                            {p.icon} <span className="sr-only xl:not-sr-only">{p.label}</span>
                           </button>
                         ))}
                         {collapse}
@@ -357,7 +370,7 @@ export default function LabPage() {
                       label="Packets, traffic and databases"
                       value={pane}
                       onChange={showPane}
-                      tabs={PANES}
+                      tabs={PANES.map(({ id, label }) => ({ id, label }))}
                       right={
                         <>
                           <IconButton label="Close this side" onClick={() => showPane(null)} className="!h-7">

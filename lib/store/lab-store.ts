@@ -14,7 +14,7 @@ import { createDevice, rebuildConnectedRoutes, rebuildConnectedRoutes6, resetMac
 import { SONIC_FEATURES } from "../sonic/feature-registry";
 import { addVlan, addMember } from "../models/vlan-ops";
 import { Simulation, SimEvent, CaptureRecord } from "../engine";
-import { execute, CommandContext, LineKind, OutputLine, LiveCaptureSpec } from "../commands";
+import { execute, CommandContext, CommandResult, LineKind, OutputLine, LiveCaptureSpec } from "../commands";
 import { compileFilter, FramePredicate } from "../commands/bpf";
 import { cpuSees, formatCaptureRecord } from "../commands/tcpdump";
 import { TrafficSpec, sendTrafficPacket, validateTrafficSpec, SendFailure } from "../protocols/traffic";
@@ -35,7 +35,9 @@ import { autoLayout } from "../topology/auto-layout";
 import { nodeWidth } from "../topology/node-size";
 import { parseLabFile } from "./lab-file";
 import { packetHops } from "../switch3d/model";
-import { ConfigChange, configHome, diffConfig, projectConfig } from "./config-changes";
+import { appendChanges, ConfigChange, configHome, diffConfig, projectConfig } from "./config-changes";
+import { deviceOfTerminal } from "./terminal-id";
+import { upgradeDevices } from "./upgrade";
 
 let configChangeSeq = 0;
 /** Higher than any in the list, also when that came from a saved lab or from another tab. */
@@ -74,8 +76,9 @@ interface LabState {
   selectedInterfaceId?: string;
   events: SimEvent[];
   captures: CaptureRecord[];
+  /** By terminal id (./terminal-id.ts): the device id, or "<device id>~2" for its second terminal. */
   terminals: Record<string, TerminalLine[]>;
-  /** Per-device shell command history (persists when switching devices). */
+  /** Per-terminal shell command history (persists when switching devices). */
   terminalHistory: Record<string, string[]>;
   /** Per-device sonic-cli mode stack ([] = bash). Switches default to sonic-cli. */
   cliMode: Record<string, CliStack>;
@@ -139,7 +142,7 @@ interface LabState {
   /** Run a command through the engine (updates network/events/captures) and
    *  return its output lines. Does NOT touch the terminal scrollback, so the
    *  shell can render/stream the output itself. */
-  execCommand(deviceId: string, input: string): { output: OutputLine[]; clear: boolean };
+  execCommand(terminalId: string, input: string): { output: OutputLine[]; clear: boolean; passwordPrompt?: CommandResult["passwordPrompt"] };
   /** Append lines to a device's scrollback (persists across device switches). */
   appendTerminal(
     deviceId: string,
@@ -151,7 +154,7 @@ interface LabState {
   pushHistory(deviceId: string, command: string): void;
   openTerminal(): void;
   /** Ctrl+C on a running tcpdump: print the capture summary and end it. */
-  stopLiveCapture(deviceId: string): void;
+  stopLiveCapture(terminalId: string): void;
   /** Run KLISH lines on a switch from a fresh `exec` stack (GUI-driven config);
    *  the transcript is echoed into that switch's terminal (unless `silent`). Returns error lines. */
   runCliScript(deviceId: string, lines: string[], opts?: { silent?: boolean }): OutputLine[];
@@ -749,12 +752,13 @@ export const useLabStore = create<LabState>((set, get) => {
       // the capture may have been started in another browser tab (lib/store/tab-sync.ts)
       if (!capturePredicates.has(id)) capturePredicates.set(id, compileFilter(sess.spec.filter));
       const pred = capturePredicates.get(id);
-      const dev = get().network.devices[id];
+      const deviceId = deviceOfTerminal(id);
+      const dev = get().network.devices[deviceId];
       if (!pred || !dev) continue;
       const out: { text: string; kind: "output" }[] = [];
       let done = false;
       for (const rec of fresh) {
-        if (rec.deviceId !== id) continue;
+        if (rec.deviceId !== deviceId) continue;
         if (sess.spec.interfaceIds && !sess.spec.interfaceIds.includes(rec.interfaceId)) continue;
         if (!cpuSees(rec, dev)) continue;
         if (!pred(rec.frame)) continue;
@@ -973,16 +977,12 @@ export const useLabStore = create<LabState>((set, get) => {
     });
     delete next.devices[id];
     if (get().traffic?.spec.srcDeviceId === id) get().stopTraffic();
-    capturePredicates.delete(id);
-    const without = <T,>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([k]) => k !== id));
-    const nextTerminals = { ...terminals };
-    delete nextTerminals[id];
-    const nextHistory = { ...get().terminalHistory };
-    delete nextHistory[id];
+    for (const k of [...capturePredicates.keys()]) if (deviceOfTerminal(k) === id) capturePredicates.delete(k);
+    const without = <T,>(rec: Record<string, T>) => Object.fromEntries(Object.entries(rec).filter(([k]) => deviceOfTerminal(k) !== id));
     set({
       network: next,
-      terminals: nextTerminals,
-      terminalHistory: nextHistory,
+      terminals: without(terminals),
+      terminalHistory: without(get().terminalHistory),
       liveCaptures: without(get().liveCaptures),
       cliMode: without(get().cliMode),
       deviceViewId: get().deviceViewId === id ? null : get().deviceViewId,
@@ -1135,7 +1135,8 @@ export const useLabStore = create<LabState>((set, get) => {
     configured(deviceId, gateway ? `gateway ${gateway}` : "remove the gateway", next);
   },
 
-  execCommand(deviceId, input) {
+  execCommand(term, input) {
+    const deviceId = deviceOfTerminal(term);
     const state = get();
     const draft = structuredClone(state.network);
     const device = draft.devices[deviceId];
@@ -1162,12 +1163,13 @@ export const useLabStore = create<LabState>((set, get) => {
     // tcpdump is a Linux process: it always runs through the shell path so it
     // can stay attached to the terminal.
     const capture = /^(sudo\s+)?tcpdump\b/.test(input.trim());
-    const stack = capture ? [] : cliModeFor(device, state.cliMode[deviceId]);
+    const stack = capture ? [] : cliModeFor(device, state.cliMode[term]);
     let output: OutputLine[];
     let clear = false;
     let events;
-    let nextStack: CliStack | undefined = state.cliMode[deviceId];
+    let nextStack: CliStack | undefined = state.cliMode[term];
     let live: LiveCaptureSpec | undefined;
+    let passwordPrompt: CommandResult["passwordPrompt"];
 
     if (stack.length === 0) {
       if (input.trim() === "sonic-cli") {
@@ -1180,6 +1182,8 @@ export const useLabStore = create<LabState>((set, get) => {
         clear = !!result.clear;
         events = result.events;
         live = result.liveCapture;
+        passwordPrompt = result.passwordPrompt;
+        nextStack = result.enter ?? nextStack;
       }
     } else {
       const r = runSonicCli(input, stack, ctx);
@@ -1204,15 +1208,15 @@ export const useLabStore = create<LabState>((set, get) => {
       captures: captures.slice(-CAPTURE_LIMIT),
       events: events ?? state.events,
       selectedEventId: events ? undefined : state.selectedEventId,
-      cliMode: nextStack === undefined ? state.cliMode : { ...state.cliMode, [deviceId]: nextStack },
+      cliMode: nextStack === undefined ? state.cliMode : { ...state.cliMode, [term]: nextStack },
     });
     feedCaptures(fresh);
     if (live) {
-      capturePredicates.set(deviceId, compileFilter(live.filter));
-      set({ liveCaptures: { ...get().liveCaptures, [deviceId]: { spec: live, matched: 0 } } });
+      capturePredicates.set(term, compileFilter(live.filter));
+      set({ liveCaptures: { ...get().liveCaptures, [term]: { spec: live, matched: 0 } } });
     }
 
-    return { output, clear };
+    return { output, clear, passwordPrompt };
   },
 
   runCliScript(deviceId, lines, opts) {
@@ -1549,7 +1553,7 @@ export const useLabStore = create<LabState>((set, get) => {
     if (!cur || !m || cur.solvedAtMs) return;
     const s = get();
     const typed: Record<string, string[]> = {};
-    for (const [id, lines] of Object.entries(s.terminals)) typed[id] = lines.filter((l) => l.kind === "input").map((l) => l.text);
+    for (const [id, lines] of Object.entries(s.terminals)) (typed[deviceOfTerminal(id)] ??= []).push(...lines.filter((l) => l.kind === "input").map((l) => l.text));
     const now = Date.now();
     const c = makeCheckCtx(s.network, typed, now);
     const done: Record<string, number> = m.kind === "mission" ? { ...cur.done } : {};
@@ -1586,6 +1590,7 @@ export const useLabStore = create<LabState>((set, get) => {
     if (!data) return false;
     get().newLab(); // a new, unsaved lab: the session that was open keeps its own content
     const devices = Object.fromEntries(data.devices.map((d) => [d.id, d]));
+    upgradeDevices(devices);
     opened(() => set({ network: { devices, connections: data.connections }, labName: data.name, deviceSeq: nextDeviceSeq(devices) }));
     return true;
   },
@@ -1649,6 +1654,7 @@ export const useLabStore = create<LabState>((set, get) => {
       capturePredicates.clear();
 
       const devices = session.network.devices || {};
+      upgradeDevices(devices);
 
       let selectedDeviceId = session.selectedDeviceId;
       if (!selectedDeviceId || !devices[selectedDeviceId]) {

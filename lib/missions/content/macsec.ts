@@ -86,6 +86,15 @@ registerMission({
     },
     { id: "ping", title: "PC1 reaches PC2", check: (c) => c.ping("PC1", "192.168.10.12") },
   ],
+  topology: "PC1 192.168.10.11 — Ethernet0 SW1 Ethernet4 — Ethernet4 SW2 Ethernet0 — PC2 192.168.10.12. Both hosts are in VLAN 10, the cable on Ethernet4 is a trunk.",
+  expected: "Both switches run MACsec on Ethernet4 with the profile uplink, and PC1 reaches PC2.",
+  diagnostics: [
+    { device: "PC1", shell: "ping -c 1 192.168.10.12", look: "'Destination Host Unreachable': PC1 gets no ARP reply from PC2.", shows: /Destination Host Unreachable/ },
+    { device: "SW1", shell: "show macsec Ethernet4", look: "`enable` tells if both ends have agreed on a key. `show logging` has the messages of wpa_supplicant about its neighbour.", shows: /enable +false/ },
+    { device: "SW2", shell: "sonic-db-cli CONFIG_DB hgetall 'MACSEC_PROFILE|uplink'", look: "Compare primary_cak and primary_ckn with SW1.", shows: new RegExp(`primary_cak': '(?!${LAB_CAK})`) },
+  ],
+  traceHint: "The frame of PC1 ends at Ethernet4 of SW1: 'MACsec port is not secured'. Only EAPOL frames (MKA) cross the cable.",
+  rootCause: "The profile uplink of SW2 has another CAK than the one of SW1.",
   solution: [
     {
       device: "SW2",

@@ -3,6 +3,9 @@ import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 import { lacpRuntime, lagConfigs } from "../../protocols/lacp-daemon";
 
+const TOPOLOGY =
+  "H1, H2 - S1 = PortChannel1 (Ethernet0 + Ethernet1) = S2 - H3, H4. All hosts are in VLAN 10 (192.168.10.11-14).";
+
 const MEMBERS = ["Ethernet0", "Ethernet1"];
 /** Members of PortChannel1 collecting/distributing on `sw`. */
 const enabled = (c: CheckCtx, sw: string) => MEMBERS.filter((m) => lacpRuntime(c.dev(sw))?.lags.PortChannel1?.ports[m]?.enabled);
@@ -89,9 +92,18 @@ registerMission({
       check: (c) => bundled(c, "S2"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "PortChannel1 uses both cables: Ethernet0(P) and Ethernet1(P) on both switches.",
+  diagnostics: [
+    { device: "S1", klish: "show PortChannel summary", look: "(P) is a port in use, (D) is not in use. Which one is (D)?", shows: /Ethernet1\(D\)/ },
+    { device: "S1", klish: "show interface PortChannel 1", look: "A partner address of zeros means: nobody answers with LACP on this port.", shows: /address 00:00:00:00:00:00/ },
+    { device: "S2", klish: "show PortChannel summary", look: "Compare the list of member ports with S1.", shows: /LACP +Ethernet0\(P\) *$/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 with `sudo tcpdump -i Ethernet1 -nn -v ether proto 0x8809`: S1 sends LACP packets with an empty partner (00:00:00:00:00:00), and none come from S2.",
+  rootCause: "Ethernet1 on S2 is not a member of PortChannel1.",
   solution: [{ device: "S2", klish: ["configure terminal", "interface Ethernet 1", "channel-group 1", "end"], waitMs: 4000 }],
   explanation:
-    "S2's Ethernet1 had been removed from PortChannel1, so it sent no LACPDUs. On S1 the member's link was up but its partner state timed out and fell back to defaults, so LACP never selected it (partner 00:00:00:00:00:00 in `show interface PortChannel 1`) and the bundle carried traffic on Ethernet0 alone. An 802.1AX member only aggregates when both ends exchange LACPDUs with matching partner info; adding the port back to the channel on S2 restarts the exchange and both members become Collecting/Distributing.",
+    "LACP uses a cable only when both ends send LACP packets on it. S2 sent none on Ethernet1, so S1 left the port out, although its link was up. This is useful: a wrong cable does not break the bundle. With the port back in the channel, both cables carry traffic.",
 });
 
 registerMission({
@@ -139,6 +151,14 @@ registerMission({
       check: (c) => !!lag(c, "S1") && !lag(c, "S1")!.static && !lag(c, "S1")!.fallback && !!lag(c, "S2") && !lag(c, "S2")!.static,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "PortChannel1 is up on both switches with LACP, and H1 reaches H3.",
+  diagnostics: [
+    { device: "S1", klish: "show PortChannel summary", look: "S1 says that the bundle is down and that no port is in use.", shows: /Eth \(D\) +LACP +Ethernet0\(D\), Ethernet1\(D\)/ },
+    { device: "S2", klish: "show PortChannel summary", look: "S2 says that the bundle is up. Compare the column Protocol.", shows: /Eth \(U\) +STATIC/ },
+  ],
+  traceHint: "The ARP request of H1 arrives on S1 and does not leave it. Capture in the Linux shell of S1 with `sudo tcpdump -i Ethernet0 -nn ether proto 0x8809`: only S1 sends LACP packets.",
+  rootCause: "PortChannel1 on S2 is static. It does not use LACP, but S1 does.",
   solution: [
     {
       device: "S2",
@@ -168,5 +188,5 @@ registerMission({
     },
   ],
   explanation:
-    "S2's PortChannel1 had been created as a static LAG (teamd loadbalance runner): it forwards on every member with link up and never sends LACPDUs. S1 runs LACP, so with no partner its members expired, fell to the defaulted state and were never selected — S1's LAG stayed down while S2 looked healthy. 802.1AX needs LACP on both ends (or static on both); recreating S2's LAG in LACP mode lets the members negotiate and the bundle comes up within about three fast LACPDUs.",
+    "A static bundle uses every port with a link and sends no LACP packets. S1 waits for these packets before it uses a port, so it used none, while S2 looked healthy. Both ends must use LACP, or both must be static. LACP is the better choice, because it finds such mistakes.",
 });

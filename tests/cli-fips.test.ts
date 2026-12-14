@@ -55,6 +55,6 @@ describe("sonic-cli fips (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "crypto fips bogus").text).toContain("Usage: [no] crypto fips enable");
+    expect(run(state, device, s, "crypto fips bogus").text).toContain("Invalid input detected");
   });
 });

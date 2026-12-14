@@ -67,6 +67,6 @@ describe("sonic-cli ptp (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "ptp domain 200").text).toContain("must be an integer 0..127");
+    expect(run(state, device, s, "ptp domain 200").text).toContain("Value out of range(");
   });
 });

@@ -23,6 +23,7 @@ export const POLL_TYPES = {
   "port-buffer-drop": { min: 30000, max: 300000, default: 60000, keys: ["PORT_BUFFER_DROP"] },
   rif: { min: 1000, max: 30000, default: 1000, keys: ["RIF"] },
   "flowcnt-trap": { min: 1000, max: 30000, default: 10000, keys: ["FLOW_CNT_TRAP"] },
+  srv6: { min: 1000, max: 30000, default: 10000, keys: ["SRV6"] },
   // One command sets all three watermark groups.
   watermark: { min: 1000, max: 60000, default: 60000, keys: ["QUEUE_WATERMARK", "PG_WATERMARK", "BUFFER_POOL_WATERMARK"] },
 };
@@ -34,7 +35,8 @@ export interface CounterpollState {
 
 export function pollConfig(d: Device, type: PollType): { enabled: boolean; intervalMs: number } {
   const e = peekFeatureState<CounterpollState>(d, "counterpoll")?.types[type];
-  return { enabled: e?.enabled ?? true, intervalMs: e?.intervalMs ?? POLL_TYPES[type].default };
+  // enable_counters.py turns on every group at first boot except SRV6.
+  return { enabled: e?.enabled ?? type !== "srv6", intervalMs: e?.intervalMs ?? POLL_TYPES[type].default };
 }
 
 /** A copy of one group and when it was taken. */
@@ -53,6 +55,7 @@ const CHIP: Partial<Record<PollType, (d: Device) => Record<string, unknown>>> = 
   queue: (d) => ({ port: feature(d, "qos-queues"), cpu: feature(d, "cpu-queues") }),
   rif: (d) => Object.fromEntries(d.interfaces.filter((i) => !i.management && i.ipv4.length).map((i) => [i.name, i.statistics])),
   "flowcnt-trap": (d) => ({ ...(feature(d, "copp-runtime") as Traps).traps }),
+  srv6: (d) => feature(d, "srv6-rt"),
   watermark: (d) => Object.fromEntries(Object.entries(feature(d, "qos-queues") as Record<string, QueueCounter[]>).map(([p, qs]) => [p, qs.map((q) => q.wm)])),
 };
 const TYPES = Object.keys(CHIP) as PollType[];
@@ -116,6 +119,9 @@ export function countersDb(d: Device, now = Date.now()): Device {
     config: { ...d.config, features },
   };
 }
+
+/** Counters of the SRv6 SIDs, by SID prefix (SRV6 group). */
+export const srv6Stats = (d: Device, now = Date.now()) => (read(d, "srv6", now) ?? {}) as Record<string, { packets: number; bytes: number }>;
 
 /** Counters of the routed interfaces (RIF group). */
 export const rifStats = (d: Device, now = Date.now()) => (read(d, "rif", now) ?? {}) as Record<string, InterfaceStats>;

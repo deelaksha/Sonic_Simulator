@@ -66,7 +66,7 @@ describe("watermarkstat / pg-drop layouts", () => {
     sw(S1(), "config interface speed Ethernet2 100");
     iperf(byName("H3").id, "iperf3 -s");
     iperf(byName("H1").id, "iperf3 -c 192.168.3.10 -u -b 200M -t 2");
-    advance(1000);
+    advance(61_000); // the watermarks are polled every 60 s
     const bp = show("show buffer_pool watermark").split("\n");
     expect(bp[0]).toBe("Shared pool maximum occupancy:");
     expect(bp[1].trim().split(/\s+/)).toEqual(["Pool", "Bytes"]);
@@ -90,6 +90,7 @@ describe("watermarkstat / pg-drop layouts", () => {
 describe("wredstat", () => {
   it("per-port blocks with the real header and live WRED drops", () => {
     sw(S1(), "config interface speed Ethernet2 100");
+    sw(S1(), "counterpoll queue interval 100");
     sw(S1(), "config qos interface bind Ethernet2 wred-policy LAB-WRED");
     iperf(byName("H3").id, "iperf3 -s");
     iperf(byName("H1").id, "iperf3 -c 192.168.3.10 -u -b 110M -t 5");
@@ -98,7 +99,9 @@ describe("wredstat", () => {
     expect(drops).toBeGreaterThan(0);
     const l = show("show queue wredcounters Ethernet2").split("\n");
     expect(l[0]).toBe("     Port    TxQ    WredDrp/pkts    WredDrp/bytes    EcnMarked/pkts    EcnMarked/bytes");
-    expect(l[2]).toMatch(new RegExp(`^Ethernet2\\s+UC0\\s+${drops}\\s+0\\s+0\\s+0$`));
+    const shown = Number(/^Ethernet2\s+UC0\s+(\d+)\s+0\s+0\s+0$/.exec(l[2])![1]); // one 100 ms poll behind at most
+    expect(shown).toBeGreaterThan(drops * 0.8);
+    expect(shown).toBeLessThanOrEqual(drops);
     expect(l[17]).toMatch(/^Ethernet2\s+MC15\s+0/);
     expect(show("show queue wredcounters").split("\n")[2]).toMatch(/^\s*CPU\s+MC0\s+0/);
     expect(show("show queue wredcounters Ethernet99")).toBe("Port does not exist! Ethernet99");

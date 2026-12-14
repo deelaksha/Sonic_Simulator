@@ -5,6 +5,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 2001:db8:1::/64 - Ethernet2 S1 - S3 Ethernet2 - H3 2001:db8:3::/64, and a second way through S2. OSPFv3 area 0 on all links.";
+
 /** A host's global (SLAAC) IPv6 address in `prefix`, or "" before it has one. */
 const globalAddr = (c: CheckCtx, host: string, prefix: string) => c.dev(host).interfaces[0]?.ipv6.find((a) => a.address.startsWith(prefix))?.address ?? "";
 const h1ToH3 = (c: CheckCtx) => {
@@ -90,9 +93,18 @@ registerMission({
       check: (c) => h1ToH3(c),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 reaches H3 and 2001:db8:3::1 over IPv6.",
+  diagnostics: [
+    { device: "H1", shell: "ping6 -c 1 2001:db8:3::1", look: "A timeout. No router on the way reports an error, so the request may have arrived.", shows: /timeout/ },
+    { device: "S3", klish: "show ipv6 route", look: "The reply needs a route to the network of H1, 2001:db8:1::/64. Is it there?", shows: /^(?![\s\S]*2001:db8:1::\/64)[\s\S]*2001:db8:12::\/64/ },
+    { device: "S1", klish: "show ipv6 ospf6 interface", look: "Which interfaces of S1 take part in OSPFv3? Look for the port of H1.", shows: /^(?![\s\S]*2001:db8:1::1)[\s\S]*Hello 10/ },
+  ],
+  traceHint: "The echo request arrives at S3. The reply has no route back to 2001:db8:1::/64 and never reaches H1.",
+  rootCause: "OSPFv3 is not enabled on Ethernet2 of S1, the port of H1.",
   solution: [{ device: "S1", klish: ["configure terminal", "interface Ethernet 2", "ipv6 ospf6 area 0", "end"], waitMs: 3000 }],
   explanation:
-    "S1's Ethernet2 had lost `ipv6 ospf6 area 0`. In OSPFv3 an interface is enabled per interface, and only enabled interfaces contribute their prefixes to the router's Intra-Area-Prefix LSA (RFC 5340 §4.4.3.9), so 2001:db8:1::/64 vanished from everyone else's table even though all adjacencies were Full. H1's packets reached H3, but the replies had no route back. Re-enabling OSPFv3 on the (passive) interface advertises the prefix again.",
+    "OSPFv3 announces only the networks of interfaces where it is enabled (RFC 5340). The neighbours of S1 stayed Full, because the links between the switches were not changed, but nobody knew the network of H1. The port can be passive: it is announced, but no OSPF packets go to the host.",
 });
 
 registerMission({
@@ -123,7 +135,15 @@ registerMission({
       check: (c) => h1ToH3(c),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H3 makes its own address in 2001:db8:3::/64, and H1 reaches it.",
+  diagnostics: [
+    { device: "H3", shell: "ip -6 addr", look: "There must be a global address, one that starts with 2001:db8:3. Empty output means no address at all.", shows: /^(?![\s\S]*2001:db8:3:)/ },
+    { device: "S3", klish: "show ipv6 interfaces", look: "Ethernet2 is the gateway port of H3. Which addresses does it have?", shows: /Ethernet2 +fe80/ },
+  ],
+  traceHint: "Capture in the Linux shell with `sudo tcpdump -i Ethernet2 -nn -v ip6`, first on S1, then on S3. The router advertisement of S1 has a 'prefix info option' with 2001:db8:1::/64. S3 sends nothing like it. Advertisements are minutes apart, so wait.",
+  rootCause: "Ethernet2 on S3 has no global IPv6 address. 2001:db8:3::1/64 is missing.",
   solution: [{ device: "S3", klish: ["configure terminal", "interface Ethernet 2", "ipv6 address 2001:db8:3::1/64", "end"], waitMs: 3000 }],
   explanation:
-    "S3's Ethernet2 had lost its global address 2001:db8:3::1/64, so its Router Advertisements carried no Prefix Information option and H3 had nothing to build an address from (RFC 4862 §5.5.3); OSPFv3 also stopped advertising the subnet. Restoring the address makes S3 send an RA with the /64 at once: H3 autoconfigures its EUI-64 address and the prefix is back in OSPFv3.",
+    "A host makes its own address (SLAAC) from the prefix that the router advertises, and the router advertises the prefixes of its own addresses on the port. Without an address there was no prefix, and also no route to this network. When the address comes back, S3 sends an advertisement at once.",
 });

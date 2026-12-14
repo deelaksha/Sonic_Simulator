@@ -61,6 +61,7 @@ registerLab("qos", (api) => {
     "5. WRED: config qos interface bind Ethernet2 wred-policy LAB-WRED → early drops, lower show queue watermark",
     "6. PFC (lossless): config pfc priority Ethernet2 3 on, send with -S 104 (DSCP 26): no drops,",
     "   the sender is paused instead → show pfc counters (Tx on Ethernet0/1)",
+    "7. PFC storm: H3: pfc_gen.py -i eth0 -p 8 -t 65535 -n 600000 → UC3 stands still; pfcwd start Ethernet2 200 finds it",
     "Watch:   show queue counters [Ethernet2]   show queue watermark   show pfc counters",
     "         show interfaces counters (port utilisation)   config interface speed Ethernet2 100",
   ]);

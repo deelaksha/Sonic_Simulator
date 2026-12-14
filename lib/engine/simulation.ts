@@ -23,10 +23,12 @@ import { sflowSample, countCast } from "../sflow/agent";
 import { classifyDrop, recordDrop } from "../control/drops";
 import { dispatchL2, isLinkLocalControl } from "../control";
 import { egressMember, lagOf, lineEgress, lineIngress, rejectingEgress, rejectingIngress, trapToCpu } from "../control/hooks";
+import { ETH_P_MAC_CONTROL } from "../protocols/pfc";
 import { hostReceive } from "../protocols/host";
 import { routerReceive } from "../protocols/router";
 import { echoPayload, ICMP_ECHO_TOTAL, ICMP_HEADER_BYTES } from "../protocols/icmp";
 import { ipOutput, routeTableSnapshot } from "../protocols/ipv4";
+import { sr0SourceInterface } from "../protocols/srv6";
 import { buildFrame, DOT1Q_BYTES } from "../protocols/ethernet";
 import { BROADCAST_MAC, normalizeMac, isBroadcast } from "../models/mac";
 import { rebuildConnectedRoutes } from "../models/factory";
@@ -289,7 +291,7 @@ export class Simulation implements SimContext {
   runDnsResolve(clientId: string, name: string, serverIp?: string): DnsResult {
     const client = this.state.devices[clientId];
     if (!client) return { name, ok: false, reason: "no-device" };
-    const ns = serverIp ?? (client.config.features?.dns as { nameservers?: string[] } | undefined)?.nameservers?.[0];
+    const ns = serverIp ?? (client.config.features?.dns as { nameservers?: string[] } | undefined)?.nameservers?.find((x) => !x.includes(":"));
     if (!ns) return { name, ok: false, reason: "no-nameserver" };
     const match = longestPrefixMatch(client.routingTable, ns);
     if (!match) return { name, ok: false, reason: "no-route", server: ns };
@@ -768,6 +770,8 @@ export class Simulation implements SimContext {
     // IEEE 802.1D link-local control (LLDP, LACP, STP…): consumed by the
     // receiving device's daemons; a bridge never forwards these.
     if (isLinkLocalControl(frame.ethernet.dstMac)) {
+      // MAC control (pause frames) ends in the port's MAC: no trap, no CPU.
+      if (frame.ethernet.typeCode === ETH_P_MAC_CONTROL) return void dispatchL2(this, device, iface, frame);
       // LACP/LLDP/STP are trapped from the ASIC to the CPU (CoPP may police them).
       if ((isSwitch(device.type) || isRouter(device.type)) && !trapToCpu(this, device, iface, frame)) return;
       if (!dispatchL2(this, device, iface, frame) && isSwitch(device.type)) {
@@ -916,7 +920,9 @@ export class Simulation implements SimContext {
       });
       return { seq, success: false, reason: "no-route" };
     }
-    const egress = own ?? findInterface(src, match!.route.interfaceId);
+    const viaSr0 = !own && !!match!.route.srv6;
+    const egress = own ?? (viaSr0 ? sr0SourceInterface(src, primaryIpv4) : findInterface(src, match!.route.interfaceId));
+    if (viaSr0 && !egress) return { seq, success: false, reason: "no-src-ip" };
     if (!egress || egress.adminState !== "up") return { seq, success: false, reason: "iface-down" };
     const srcAddr = own ? { address: dstIp } : primaryIpv4(egress);
     if (!srcAddr) return { seq, success: false, reason: "no-src-ip" };
@@ -1118,7 +1124,9 @@ export class Simulation implements SimContext {
       });
       return { seq, success: false, reason: "no-route" };
     }
-    const egress = own ?? findInterface(src, match!.route.interfaceId);
+    const viaSr0 = !own && !!match!.route.srv6;
+    const egress = own ?? (viaSr0 ? sr0SourceInterface(src, primaryIpv6) : findInterface(src, match!.route.interfaceId));
+    if (viaSr0 && !egress) return { seq, success: false, reason: "no-src-ip" };
     if (!egress || egress.adminState !== "up") return { seq, success: false, reason: "iface-down" };
     const srcAddr = own ? { address: dstIp } : primaryIpv6(egress);
     if (!srcAddr) return { seq, success: false, reason: "no-src-ip" };

@@ -110,6 +110,6 @@ describe("sonic-cli poe (config-plane)", () => {
       "configure terminal",
       "poe usage-threshold 200",
     ]);
-    expect(global.text).toContain("usage-threshold must be an integer 1..99");
+    expect(global.text).toContain("Value out of range(");
   });
 });

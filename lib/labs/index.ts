@@ -4,6 +4,7 @@ import "./lldp-lab";
 import "./bfd-lab";
 import "./ospf-lab";
 import "./ospf-areas-lab";
+import "./isis-lab";
 import "./bgp-lab";
 import "./bgp-policy-lab";
 import "./snmp-lab";
@@ -21,7 +22,9 @@ import "./l3-services-lab";
 import "./ipv6-lab";
 import "./multicast-lab";
 import "./lan-lab";
+import "./aaa-lab";
 import "./macsec-lab";
+import "./srv6-lab";
 import "./stp-lab";
 
 export * from "./registry";

@@ -16,6 +16,8 @@ function sw(): { state: NetworkState; device: Device } {
   resetMacCounter(1);
   resetIds();
   const device = createDevice({ id: "sw1", type: "switch", name: "SW1", x: 0, y: 0, ports: 4 });
+  // a switch with 4-lane 100G ports
+  device.interfaces.filter((i) => !i.management).forEach((i, n) => Object.assign(i, { name: `Ethernet${n * 4}`, speed: 100_000 }));
   return { state: { devices: { sw1: device }, connections: [] }, device };
 }
 function ctxFor(state: NetworkState, device: Device): CommandContext {

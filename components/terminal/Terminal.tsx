@@ -14,6 +14,7 @@ import { cliModeFor, cliPrompt } from "@/lib/commands/sonic-cli";
 import { loadGrammarBrowser, completeFor, helpFor, viewForStackTop, splitTyped } from "@/lib/sonic/grammar";
 import { shellHelp } from "@/lib/commands/shell-help";
 import { isSwitch } from "@/lib/models/device";
+import { deviceOfTerminal, terminalNumber } from "@/lib/store/terminal-id";
 
 const FILLER = "\u200b";
 type Entry = { text: string; kind: "input" | "output"; lineKind?: LineKind };
@@ -74,18 +75,19 @@ function InputLine({ text }: { text: string }) {
   return <span className="text-green-400">{text}</span>;
 }
 
-export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) {
-  const device = useLabStore((s) => (selectedDeviceId ? s.network.devices[selectedDeviceId] : undefined));
-  const lines = useLabStore((s) => (selectedDeviceId ? s.terminals[selectedDeviceId] : undefined));
-  const history = useLabStore((s) => (selectedDeviceId ? s.terminalHistory[selectedDeviceId] : undefined));
+/** `active`: this one gets the keyboard when several are shown side by side. */
+export function Terminal({ id: termId, active = true }: { id?: string; active?: boolean }) {
+  const device = useLabStore((s) => (termId ? s.network.devices[deviceOfTerminal(termId)] : undefined));
+  const lines = useLabStore((s) => (termId ? s.terminals[termId] : undefined));
+  const history = useLabStore((s) => (termId ? s.terminalHistory[termId] : undefined));
   const execCommand = useLabStore((s) => s.execCommand);
   const appendTerminal = useLabStore((s) => s.appendTerminal);
   const clearScreen = useLabStore((s) => s.clearScreen);
   const pushHistory = useLabStore((s) => s.pushHistory);
   const focusNonce = useLabStore((s) => s.terminalFocusNonce);
-  const cliOverride = useLabStore((s) => (selectedDeviceId ? s.cliMode[selectedDeviceId] : undefined));
+  const cliOverride = useLabStore((s) => (termId ? s.cliMode[termId] : undefined));
   // A running tcpdump owns this device's terminal until -c count or Ctrl+C.
-  const capturing = useLabStore((s) => (selectedDeviceId ? !!s.liveCaptures[selectedDeviceId] : false));
+  const capturing = useLabStore((s) => (termId ? !!s.liveCaptures[termId] : false));
   const stopLiveCapture = useLabStore((s) => s.stopLiveCapture);
 
   const [input, setInput] = useState("");
@@ -93,6 +95,8 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
   const [histIndex, setHistIndex] = useState(-1);
   const [focused, setFocused] = useState(false);
   const [running, setRunning] = useState(false);
+  /** A program waits for a password: what is typed is not shown, and not kept in the history. */
+  const [asking, setAsking] = useState<{ text: string; command: string; tries: number } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const hiddenRef = useRef<HTMLInputElement>(null);
@@ -118,8 +122,11 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
   }, [lines]);
 
   useEffect(() => {
-    if (focusNonce) hiddenRef.current?.focus();
+    if (focusNonce && active) hiddenRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusNonce]);
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   // On device switch: flush any running process to its device, reset the line.
   useEffect(() => {
@@ -133,13 +140,18 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
     setInput("");
     setCursor(0);
     setHistIndex(-1);
+    setAsking(null);
     atBottomRef.current = true;
-    hiddenRef.current?.focus();
-  }, [selectedDeviceId, appendTerminal]);
+    if (activeRef.current) hiddenRef.current?.focus();
+  }, [termId, appendTerminal]);
 
+  // Closed while a command still prints: the rest is there when it is opened again.
   useEffect(() => () => {
-    if (procRef.current?.timer) clearTimeout(procRef.current.timer);
-  }, []);
+    const p = procRef.current;
+    procRef.current = null;
+    if (p?.timer) clearTimeout(p.timer);
+    if (p?.remaining.length) appendTerminal(p.deviceId, p.remaining);
+  }, [appendTerminal]);
 
   // Load the real device KLISH grammar (drives sonic-cli tab-completion + `?` help).
   const [, setGrammarReady] = useState(0);
@@ -186,27 +198,27 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
 
   /** Run one line. The mode is read from the store: in a multi-line paste every line can change it. */
   const runLine = useCallback((raw: string, stream: boolean) => {
-    if (!selectedDeviceId) return;
+    if (!termId) return;
     const trimmed = raw.trim();
     const now = useLabStore.getState();
-    const stack = cliModeFor(now.network.devices[selectedDeviceId], now.cliMode[selectedDeviceId]);
+    const stack = cliModeFor(now.network.devices[deviceOfTerminal(termId)], now.cliMode[termId]);
     const modal = stack.length > 0;
-    appendTerminal(selectedDeviceId, [{ text: `${modal ? cliPrompt(stack, user) : bashPrompt} ${raw}`, kind: "input" }]);
+    appendTerminal(termId, [{ text: `${modal ? cliPrompt(stack, user) : bashPrompt} ${raw}`, kind: "input" }]);
     if (!trimmed) return;
 
-    pushHistory(selectedDeviceId, trimmed);
+    pushHistory(termId, trimmed);
     const name = trimmed.split(/\s+/)[0];
 
     // Modal sonic-cli: execCommand handles the grammar + mode transitions; the
     // prompt re-renders reactively from the store's cliMode. No streaming here.
     if (modal) {
-      const res = execCommand(selectedDeviceId, trimmed);
+      const res = execCommand(termId, trimmed);
       if (res.clear) {
-        clearScreen(selectedDeviceId);
+        clearScreen(termId);
         return;
       }
       appendTerminal(
-        selectedDeviceId,
+        termId,
         res.output.map((o) => ({ text: o.text, kind: "output", lineKind: o.kind })),
       );
       return;
@@ -214,40 +226,50 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
 
     // bash shell
     if (name === "exit" || name === "logout") {
-      appendTerminal(selectedDeviceId, [{ text: "logout", kind: "output", lineKind: "muted" }]);
+      appendTerminal(termId, [{ text: "logout", kind: "output", lineKind: "muted" }]);
       return;
     }
     if (name !== "sonic-cli" && !resolveCommand(name)) {
-      appendTerminal(selectedDeviceId, [
+      appendTerminal(termId, [
         { text: `bash: ${name}: command not found`, kind: "output", lineKind: "error" },
       ]);
       return;
     }
 
-    const res = execCommand(selectedDeviceId, trimmed);
+    const res = execCommand(termId, trimmed);
     if (res.clear) {
-      clearScreen(selectedDeviceId);
+      clearScreen(termId);
       return;
     }
     const entries: Entry[] = res.output.map((o) => ({ text: o.text, kind: "output", lineKind: o.kind }));
+    if (res.passwordPrompt) setAsking({ ...res.passwordPrompt, tries: 1 });
     if (stream && STREAM_CMDS.has(name) && entries.length > 0) {
-      procRef.current = { deviceId: selectedDeviceId, remaining: entries, cancelled: false, timer: null };
+      procRef.current = { deviceId: termId, remaining: entries, cancelled: false, timer: null };
       setRunning(true);
       stepStream();
     } else {
-      appendTerminal(selectedDeviceId, entries);
+      appendTerminal(termId, entries);
     }
-  }, [selectedDeviceId, user, bashPrompt, appendTerminal, pushHistory, execCommand, clearScreen, stepStream]);
+  }, [termId, user, bashPrompt, appendTerminal, pushHistory, execCommand, clearScreen, stepStream]);
 
   const submit = useCallback(() => {
+    if (asking && termId) {
+      setInput("");
+      setCursor(0);
+      const { output } = execCommand(termId, `sshpass -p ${input.includes("'") ? `"${input}"` : `'${input}'`} ${asking.command}`);
+      const again = asking.tries < 3 && output.some((o) => o.text.startsWith("Permission denied"));
+      appendTerminal(termId, [{ text: asking.text, kind: "output" }, ...output.map((o) => ({ text: o.text, kind: "output" as const, lineKind: o.kind }))]);
+      setAsking(again ? { ...asking, tries: asking.tries + 1 } : null);
+      return;
+    }
     setInput("");
     setCursor(0);
     setHistIndex(-1);
     runLine(input, true);
-  }, [input, runLine]);
+  }, [input, runLine, asking, termId, execCommand, appendTerminal]);
 
   const complete = useCallback(() => {
-    if (!selectedDeviceId) return;
+    if (!termId) return;
     // Modal sonic-cli: complete against the real device grammar for this view.
     if (modal) {
       const view = viewForStackTop(cliStack[cliStack.length - 1]);
@@ -258,7 +280,7 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
         setInput(done);
         setCursor(done.length);
       } else if (r.candidates.length > 0) {
-        appendTerminal(selectedDeviceId, [
+        appendTerminal(termId, [
           { text: `${promptText} ${input}`, kind: "input" },
           { text: r.candidates.map((c) => c.token).join("  "), kind: "output", lineKind: "muted" },
         ]);
@@ -281,7 +303,7 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
         setInput(partial);
         setCursor(partial.length);
       } else {
-        appendTerminal(selectedDeviceId, [
+        appendTerminal(termId, [
           { text: `${promptText} ${input}`, kind: "input" },
           { text: matches.join("  "), kind: "output", lineKind: "muted" },
         ]);
@@ -289,18 +311,18 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
     };
     if (parts.length <= 1) apply(parts[0] ?? "", completions, "");
     else if (parts[0] === "ip" && parts.length === 2) apply(parts[1], IP_SUBS, "ip ");
-  }, [input, selectedDeviceId, completions, appendTerminal, promptText, modal, cliStack]);
+  }, [input, termId, completions, appendTerminal, promptText, modal, cliStack]);
 
   // `?` context help: list the commands/args valid at the cursor — KLISH from the
   // device grammar, the Linux/Click shell from the command registry (shell-help.ts).
   const showHelp = useCallback(() => {
-    if (!selectedDeviceId) return;
+    if (!termId) return;
     const cands = modal ? helpFor(viewForStackTop(cliStack[cliStack.length - 1]), input) : shellHelp(input);
     const body = cands.length
       ? cands.map((c) => ({ text: `  ${c.token.padEnd(24)} ${c.help}`, kind: "output" as const, lineKind: "muted" as const }))
       : [{ text: "  % No matching commands", kind: "output" as const, lineKind: "muted" as const }];
-    appendTerminal(selectedDeviceId, [{ text: `${promptText} ${input}?`, kind: "input" }, ...body]);
-  }, [input, selectedDeviceId, appendTerminal, promptText, cliStack, modal]);
+    appendTerminal(termId, [{ text: `${promptText} ${input}?`, kind: "input" }, ...body]);
+  }, [input, termId, appendTerminal, promptText, cliStack, modal]);
 
   const recallHistory = useCallback(
     (dir: -1 | 1) => {
@@ -340,23 +362,24 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
 
       if (ctrl && e.key.toLowerCase() === "l") {
         e.preventDefault();
-        if (selectedDeviceId) clearScreen(selectedDeviceId);
+        if (termId) clearScreen(termId);
         return;
       }
       if (ctrl && e.key.toLowerCase() === "c") {
         if (e.shiftKey) return; // Ctrl+Shift+C → let the browser copy
         if (typeof window !== "undefined" && window.getSelection()?.toString()) return; // copy selection
         e.preventDefault();
-        if (capturing && selectedDeviceId) {
-          appendTerminal(selectedDeviceId, [{ text: "^C", kind: "output", lineKind: "muted" }]);
-          stopLiveCapture(selectedDeviceId);
+        if (capturing && termId) {
+          appendTerminal(termId, [{ text: "^C", kind: "output", lineKind: "muted" }]);
+          stopLiveCapture(termId);
           return;
         }
         if (running) {
           cancelRun(true);
           return;
         }
-        if (selectedDeviceId) appendTerminal(selectedDeviceId, [{ text: `${promptText} ${input}^C`, kind: "input" }]);
+        if (termId) appendTerminal(termId, [asking ? { text: `${asking.text}^C`, kind: "output" } : { text: `${promptText} ${input}^C`, kind: "input" }]);
+        setAsking(null);
         setInput("");
         setCursor(0);
         setHistIndex(-1);
@@ -404,6 +427,8 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
         const left = input.slice(0, cursor).replace(/\s*\S+\s*$/, "");
         setInput(left + input.slice(cursor));
         setCursor(left.length);
+      } else if (asking && (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Tab")) {
+        e.preventDefault();
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         recallHistory(-1);
@@ -413,7 +438,7 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
       } else if (e.key === "Tab") {
         e.preventDefault();
         complete();
-      } else if (e.key === "?" && (modal || (cursor === input.length && !literalQuestionMark(input)))) {
+      } else if (e.key === "?" && !asking && (modal || (cursor === input.length && !literalQuestionMark(input)))) {
         e.preventDefault();
         showHelp();
       } else if (e.key.length === 1 && !ctrl && !e.altKey) {
@@ -435,6 +460,7 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
   const onPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
       e.preventDefault();
       if (running || capturing) return;
+      if (asking) return insert(e.clipboardData.getData("text").split(/[\r\n]/)[0]);
       // Like a real terminal: every complete line runs, what follows the last line break stays to be edited.
       const lines = (input.slice(0, cursor) + e.clipboardData.getData("text")).split(/\r\n|\r|\n/);
       const rest = lines.pop()!;
@@ -448,7 +474,7 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
     hiddenRef.current?.focus();
   };
 
-  if (!selectedDeviceId || !device) {
+  if (!termId || !device) {
     return (
       <Empty icon={<TerminalSquare size={26} />} title="No terminal open">
         Click a device, or choose one with the + above.
@@ -456,9 +482,10 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
     );
   }
 
-  const before = input.slice(0, cursor);
-  const at = input.slice(cursor, cursor + 1) || " ";
-  const after = input.slice(cursor + 1);
+  const shown = asking ? "" : input;
+  const before = shown.slice(0, cursor);
+  const at = shown.slice(cursor, cursor + 1) || " ";
+  const after = shown.slice(cursor + 1);
 
   return (
     <div className="relative flex h-full flex-col bg-sunken" data-theme="dark" onMouseUp={focusInput}>
@@ -500,7 +527,9 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
         {/* live prompt line — hidden while a foreground process runs */}
         {!running && !capturing && (
           <div className="whitespace-pre-wrap break-all">
-            {modal ? (
+            {asking ? (
+              <span className="text-fg">{asking.text}</span>
+            ) : modal ? (
               <span className="text-green-400">{promptText} </span>
             ) : (
               <>
@@ -528,7 +557,7 @@ export function Terminal({ deviceId: selectedDeviceId }: { deviceId?: string }) 
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         className="fixed -top-96 left-0 h-1 w-1 opacity-0"
-        aria-label={`Terminal of ${device.name}`}
+        aria-label={`Terminal of ${device.name}${terminalNumber(termId) > 1 ? ` (${terminalNumber(termId)})` : ""}`}
         autoCapitalize="off"
         autoCorrect="off"
         spellCheck={false}

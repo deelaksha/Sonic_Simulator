@@ -9,6 +9,9 @@ import { CheckCtx } from "../check";
 import { peekFeatureState } from "../../models/feature-state";
 import { QueueCounters, classify } from "../../protocols/qos-model";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - Ethernet0 S1, H2 192.168.2.10 - Ethernet1 S1, S1 Ethernet2 - H3 192.168.3.10 (network card with 1 Gbit/s).";
+
 const queue = (c: CheckCtx, port: string, q: number) => peekFeatureState<QueueCounters>(c.dev("S1"), "qos-queues")?.[port]?.[q];
 const strictBound = (c: CheckCtx) => /scheduler policy: LAB-STRICT/.test(c.shell("S1", "show qos interface Ethernet2"));
 /** Sender Mbit/s of a 1 s iperf3 TCP test H1 → H3, run on a copy (needs H3's server). */
@@ -104,9 +107,17 @@ registerMission({
         classify(c.dev("S1"), "Ethernet1", "Ethernet2", 10).queue === 1 && classify(c.dev("S1"), "Ethernet0", "Ethernet2", 46).queue === 5,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "Packets with the mark EF (DSCP 46) from H1 and from H2 leave S1 through queue UC5 of Ethernet2.",
+  diagnostics: [
+    { device: "S1", shell: "show qos interface Ethernet0", look: "This is the port of H1, which works." },
+    { device: "S1", shell: "show qos interface Ethernet1", look: "Compare the port of H2 with it.", shows: /No qos bindings on Ethernet1/ },
+  ],
+  traceHint: "The iperf3 stream is simulated as a flow, so it has no single packets in the trace. Follow the queue counters instead: run `iperf3 -c 192.168.3.10 -u -b 10M -S 184 -t 2` on H2, then `show queue counters Ethernet2` on S1. The packets are in UC0 and not in UC5.",
+  rootCause: "Ethernet1 on S1, the port of H2, has no map from DSCP to traffic class.",
   solution: [{ device: "S1", shell: ["show qos interface Ethernet1", "config qos interface bind Ethernet1 dscp-tc LAB-DSCP"] }],
   explanation:
-    "Ethernet1 (H2's port) had lost its DSCP_TO_TC_MAP binding. SONiC classifies on the ingress port, and a port with no map uses the HwSKU default, which maps every DSCP to TC 0. H2's EF packets therefore landed in best-effort UC0 on Ethernet2 and were dropped along with the bulk traffic whenever the port congested, while H1's EF still reached UC5. `show queue counters Ethernet2` showed it right away. Binding LAB-DSCP to Ethernet1 again restores DSCP 46 → TC 5 → UC5.",
+    "The switch looks at the mark when a packet comes in, with the map of the port where it arrives. Without a map every packet goes to traffic class 0 and queue UC0, the queue for normal data. When the link is full, the voice packets of H2 wait and are dropped there with all others. The mark in the packet was correct all the time.",
 });
 
 registerMission({
@@ -138,7 +149,15 @@ registerMission({
       check: (c) => c.dev("S1").interfaces.find((i) => i.name === "Ethernet2")?.adminState === "up",
     },
   ],
+  topology: TOPOLOGY,
+  expected: "A TCP transfer from H1 to H3 reaches about 940 Mbit/s.",
+  diagnostics: [
+    { device: "H1", shell: "iperf3 -c 192.168.3.10 -t 2", look: "The transfer is steady, but ten times too slow.", shows: /94\.1 Mbits\/sec/ },
+    { device: "S1", shell: "show interfaces status", look: "Compare the column Speed of the ports on the way to H3.", shows: /Ethernet2 .* 100M / },
+  ],
+  traceHint: "The iperf3 stream is simulated as a flow, so it has no single packets in the trace. Run `show interfaces counters` on S1 during the transfer: Ethernet2 has a TX_UTIL of about 100 %.",
+  rootCause: "Ethernet2 on S1, the port to H3, is set to 100 Mbit/s.",
   solution: [{ device: "S1", shell: ["show interfaces status", "config interface speed Ethernet2 25000"] }],
   explanation:
-    "Ethernet2 had been forced to 100 Mb/s, so the 1G path H1 → H3 now had a 100M bottleneck: TCP settled at about 94 Mbit/s of goodput, Ethernet2 showed 100 % TX_UTIL in `show interfaces counters`, and the excess queued and dropped there. A link runs at the lower speed of its two ends, so restoring the port speed lets the link run at H3's 1G NIC rate again and TCP climbs back to about 941 Mbit/s.",
+    "The slowest link on the way sets the speed of a transfer. A link also runs at the lower speed of its two ends, so a 100 Mbit/s setting on the switch slows down the 1 Gbit/s card of H3. Of 100 Mbit/s about 94 are left for data, the rest are headers.",
 });

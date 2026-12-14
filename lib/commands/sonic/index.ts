@@ -53,6 +53,7 @@ import { sysinfoModule } from "./sysinfo";
 import { runcfgModule } from "./runcfg";
 import { buffersModule } from "./buffers";
 import { macsecModule } from "./macsec";
+import { srv6Module } from "./srv6";
 const MODULES: SonicFeatureModule[] = [
   countersModule,
   syslogModule,
@@ -100,6 +101,7 @@ const MODULES: SonicFeatureModule[] = [
   runcfgModule,
   buffersModule,
   macsecModule,
+  srv6Module,
 ];
 
 const CONFIG_CMDS: SonicCmd[] = MODULES.flatMap((m) => m.config);

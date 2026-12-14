@@ -228,6 +228,7 @@ function Sidebar({ sessionId, slug, collapsed, setCollapsed, onNavigate }: { ses
               sec.pages.map((p) => (
                 <Link
                   key={p.slug}
+                  prefetch={false}
                   href={sessionPath(sessionId, p.slug)}
                   onClick={onNavigate}
                   title={collapsed ? `${p.title} — ${p.summary}` : p.summary}

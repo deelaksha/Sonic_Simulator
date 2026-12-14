@@ -167,6 +167,21 @@ function setIfParam(ctx: CommandContext, args: string[]): CommandResult {
       p.area = a;
       break;
     }
+    case "authentication":
+      if (value !== undefined && value !== "message-digest" && value !== "null") return { output: [err("% authentication must be message-digest or null, or nothing for a simple password")] };
+      p.auth = value === "message-digest" ? "md5" : value === "null" ? "null" : "simple";
+      break;
+    case "authentication-key":
+      if (!value) return { output: [err("% authentication-key: key required")] };
+      p.authKey = value.slice(0, 8);
+      break;
+    case "message-digest-key": {
+      const id = rangeNum(value, 1, 255);
+      const key = r.rest[3];
+      if (id === null || r.rest[2] !== "md5" || !key) return { output: [err("% Usage: message-digest-key <1-255> md5 <key>")] };
+      p.md5Key = { id, key: key.slice(0, 16) };
+      break;
+    }
     default:
       return { output: [err(`% Unknown OSPF interface parameter "${param ?? ""}"`)] };
   }
@@ -182,6 +197,9 @@ const PARAM_KEY: Record<string, keyof OspfIfParams> = {
   network: "network",
   bfd: "bfd",
   area: "area",
+  authentication: "auth",
+  "authentication-key": "authKey",
+  "message-digest-key": "md5Key",
 };
 
 function clearIfParam(ctx: CommandContext, args: string[]): CommandResult {
@@ -329,8 +347,13 @@ const config: SonicCmd[] = [
         entry().defaultCost = n;
         return { output: [] };
       }
+      if (typeTok === "authentication") {
+        if (pos[2] !== undefined && pos[2] !== "message-digest") return { output: [err(`config router ospf area: unknown option '${pos[2]}'`)] };
+        entry().auth = pos[2] ? "md5" : "simple";
+        return { output: [] };
+      }
       if (typeTok !== undefined && typeTok !== "stub" && typeTok !== "nssa") {
-        return { output: [err(`config router ospf area: type must be stub, nssa, range or default-cost (got '${typeTok}')`)] };
+        return { output: [err(`config router ospf area: type must be stub, nssa, range, default-cost or authentication (got '${typeTok}')`)] };
       }
       // VTY_GET_OSPF_AREA_ID_NO_BB (ospfd/ospf_vty.h:20).
       if (typeTok !== undefined && area === "0.0.0.0") return { output: [err(`% You can't configure ${typeTok} to backbone`)] };
@@ -365,6 +388,10 @@ const config: SonicCmd[] = [
       }
       if (pos[1] === "default-cost") {
         entry.defaultCost = undefined;
+        return { output: [] };
+      }
+      if (pos[1] === "authentication") {
+        entry.auth = undefined;
         return { output: [] };
       }
       if (pos[1] !== undefined) {
@@ -410,8 +437,8 @@ const config: SonicCmd[] = [
     summary: "Originate a type-5 default route ([always] [metric <n>] [metric-type 1|2])",
     run(args, ctx): CommandResult {
       const pos = positional(args);
-      const always = pos[0] === "always";
-      const m = metricOpts(always ? pos.slice(1) : pos);
+      const always = pos.includes("always"); // klish and FRR take the options in any order
+      const m = metricOpts(pos.filter((t) => t !== "always"));
       if (typeof m === "string") return { output: [err(`config router ospf default-information originate: ${m}`)] };
       state(ctx).defaultInfo = { ...(always ? { always } : {}), ...m };
       return { output: [] };

@@ -40,7 +40,7 @@
  * lib/commands/sonic-cli/features/vrrp-show.ts.
  */
 import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../types";
-import { SonicCmd, SonicFeatureModule, positional } from "./types";
+import { SonicCmd, SonicFeatureModule, clickUsageError, positional } from "./types";
 import { featureState, peekFeatureState } from "../../models/feature-state";
 import { Device, interfaceByName } from "../../models/device";
 import { isValidIpv4 } from "../../models/ip";
@@ -70,6 +70,35 @@ function parseVrid(tok: string | undefined): { vrid: number } | { error: OutputL
   const n = parseInt10(tok);
   if (n === null || n < VRID.min || n > VRID.max) return { error: err(`VRID must be ${VRID.min}-${VRID.max} (got '${tok}')`) };
   return { vrid: n };
+}
+
+/** Required arguments after `<interface_name> <vrrp_id>` and Click defaults (config/main.py:6566-7262). */
+const CLICK_ARGS: Record<string, string[]> = {
+  "ip add": ["ip_addr"],
+  "ip remove": ["ip_addr"],
+  "ipv6 add": ["ipv6_addr"],
+  "ipv6 remove": ["ipv6_addr"],
+  "track_interface add": ["track_interface"],
+  "track_interface remove": ["track_interface"],
+  pre_empt: ["mode"],
+};
+const CLICK_DEFAULT: Record<string, string> = { priority: "100", adv_interval: "1", version: "3" };
+
+/** `config interface vrrp|vrrp6 ...` with Click's missing-argument error and default values. */
+function withClickArgs(c: SonicCmd): SonicCmd {
+  if (c.path[0] !== "interface") return c;
+  const sub = c.path.slice(2).join(" ");
+  const names = ["interface_name", "vrrp_id", ...(CLICK_ARGS[sub] ?? [])];
+  return {
+    ...c,
+    run(args, ctx) {
+      const pos = positional(args);
+      if (pos.length < names.length) {
+        return { output: clickUsageError(`config ${c.path.join(" ")}`, names.map((n) => `<${n}>`).join(" "), `Missing argument "<${names[pos.length]}>".`) };
+      }
+      return c.run(pos.length === 2 && CLICK_DEFAULT[sub] ? [...pos, CLICK_DEFAULT[sub]] : args, ctx);
+    },
+  };
 }
 
 function findInstance(st: VrrpConfig, iface: string, vrid: number): VrrpInstance | undefined {
@@ -594,7 +623,7 @@ const show: SonicCmd[] = [
   { path: ["vrrp6"], summary: "Show VRRP instances with an IPv6 router (FRR vrrpd)", run: clickShow6 },
 ];
 
-export const vrrpModule: SonicFeatureModule = { id: "vrrp", config, show };
+export const vrrpModule: SonicFeatureModule = { id: "vrrp", config: config.map(withClickArgs), show };
 
 // ---------------------------------------------------------------------------
 // KLISH show (sonic-mgmt-framework CLI/actioner/sonic_cli_vrrp.py show_vrrp)

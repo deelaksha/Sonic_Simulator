@@ -3,6 +3,9 @@ import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 import { vrfOf } from "../../models/vrf";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - Ethernet2 S1 Ethernet1 (10.0.13.1) - Ethernet0 (10.0.13.2) S3 - H3 192.168.3.10. On S1 both ports belong to Vrf-red.";
+
 /** VRF an interface of a switch is bound to ("default" if none). */
 const vrfOfIf = (c: CheckCtx, sw: string, ifname: string) => {
   const d = c.dev(sw);
@@ -92,9 +95,18 @@ registerMission({
       check: (c) => vrfOfIf(c, "S1", "Ethernet1") === "Vrf-red" && vrfOfIf(c, "S1", "Ethernet2") === "Vrf-red" && vrfOfIf(c, "S1", "Ethernet0") === "default" && !c.ping("H1", "10.0.12.2"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 reaches H3 through Vrf-red. The default VRF stays separate.",
+  diagnostics: [
+    { device: "H1", shell: "traceroute -n 192.168.3.10", look: "The path ends at S1 (192.168.1.1), with !N: no route.", shows: /!N/ },
+    { device: "S1", shell: "show vrf", look: "Read the names letter by letter. Which port is in which VRF?", shows: /Vrf-Red +Ethernet1/ },
+    { device: "S1", klish: "show ip route vrf Vrf-red", look: "The route to H3 is 'inactive'. Is its next hop 10.0.13.2 in a connected network of this VRF?", shows: /10\.0\.13\.2 inactive/ },
+  ],
+  traceHint: "The echo request ends at S1: 'no route to 192.168.3.10', and S1 sends an ICMP error to H1.",
+  rootCause: "Ethernet1 on S1 is in the VRF Vrf-Red. It belongs in Vrf-red, with a small r.",
   solution: [{ device: "S1", klish: ["configure terminal", "interface Ethernet 1", "ip vrf forwarding Vrf-red", "exit", "no ip vrf Vrf-Red", "end"], waitMs: 2000 }],
   explanation:
-    "Ethernet1 had been bound to a new VRF `Vrf-Red` — VRF names are case-sensitive, so this was a second, empty routing table. Vrf-red lost its connected 10.0.13.0/30, its static route to 192.168.3.0/24 via 10.0.13.2 could no longer resolve its next hop, and the uplink's addresses lived in a VRF that no host used. `show vrf` lists both VRFs side by side; binding Ethernet1 back to Vrf-red returns the connected subnet to the right table and the static route resolves again.",
+    "VRF names are case-sensitive, so there were two VRFs, each with its own routing table. The network 10.0.13.0/30 went with the port to the wrong table. In Vrf-red the route to H3 was still there, but its next hop could not be reached, so it was not used.",
 });
 
 registerMission({
@@ -129,7 +141,16 @@ registerMission({
         vrfOfIf(c, "S1", "Ethernet0") === "default",
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 has the route to 192.168.3.0/24 in Vrf-red, and H1 reaches H3.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 192.168.3.10", look: "The error comes from S1 (192.168.1.1): it has no route.", shows: /From 192\.168\.1\.1 .*Destination Net Unreachable/ },
+    { device: "S1", klish: "show ip route vrf Vrf-red", look: "H1 is in this VRF. Is there a route to 192.168.3.0/24?", shows: /^(?![\s\S]*192\.168\.3\.0\/24)[\s\S]*10\.0\.13\.0\/30/ },
+    { device: "S1", klish: "show ip route", look: "This is the default VRF. Here the route is listed, but 'inactive'.", shows: /192\.168\.3\.0\/24 .*inactive/ },
+  ],
+  traceHint: "The echo request ends at S1: 'no route to 192.168.3.10', and S1 sends an ICMP error to H1.",
+  rootCause: "The route to 192.168.3.0/24 on S1 is in the default VRF. It belongs in Vrf-red.",
   solution: [{ device: "S1", klish: ["configure terminal", "no ip route 192.168.3.0/24 10.0.13.2", "ip route vrf Vrf-red 192.168.3.0/24 10.0.13.2", "end"], waitMs: 2000 }],
   explanation:
-    "The static route had been re-entered without `vrf Vrf-red`, so it went into the default table — where its next hop 10.0.13.2 is not reachable at all, because Ethernet1 is a Vrf-red interface. Packets from H1 arrive on Ethernet2, also in Vrf-red, and are looked up only in Vrf-red; the default table is never consulted. Every VRF has its own RIB and FIB and resolves next hops only within itself, so per-VRF statics must name the VRF (`ip route vrf <name> …`), and `show ip route vrf Vrf-red` is the table that matters for the tenant.",
+    "Each VRF has its own routing table. Packets from H1 come in on a port of Vrf-red, and S1 looks only into the table of Vrf-red. In the default VRF the route was also useless, because its next hop is not reachable there. A static route for a tenant must name the VRF: `ip route vrf Vrf-red ...`.",
 });

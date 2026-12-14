@@ -6,6 +6,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - Ethernet2 S1 Ethernet1 (10.0.13.0/30) - Ethernet0 S3 Ethernet2 - H3 192.168.3.10. S2 is the third corner of the triangle and not on this path.";
+
 const INGRESS = /Ingress IP access-list H1-POLICY on Ethernet2/;
 const boundIn = (c: CheckCtx) => INGRESS.test(c.klish("S1", "show ip access-group"));
 /** `nc -z` from H1: "refused" = the SYN reached H3 (RST back), "timed out" = dropped on the way. */
@@ -128,6 +131,14 @@ registerMission({
       check: boundIn,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 gets a reply to its ping to H3. TCP port 80 from H1 to H3 stays blocked.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 2 192.168.3.10", look: "No reply, and no error message either: something drops the packets silently.", shows: /100% packet loss/ },
+    { device: "S1", klish: "show ip access-lists H1-POLICY", look: "Compare the packet counters of the two icmp rules. Which one counts, and which one stays at 0?", shows: /seq 50 permit icmp .*\(0 packets\)/ },
+  ],
+  traceHint: "The echo request arrives on S1 Ethernet2 and ends there: 'ingress ACL H1-POLICY seq 10 deny'. It never leaves S1.",
+  rootCause: "The new permit rule has number 50. Rule 10 denies the same packets and comes first.",
   solution: [
     {
       device: "S1",
@@ -135,7 +146,7 @@ registerMission({
     },
   ],
   explanation:
-    "The new rule was added as seq 50, but seq 10 (`deny icmp host 192.168.1.10 host 192.168.3.10`) matches the same packets first. SONiC turns seq into ACL rule priority (higher seq, lower priority), and the first matching rule is final, so the per-rule counters showed every ping hitting seq 10 while seq 50 stayed at 0. Giving the permit a lower seq than the deny (seq 5) makes it match first. The HTTP deny at seq 20 is untouched.",
+    "A switch checks the rules from the lowest number to the highest, and the first rule that matches decides. Rules after it are not looked at. With a lower number than the deny, the permit matches first. Rule 20, which blocks HTTP, does not change.",
 });
 
 registerMission({
@@ -172,6 +183,15 @@ registerMission({
       check: (c) => reachesPort(c, 22) && reachesPort(c, 443),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 cannot ping H3 or open TCP port 80 on it. SSH and all other traffic from H1 works.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 2 192.168.3.10", look: "The ping works. The policy says that it must not.", shows: / 0% packet loss/ },
+    { device: "S1", klish: "show ip access-group", look: "On which port is the ACL bound, and in which direction? Packets from H1 come into that port.", shows: /Egress IP access-list H1-POLICY/ },
+    { device: "S1", klish: "show ip access-lists H1-POLICY", look: "The deny rules stay at 0 while H1 pings. Only the last rule counts.", shows: /seq 10 deny icmp .*\(0 packets\)/ },
+  ],
+  traceHint: "The echo request passes S1 without any ACL event. The ACL matches only on the way back: 'egress ACL H1-POLICY seq 40 permit' for the echo reply.",
+  rootCause: "H1-POLICY is bound to Ethernet2 in the direction out. It must be bound in the direction in.",
   solution: [
     {
       device: "S1",
@@ -179,5 +199,5 @@ registerMission({
     },
   ],
   explanation:
-    "H1-POLICY was bound egress on Ethernet2 (`show ip access-group`: 'Egress IP access-list'). In that direction it only sees packets S1 sends towards H1, which are H3's replies with source 192.168.3.10. They never match the deny rules (source 192.168.1.x) and fall through to `permit ip any any`, so only seq 40 counted. An ACL filters in the stage it is bound to, so a policy written for H1's traffic has to be bound ingress on H1's port.",
+    "In the direction out the ACL sees only packets that S1 sends to H1. These are replies from H3, and their source address is not H1, so no deny rule matches. An ACL that describes the traffic of a host belongs on the host's port, in the direction in.",
 });

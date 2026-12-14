@@ -130,7 +130,7 @@ function ssh(args: string[], ctx: CommandContext, password?: string): CommandRes
   }
 
   // --- connection and password ---
-  type Login = { output: OutputLine[]; session?: Session; account?: Account };
+  type Login = { output: OutputLine[]; session?: Session; account?: Account; ask?: string };
   const login = ctx.runSim((sim): Login => {
     const c = tcpConnect(sim, ctx.device, ip, t.port, { process: "ssh" });
     if (!c.ok) return { output: [err(`ssh: connect to host ${t.host} port ${t.port}: ${WHY[c.reason]}`)] };
@@ -150,8 +150,7 @@ function ssh(args: string[], ctx: CommandContext, password?: string): CommandRes
     if (password === undefined) {
       close();
       authLog(sim, s.server, "sshd", "INFO", `Connection closed by authenticating user ${t.user} ${from.ip} port ${from.port} [preauth]`);
-      const again = `sshpass -p <password> ssh ${args.join(" ")}`;
-      return { output: [...out, line(`${t.user}@${t.host}'s password: `), muted(`(simulator) this terminal has no hidden prompt. Give the password with: ${again}`)] };
+      return { output: out, ask: `${t.user}@${t.host}'s password: ` };
     }
     if (!toServer(sim, s)) return { output: [...out, ...lost] };
     const start = sim.now();
@@ -178,7 +177,8 @@ function ssh(args: string[], ctx: CommandContext, password?: string): CommandRes
     return { output: out, session: s, account };
   });
   events.push(...login.events);
-  const { output, session, account } = login.value;
+  const { output, session, account, ask } = login.value;
+  if (ask) return { output, events, passwordPrompt: { text: ask, command: `ssh ${args.join(" ")}` } };
   if (!session || !account) return { output, events };
 
   // --- the remote command ---
@@ -225,7 +225,7 @@ export const sshCommand: CommandHandler = {
     "  ssh [-l user] [-p port] [user@]<ip> [command]",
     "  sshpass -p <password> ssh [user@]<ip> [command]",
     "",
-    "The terminal has no hidden password prompt, so give the password with sshpass.",
+    "ssh asks for the password without showing it. sshpass gives it on the command line.",
     "The switch checks it as `config aaa authentication login` says: local account, TACACS+ or RADIUS.",
     "Local account of a SONiC switch: admin, password YourPaSsWoRd (the documented default).",
     "Example:  sshpass -p YourPaSsWoRd ssh admin@192.168.100.1 show version",

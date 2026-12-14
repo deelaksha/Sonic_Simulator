@@ -61,7 +61,7 @@ describe("sonic-cli consistency-check (show-only config-plane feature)", () => {
   it("does not claim unrelated show commands", () => {
     const { state, device } = sw();
     const s: CliStack = ["exec"];
-    // args[0] is "consistency" (not "consistency-check") — handler must fall through.
-    expect(run(state, device, s, "show consistency").text).not.toContain("Consistency-check");
+    // args[0] is "consistencies" (not "consistency-check") — handler must fall through.
+    expect(run(state, device, s, "show consistencies").text).not.toContain("Consistency-check");
   });
 });

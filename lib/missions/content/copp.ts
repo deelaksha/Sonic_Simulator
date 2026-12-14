@@ -7,6 +7,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - Ethernet0 (192.168.1.1) S1 Ethernet1 (192.168.2.1) - H2 192.168.2.10.";
+
 /** Drop/pkts of a CPU queue in `show queue counters CPU`. */
 const cpuQueueDrops = (c: CheckCtx, q: number) =>
   Number(new RegExp(`^\\s*CPU\\s+MC${q}\\s+\\d+\\s+\\d+\\s+(\\d+)`, "m").exec(c.shell("S1", "show queue counters CPU"))?.[1] ?? 0);
@@ -112,9 +115,18 @@ registerMission({
       check: ip2mePoliced,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 and H2 reach their gateways on S1 and each other.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 192.168.1.1", look: "The gateway is not reachable, although the link is up.", shows: /Destination Host Unreachable/ },
+    { device: "H1", shell: "arp -n", look: "(incomplete) means that the gateway did not answer the ARP request.", shows: /192\.168\.1\.1 +\(incomplete\)/ },
+    { device: "S1", shell: "show copp configuration", look: "S1 answers ARP with its CPU. Which group has the trap arp_req now, and what is the action?", shows: /arp_req +copp-hardening +drop/ },
+  ],
+  traceHint: "The ARP request of H1 arrives on S1 and ends there: 'dropped on ingress by CoPP policer (trap to CPU)'. There is no ARP reply.",
+  rootCause: "The classifier copp-hardening puts the trap arp_req into a group with the action drop.",
   solution: [{ device: "S1", shell: ["show copp configuration", "config copp unbind copp-hardening"] }],
   explanation:
-    "The hardening change bound arp_req to a new action group with trap-action drop. In copporch a trap's action decides what the ASIC does with the matching packet, and drop discards it before the CPU sees it. S1 never answered ARP for 192.168.1.1/192.168.2.1, the hosts' gateway entries stayed incomplete, and nothing could be forwarded. `show copp configuration` shows arp_req in copp-hardening with action drop and the default arp group not-installed. Unbinding the classifier hands arp_req back to the default arp group (copy, 3000 pps), so ARP resolves again.",
+    "CoPP (control plane policing) decides which packets may go to the CPU of the switch. With the action drop the ARP requests never arrive there, so S1 cannot answer, and the hosts have no MAC address for their gateway. Without the classifier, arp_req goes back to the default group arp, which copies it to the CPU, up to 3000 packets per second.",
 });
 
 registerMission({
@@ -151,7 +163,15 @@ registerMission({
       check: ip2mePoliced,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 can ping S1 (192.168.1.1) and open SSH to it. The traffic to the switch itself stays limited.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 192.168.1.1", look: "Pings to the switch fail. Compare with a ping through the switch to 192.168.2.10.", shows: /100% packet loss/ },
+    { device: "S1", shell: "show copp configuration detailed --trapid ip2me", look: "CIR and CBS are 50. Fifty of what? Look at Meter Type.", shows: /Meter Type\.+ bytes/ },
+  ],
+  traceHint: "ARP works, and the echo request arrives on S1. It ends there: 'dropped on ingress by CoPP policer (trap to CPU)'.",
+  rootCause: "The policer of copp-lab-ip2me has the meter type bytes. Its limit of 50 was meant as 50 packets.",
   solution: [{ device: "S1", shell: ["show copp configuration detailed --trapid ip2me", "config copp action set copp-lab-ip2me meter-type packets"] }],
   explanation:
-    "Someone set copp-lab-ip2me's meter type to bytes, but left CIR/CBS at 50. A SAI policer reads cir/cbs in the unit of its meter_type, so the bucket now held 50 bytes refilled at 50 bytes/s. Every ICMP echo (98 bytes) and TCP SYN to the switch was red and dropped. That's why `show copp counters` counted ip2me packets while queue 7's Drop/pkts rose by the same amount. Transit traffic is forwarded in hardware and never policed, so only the switch itself looked dead. Setting meter-type back to packets makes 50/50 mean packets again.",
+    "The limit is now 50 bytes per second, and one ping has 98 bytes, so no packet to the switch fits. Traffic through the switch does not go to the CPU and is not limited, so the users noticed nothing. With the meter type packets the limit is again 50 packets per second.",
 });

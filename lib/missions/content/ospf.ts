@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - S1 (1.1.1.1) - S3 (3.3.3.3) - H3 192.168.3.10, and a longer way through S2 (2.2.2.2). All links are in area 0.";
+
 /** Number of Full adjacencies in FRR's `show ip ospf neighbor` (state column "Full/…"). */
 const fullNeighbors = (c: CheckCtx, sw: string) => (c.shell(sw, "show ip ospf neighbor").match(/\bFull\//g) ?? []).length;
 const hasNeighbor = (c: CheckCtx, sw: string, rid: string) => new RegExp(`^${rid.replace(/\./g, "\\.")}\\s+\\d+\\s+Full/`, "m").test(c.shell(sw, "show ip ospf neighbor"));
@@ -79,9 +82,17 @@ registerMission({
       check: (c) => c.route("S2", "192.168.1.0/24")?.type === "ospf",
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 and S2 are OSPF neighbours with state Full.",
+  diagnostics: [
+    { device: "S1", klish: "show ip ospf neighbor", look: "Only S3 is there. S2 (2.2.2.2) is missing.", shows: /^(?![\s\S]*2\.2\.2\.2)[\s\S]*3\.3\.3\.3/ },
+    { device: "S2", klish: "show ip ospf interface Ethernet0", look: "Compare the line 'Timer intervals' with the same port on S1.", shows: /Hello 5s, Dead 20s/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 with `sudo tcpdump -i Ethernet0 -nn -v`. Both ends send Hello packets, but with different timers: 10s and 40s from S1, 5s and 20s from S2.",
+  rootCause: "Ethernet0 on S2 sends a Hello every 5 seconds. S1 uses the default of 10 seconds.",
   solution: [{ device: "S2", klish: ["configure terminal", "interface Ethernet 0", "no ip ospf hello-interval", "end"], waitMs: 15000 }],
   explanation:
-    "S2's Ethernet0 had `ip ospf hello-interval 5` while S1 used the default 10 s. OSPF routers only accept a Hello whose hello and dead intervals match their own (RFC 2328 §10.5), so each side dropped the other's Hellos and the adjacency never left Down. `show ip ospf interface` shows the timers on each side; removing the override restores the default and the adjacency comes up after the next Hello exchange.",
+    "Two OSPF routers become neighbours only if their Hello and Dead times are the same (RFC 2328). Otherwise each ignores the Hello packets of the other, without an error message. The traffic took the way through S3, so users noticed nothing.",
 });
 
 registerMission({
@@ -117,7 +128,16 @@ registerMission({
       check: (c) => /No Hellos \(Passive interface\)/.test(c.shell("S3", "show ip ospf interface Ethernet2")),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 and S3 are OSPF neighbours, and traffic from H1 to H3 takes the direct link.",
+  diagnostics: [
+    { device: "H1", shell: "traceroute -n 192.168.3.10", look: "The packets go through S2 (10.0.12.2). The direct way has one hop less.", shows: /10\.0\.12\.2/ },
+    { device: "S1", klish: "show ip ospf neighbor", look: "S3 (3.3.3.3) is missing, although the link is up.", shows: /^(?![\s\S]*3\.3\.3\.3)[\s\S]*2\.2\.2\.2/ },
+    { device: "S3", klish: "show ip ospf interface Ethernet0", look: "Read the line under the timers.", shows: /No Hellos \(Passive interface\)/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 with `sudo tcpdump -i Ethernet1 -nn`. Only S1 (10.0.13.1) sends Hello packets. None come from S3.",
+  rootCause: "Ethernet0 on S3, the link to S1, is a passive interface in OSPF.",
   solution: [{ device: "S3", klish: ["configure terminal", "router ospf", "no passive-interface Ethernet0", "end"], waitMs: 15000 }],
   explanation:
-    "S3 had `passive-interface Ethernet0` on its link to S1. A passive interface still advertises its subnet but sends and accepts no Hellos, so no adjacency can form over it (FRR ospfd; RFC 2328 needs the Hello exchange first). SPF then only saw the path S1→S2→S3 (cost 12). Removing the passive flag lets Hellos flow again, the adjacency reaches Full and the direct path (cost 8) wins; Ethernet2 stays passive because nothing on the host side should ever become a neighbour.",
+    "A passive interface is announced, but it sends and accepts no Hello packets, so it can have no neighbour. This is right for ports with hosts and wrong between switches. With the neighbour back, the direct way (cost 8) is better than the way through S2 (cost 12).",
 });

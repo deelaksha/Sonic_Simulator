@@ -1,7 +1,7 @@
 import "../lib/commands/sonic-cli/features";
 import { beforeEach, expect, it } from "vitest";
 import { useLabStore } from "../lib/store/lab-store";
-import { buildJourney, packetsOf } from "../lib/trace/journey";
+import { buildJourney, packetsOf, traceOf } from "../lib/trace/journey";
 import { pipeline, StageId, visitOfHop } from "../lib/trace/pipeline";
 import { keyspace } from "../lib/sonicdb/project";
 import { chipTables } from "../lib/sonicdb/tables";
@@ -92,4 +92,15 @@ it("finds the visit a playback hop belongs to, on the way in and on the way out"
   const j = buildJourney(S().events, packetsOf(S().events).find((p) => /echo request/.test(p.summary))!.key)!;
   expect(visitOfHop(j.visits, S().events, sent[0].id, s)).toBe(j.visits[1]);
   expect(visitOfHop(j.visits, S().events, sent[1].id, s)).toBe(j.visits[1]);
+});
+
+it("a request and its reply are two packets of one trace", () => {
+  S().execCommand(a, "ping -c 2 10.0.20.1");
+  const of = (r: RegExp) => packetsOf(S().events).filter((p) => r.test(p.summary)).map((p) => p.key);
+  const [requests, replies] = [of(/echo request/), of(/echo reply/)];
+  expect(new Set([...requests, ...replies]).size).toBe(4);
+  const t = traceOf(S().events, replies[0]);
+  expect(t.packets).toEqual([requests[0], replies[0]]);
+  expect(traceOf(S().events, requests[0]).id).toBe(t.id);
+  expect(traceOf(S().events, requests[1]).id).not.toBe(t.id);
 });

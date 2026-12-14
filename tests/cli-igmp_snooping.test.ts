@@ -77,6 +77,6 @@ describe("sonic-cli ip igmp snooping (config-plane)", () => {
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
     s = run(state, device, s, "interface Vlan 200").stack;
-    expect(run(state, device, s, "ip igmp snooping version 5").text).toContain("version must be 1, 2 or 3");
+    expect(run(state, device, s, "ip igmp snooping version 5").text).toContain("Value out of range(");
   });
 });

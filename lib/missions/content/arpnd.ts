@@ -9,6 +9,9 @@ import { CheckCtx } from "../check";
 import { peekFeatureState } from "../../models/feature-state";
 import { ArpRuntime, ARP_RT } from "../../protocols/arp";
 
+const TOPOLOGY =
+  "SW1 (gateway Vlan10 192.168.10.1/24) with PC1 .11 on Ethernet0, PC2 .12 on Ethernet1 and PC3 .13 on Ethernet2, all in VLAN 10.";
+
 const hasArp = (c: CheckCtx, dev: string, ip: string) => c.dev(dev).arpTable.some((e) => e.ip === ip);
 const owners = (c: CheckCtx, ip: string) => Object.values(c.net.devices).filter((d) => d.interfaces.some((i) => i.ipv4.some((a) => a.address === ip))).length;
 
@@ -102,9 +105,18 @@ registerMission({
       check: (c) => c.dev("PC2").interfaces[0].ipv4.some((a) => a.address === "192.168.10.12"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "PC2 reaches its gateway 192.168.10.1, like PC1 and PC3.",
+  diagnostics: [
+    { device: "PC2", shell: "ping -c 1 192.168.10.1", look: "A timeout: the request goes out, but no reply comes in.", shows: /Request timeout/ },
+    { device: "PC2", shell: "ip link", look: "Write down the MAC address of PC2." },
+    { device: "SW1", klish: "show ip arp", look: "Compare the MAC address for 192.168.10.12 with that of PC2. Look also at the column Type.", shows: /192\.168\.10\.12 +00:11:22:33:44:55 .*STATIC/ },
+  ],
+  traceHint: "SW1 receives the echo request and sends a reply, but to the destination MAC 00:11:22:33:44:55. The reply goes out of all ports, and PC2 drops it: 'frame not addressed to eth0'.",
+  rootCause: "SW1 has a static ARP entry for 192.168.10.12 with the MAC address 00:11:22:33:44:55. PC2 has another MAC address.",
   solution: [{ device: "SW1", klish: ["show ip arp", "configure terminal", "interface Vlan 10", "no ip arp 192.168.10.12 00:11:22:33:44:55", "end"] }],
   explanation:
-    "Someone had configured a static ARP entry on SW1 mapping 192.168.10.12 to 00:11:22:33:44:55, a MAC that doesn't exist in VLAN 10. PC2's echo requests reached SW1, but SW1 sent every reply to the bogus MAC, and the switch flooded those frames as unknown unicast where PC2 discarded them. PC2 ↔ PC1/PC3 traffic never needs SW1's ARP table, so it kept working. A static (PERMANENT) neighbour overrides ARP: replies never update it and `clear ip arp` keeps it. Deleting it lets SW1 learn PC2's real MAC with a normal request/reply.",
+    "Traffic from PC2 to PC1 and PC3 is only switched and does not use the ARP table of SW1, so it kept working. A static entry is not corrected by ARP, and `clear ip arp` does not remove it. When it is deleted, it also leaves the kernel, APPL_DB and ASIC_DB, and SW1 resolves PC2 again with the next packet.",
 });
 
 registerMission({
@@ -137,7 +149,16 @@ registerMission({
       check: (c) => owners(c, "192.168.10.12") === 1 && c.ping("PC1", "192.168.10.12"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "Each PC has its own address: PC2 has 192.168.10.12 and PC3 has 192.168.10.13. PC1 reaches both.",
+  diagnostics: [
+    { device: "PC1", shell: "arping -c 1 192.168.10.12", look: "One request should give one reply. How many replies come, and from which MAC addresses?", shows: /Received 2 response/ },
+    { device: "SW1", shell: "show mac address-table", look: "Find the ports of the two MAC addresses. This tells you which machines answer." },
+    { device: "PC3", shell: "ip addr", look: "Compare the address of the machine with the plan.", shows: /inet 192\.168\.10\.12\/24/ },
+  ],
+  traceHint: "One ARP request for 192.168.10.12 gets two replies with different sender MAC addresses, one from SW1 Ethernet1 and one from Ethernet2.",
+  rootCause: "PC3 has the address 192.168.10.12, which belongs to PC2. Nobody has PC3's own address 192.168.10.13.",
   solution: [{ device: "PC3", shell: ["ip addr", "ip addr del 192.168.10.12/24 dev eth0", "ip addr add 192.168.10.13/24 dev eth0"] }],
   explanation:
-    "PC3 had been configured with 192.168.10.12, PC2's address. Both hosts answered ARP for it, so the neighbours' caches (and SW1's ARP/FDB view of .12) kept flipping between the two MACs, and sessions to PC2 broke whenever traffic landed on PC3. Nobody answers ARP for .13, so it was simply unreachable. ARP has no ownership check of its own. Duplicate address detection with arping -D (RFC 5227) is how you find a conflict. Giving PC3 its assigned .13 makes every address unique again.",
+    "Both PCs answer the ARP request for 192.168.10.12. Linux keeps the reply that comes first and ignores another one for a second, so each device may talk to a different PC, and this changes when an entry is renewed. ARP does not check who owns an address, and Linux writes no log message about it. `arping -D` checks an address before it is used (RFC 5227).",
 });

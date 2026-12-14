@@ -136,7 +136,7 @@ export function pipeline(d: Device, v: Visit): Pipeline {
     aclOut: "No ACL bound here looks at this packet",
     queue: "Did not leave",
     egress: "Did not leave",
-    cpu: "Not used: the chip handled the packet by itself",
+    cpu: "Not used: the packet did not go to the programs of the switch",
   };
   const aclKeys = (es: ReturnType<typeof acl>) => es.map((e) => `ACL|${e.detail.table}|${e.detail.rule}`);
   const used: Partial<Record<StageId, string[]>> = {

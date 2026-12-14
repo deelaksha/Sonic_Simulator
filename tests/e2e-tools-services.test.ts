@@ -209,6 +209,7 @@ describe("CoPP configured in KLISH polices a real TTL-expiry storm (ospf lab)", 
     const errs = Number(/\+(\d+) errors/.exec(r)![1]);
     expect(errs).toBeGreaterThanOrEqual(20);
     expect(errs).toBeLessThan(45);
+    advance(10_000); // the trap counters are polled every 10 s
     const counters = bash("S1", "show copp counters");
     expect(Number(/^ttl_error\s+(\d+)/m.exec(counters)![1])).toBe(100);
     const q3 = (byName("S1").config.features?.["cpu-queues"] as Record<string, { pkts: number; dropPkts: number }>)["3"];
@@ -275,7 +276,7 @@ describe("iperf3 and PFC on the real forwarding path (qos lab)", () => {
     const before = portstat("S1", "Ethernet2");
     const r = sh("H1", "iperf3 -c 192.168.3.10 -t 4");
     expect(r).toMatch(/9\d\d Mbits\/sec\s+0\s+sender/);
-    advance(2_000);
+    advance(2_900); // at least 1.9 s of it is in the last poll
     const mid = portstat("S1", "Ethernet2");
     expect(mid.txOk - before.txOk).toBeGreaterThan(100_000); // ~81k pps of 1514-byte frames
     expect(portstat("S1", "Ethernet0").rxOk).toBeGreaterThan(100_000);

@@ -1,54 +1,33 @@
 /**
- * PFC / PFC-Watchdog SONiC feature module. Config-plane only (simulated
- * CONFIG_DB): commands mutate per-device feature state and `show pfcwd ...` /
- * `show pfc ...` render SOLELY from that stored state. Nothing touches a real
- * ASIC/SAI — this is educational, and (per task §32) intentionally does NOT
- * fabricate watchdog storm/drop counters (there is no traffic engine behind it).
+ * PFC and PFC watchdog (Click). `config pfcwd ...` runs the `pfcwd` program of
+ * sonic-utilities (pfcwd/main.py), so both are one function here; outputs are the program's.
+ * The state is CONFIG_DB (PFC_WD, PORT_QOS_MAP pfc_enable); lib/protocols/pfcwd.ts runs the
+ * watchdog, lib/protocols/pfc.ts the pause frames.
  *
- * Commands are the SONiC click `config pfcwd` / `config interface pfc` family.
- * The Klish/OC-CLI source cheatsheet (qos_pfc_pfcwd.txt) drives the equivalent
- * `priority-flow-control ...` forms; the fields, defaults and platform-limitation
- * notes below are taken from it (TC references in comments):
+ *   pfcwd start [-a drop|forward|alert] [-r 100-60000] [ports|all] <detection-time 100-5000>
+ *   pfcwd stop [ports]   pfcwd interval <100-3000>   pfcwd start_default
+ *   pfcwd counter_poll enable|disable   pfcwd big_red_switch enable|disable
+ *   pfcwd show config [ports]   pfcwd show stats [-e] [queues]
+ *   config pfc asymmetric|priority ...   show pfc asymmetric|priority
  *
- *   config pfcwd start [-a|--action drop|forward|alert] [-r|--restoration-time n]
- *                      <detection-time> [ports...]   <- priority-flow-control watchdog on ...
- *   config pfcwd stop                                <- priority-flow-control watchdog off
- *   config pfcwd interval <n>                        <- ...watchdog polling-interval <n>
- *   config pfc asymmetric <iface> on|off            <- priority-flow-control asymmetric  (GAP1)
- *   config pfc priority <iface> <0-7> on|off        <- priority-flow-control priority <list>
- *   show pfcwd config                               <- show priority-flow-control watchdog
- *   show pfcwd stats                                <- show priority-flow-control watchdog statistics
- *   show pfc asymmetric [iface] / priority [iface]  <- show qos interface <if>
- *
- * CONFIG_DB backing (qos_pfc_pfcwd.txt DB reference):
- *   PFC_WD|GLOBAL.POLL_INTERVAL                (polling interval; unset => default 100ms, TC-1)
- *   PFC_WD|<if>.{action,detection_time,restoration_time}   (per-watchdog, TC-24/26)
- *   PORT|<if>.pfc_asym                         (asymmetric, GAP1 / TC-19/22)
- *   PORT_QOS_MAP|<if>.pfc_enable               (priority list, TC-18/66/67)
- *
- * Platform limitation (task §32): on this platform asymmetric PFC is stored but
- * NOT applied in hardware (unsupported by platform/SAI) — reproduced verbatim as
- * a warning on config (TC-19) and a "(NOT APPLIED ...)" tag on show (TC-22).
- * Watchdog priority range is 0-7; a single out-of-range value is rejected (TC-67).
- * `config pfcwd stop` does NOT retain the last watchdog action/detect/restore —
- * they clear fully (TC-25).
+ * Asymmetric PFC is stored but not applied, as on a platform whose SAI does not support it.
  */
-import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../types";
-import { SonicCmd, SonicFeatureModule, positional } from "./types";
+import { CommandContext, CommandHandler, CommandResult, OutputLine, line, err, muted } from "../types";
+import { SonicCmd, SonicFeatureModule, clickGroupUsage, clickUsageError, positional } from "./types";
+import { tabulate } from "./counters";
+import { pfcwdQueues } from "../../protocols/pfcwd";
 import { featureState, peekFeatureState } from "../../models/feature-state";
-import { interfaceByName } from "../../models/device";
+import { Device, interfaceByName } from "../../models/device";
 
-type WatchdogAction = "drop" | "forward" | "alert";
+export type WatchdogAction = "drop" | "forward" | "alert";
+type Able = "enable" | "disable";
 
+/** CONFIG_DB PFC_WD|<port> (times in ms), PFC_WD|GLOBAL and FLEX_COUNTER_TABLE|PFCWD. */
 export interface PfcwdState {
-  started: boolean;
-  action?: WatchdogAction;
-  detectionTime?: number;
-  restorationTime?: number;
-  /** Global polling interval (ms); undefined => "Not Configured (default 100ms)" (TC-1). */
+  ports?: Record<string, { detectionTime?: number; restorationTime?: number; action?: WatchdogAction }>;
   pollInterval?: number;
-  /** Ports the watchdog was armed on; undefined/["all"] => all ports. */
-  ports?: string[];
+  bigRedSwitch?: Able;
+  counterPoll?: Able;
 }
 
 export interface PfcInterface {
@@ -61,11 +40,10 @@ export interface PfcState {
   interfaces: Record<string, PfcInterface>;
 }
 
+export const pfcState = (d: Device) => featureState<PfcState>(d, "pfc", () => ({ pfcwd: {}, interfaces: {} }));
+
 function state(ctx: CommandContext): PfcState {
-  return featureState<PfcState>(ctx.device, "pfc", () => ({
-    pfcwd: { started: false },
-    interfaces: {} as Record<string, PfcInterface>,
-  }));
+  return pfcState(ctx.device);
 }
 
 /** "on"/"off" (case-insensitive) -> boolean; else null. */
@@ -85,80 +63,153 @@ function parseWholeInt(tok: string | undefined): number | null {
 
 const ACTIONS: WatchdogAction[] = ["drop", "forward", "alert"];
 
+const USAGE: Record<string, string> = {
+  start: "[PORTS]... DETECTION_TIME",
+  stop: "[PORTS]...",
+  interval: "POLL_INTERVAL",
+  start_default: "",
+  counter_poll: "COUNTER_POLL:{enable|disable}",
+  big_red_switch: "BIG_RED_SWITCH:{enable|disable}",
+};
+const PFCWD_CMDS: [string, string][] = [
+  ["big_red_switch", "Enable/disable BIG_RED_SWITCH mode"],
+  ["counter_poll", "Enable/disable counter polling"],
+  ["interval", "Set PFC watchdog counter polling interval"],
+  ["show", "Show PFC Watchdog information"],
+  ["start", "Start PFC watchdog on port(s)."],
+  ["start_default", "Start PFC WD by default configurations"],
+  ["stop", "Stop PFC watchdog on port(s)"],
+];
+
+const physical = (d: Device) => d.interfaces.filter((i) => !i.management && !i.logical && i.name.startsWith("Ethernet")).map((i) => i.name);
+
+/** The `pfcwd` program (pfcwd/main.py). */
+function pfcwd(args: string[], ctx: CommandContext): CommandResult {
+  const [cmd, ...rest] = args;
+  if (!cmd) return { output: clickGroupUsage("pfcwd", "SONiC PFC Watchdog", PFCWD_CMDS) };
+  if (cmd === "show") return { output: showPfcwd(rest, ctx) };
+  if (!USAGE[cmd]) return { output: clickUsageError("pfcwd", "COMMAND [ARGS]...", `No such command "${cmd}".`) };
+  const bad = (text: string): CommandResult => ({ output: clickUsageError(`pfcwd ${cmd}`, USAGE[cmd], text) });
+  const inRange = (name: string, v: string | undefined, lo: number, hi: number): number | string => {
+    if (v === undefined) return `Missing argument "${name}".`;
+    const n = parseWholeInt(v);
+    if (n === null) return `Invalid value for "${name}": ${v} is not a valid integer`;
+    return n < lo || n > hi ? `Invalid value for "${name}": ${v} is not in the valid range of ${lo} to ${hi}.` : n;
+  };
+  const wd = state(ctx).pfcwd;
+  const all = physical(ctx.device);
+
+  if (cmd === "start") {
+    const pos: string[] = [];
+    let action: WatchdogAction | undefined;
+    let restoration: number | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "-a" || rest[i] === "--action") {
+        action = rest[++i] as WatchdogAction;
+        if (!ACTIONS.includes(action)) return bad(`Invalid value for "--action" / "-a": invalid choice: ${action}. (choose from ${ACTIONS.join(", ")})`);
+      } else if (rest[i] === "-r" || rest[i] === "--restoration-time") {
+        const r = inRange("--restoration-time\" / \"-r", rest[++i], 100, 60000);
+        if (typeof r === "string") return bad(r);
+        restoration = r;
+      } else pos.push(rest[i]);
+    }
+    const detection = inRange("DETECTION_TIME", pos.pop(), 100, 5000);
+    if (typeof detection === "string") return bad(detection);
+    const unknown = pos.filter((p) => p !== "all" && !all.includes(p));
+    if (unknown.length) return { output: [err("Failed to run command, invalid options:"), ...unknown.map((p) => err(p))] };
+    const out: OutputLine[] = [];
+    if (restoration === undefined) {
+      restoration = 2 * detection;
+      out.push(line(`restoration time not defined; default to 2 times detection time: ${restoration} ms`));
+    }
+    for (const port of !pos.length || pos.includes("all") ? all : pos) {
+      if (!state(ctx).interfaces[port]?.priorities?.length) out.push(line(`SKIPPED: PFC is not enabled on port: ${port}`));
+      else (wd.ports ??= {})[port] = { detectionTime: detection, restorationTime: restoration, ...(action ? { action } : {}) };
+    }
+    return { output: out };
+  }
+  if (cmd === "stop") {
+    for (const port of rest.length ? rest : all) delete wd.ports?.[port];
+    return { output: [] };
+  }
+  if (cmd === "interval") {
+    const n = inRange("POLL_INTERVAL", rest[0], 100, 3000);
+    if (typeof n === "string") return bad(n);
+    let min = 3000;
+    let what = "";
+    for (const p of Object.values(wd.ports ?? {})) {
+      if ((p.detectionTime ?? min) < min) [min, what] = [p.detectionTime!, "detection time"];
+      if ((p.restorationTime ?? min) < min) [min, what] = [p.restorationTime!, "restoration time"];
+    }
+    if (min < n) return { output: [err(`unable to use polling interval = ${n}ms, value is bigger than one of the configured ${what} values, please choose a smaller polling_interval`)] };
+    wd.pollInterval = n;
+    return { output: [] };
+  }
+  if (cmd === "start_default") {
+    // It needs DEVICE_METADATA default_pfcwd_status=enable (and DEVICE_NEIGHBOR), which no lab switch has.
+    return { output: [muted("(simulator) nothing started: DEVICE_METADATA|localhost default_pfcwd_status is not \"enable\" on this switch")] };
+  }
+  const able = rest[0];
+  const arg = cmd.toUpperCase();
+  if (able === undefined) return bad(`Missing argument "${arg}".`);
+  if (able !== "enable" && able !== "disable") return bad(`Invalid value for "${arg}": invalid choice: ${able}. (choose from enable, disable)`);
+  wd[cmd === "counter_poll" ? "counterPoll" : "bigRedSwitch"] = able;
+  return { output: [] };
+}
+
+function showPfcwd(args: string[], ctx: CommandContext): OutputLine[] {
+  const [what, ...rest] = args;
+  if (what === "config") {
+    const wd = peekFeatureState<PfcState>(ctx.device, "pfc")?.pfcwd;
+    const ports = (rest.length ? rest : physical(ctx.device)).filter((p) => wd?.ports?.[p]);
+    const out: OutputLine[] = [];
+    if (ports.length && wd!.pollInterval) out.push(line(`Changed polling interval to ${wd!.pollInterval}ms`));
+    if (ports.length && wd!.bigRedSwitch) out.push(line(`BIG_RED_SWITCH status is ${wd!.bigRedSwitch}`));
+    const rows = ports.map((p) => {
+      const c = wd!.ports![p];
+      return [p, c.action ?? "drop", c.detectionTime ?? "N/A", c.restorationTime ?? "infinite"];
+    });
+    return [...out, ...tabulate(["PORT", "ACTION", "DETECTION TIME", "RESTORATION TIME"], rows, "right").map((t) => line(t))];
+  }
+  if (what === "stats") {
+    const empty = rest.some((a) => a === "-e" || a === "--empty");
+    const only = positional(rest);
+    const rows: string[][] = [];
+    for (const name of only.length ? only : physical(ctx.device).flatMap((p) => Array.from({ length: 16 }, (_, q) => `${p}:${q}`))) {
+      const [port, q] = name.split(":");
+      if (!physical(ctx.device).includes(port) || !(Number(q) < 16)) continue;
+      const e = pfcwdQueues(ctx.device).find((x) => x.port === port && x.q === Number(q));
+      const n = e ? [[e.detected, e.restored], [e.total.tx, e.total.txDrop], [e.total.rx, e.total.rxDrop], [e.last.tx, e.last.txDrop], [e.last.rx, e.last.rxDrop]].map((x) => x.join("/")) : Array<string>(5).fill("0/0");
+      if (empty || n.some((x) => x !== "0/0")) rows.push([name, e?.stormed ? "stormed" : e?.armed ? "operational" : "N/A", ...n]);
+    }
+    return tabulate(["QUEUE", "STATUS", "STORM DETECTED/RESTORED", "TX OK/DROP", "RX OK/DROP", "TX LAST OK/DROP", "RX LAST OK/DROP"], rows, "right").map((t) => line(t));
+  }
+  const help = clickGroupUsage("pfcwd show", "Show PFC Watchdog information", [["config", "Show PFC Watchdog configuration"], ["stats", "Show PFC Watchdog stats per queue"]]);
+  return what ? clickUsageError("pfcwd show", "COMMAND [ARGS]...", `No such command "${what}".`) : help;
+}
+
+export const pfcwdCommand: CommandHandler = {
+  name: "pfcwd",
+  cli: "sonic",
+  summary: "SONiC PFC watchdog: start, stop, show",
+  usage: "pfcwd start|stop|interval|counter_poll|big_red_switch|show ...",
+  help: [
+    "PFCWD",
+    "",
+    "Usage:",
+    "  pfcwd start [-a drop|forward|alert] [-r <restoration ms>] [ports|all] <detection ms>",
+    "  pfcwd stop [ports]",
+    "  pfcwd interval <100-3000>",
+    "  pfcwd counter_poll enable|disable",
+    "  pfcwd big_red_switch enable|disable",
+    "  pfcwd show config [ports]",
+    "  pfcwd show stats [-e] [queues]",
+  ],
+  run: pfcwd,
+};
+
 const config: SonicCmd[] = [
-  {
-    path: ["pfcwd", "start"],
-    summary: "Start PFC watchdog: [-a drop|forward|alert] [-r restore] <detect-time> [ports]",
-    run(args, ctx): CommandResult {
-      // Parse click-style options (--action/-a, --restoration-time/-r) + positionals.
-      let action: WatchdogAction = "drop"; // SONiC default action (TC-26/56).
-      let restoration: number | undefined;
-      const pos: string[] = [];
-      for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === "--action" || a === "-a") {
-          const v = (args[++i] ?? "").toLowerCase();
-          if (!ACTIONS.includes(v as WatchdogAction)) {
-            return { output: [err(`config pfcwd start: action must be ${ACTIONS.join("|")} (got '${v || undefined}')`)] };
-          }
-          action = v as WatchdogAction;
-        } else if (a === "--restoration-time" || a === "-r") {
-          const n = parseWholeInt(args[++i]);
-          if (n === null) return { output: [err("config pfcwd start: restoration-time must be a non-negative integer")] };
-          restoration = n;
-        } else {
-          pos.push(a);
-        }
-      }
-      const detection = parseWholeInt(pos[0]);
-      if (detection === null) {
-        return { output: [err("Usage: config pfcwd start [-a drop|forward|alert] [-r <ms>] <detection-time> [ports...]")] };
-      }
-      const ports = pos.slice(1);
-      // SONiC default restoration-time is 2 * detection-time.
-      const restore = restoration ?? detection * 2;
-
-      const st = state(ctx).pfcwd;
-      st.started = true;
-      st.action = action;
-      st.detectionTime = detection;
-      st.restorationTime = restore;
-      st.ports = ports.length ? ports : ["all"];
-
-      const out: OutputLine[] = [
-        muted(`PFC watchdog started on ${st.ports.join(", ")} (action ${action}, detect ${detection}ms, restore ${restore}ms)`),
-      ];
-      // TC-23: restoration below 2*detection is warned but still applied.
-      if (restore < detection * 2) {
-        out.push(err(`%Warning: restore_time is less than 2*detect_time(${detection}) on the interface`));
-      }
-      return { output: out };
-    },
-  },
-  {
-    path: ["pfcwd", "stop"],
-    summary: "Stop PFC watchdog (clears action/detect/restore, TC-25)",
-    run(_args, ctx): CommandResult {
-      const st = state(ctx).pfcwd;
-      st.started = false;
-      // TC-25: the last-configured action/detection/restoration are NOT retained.
-      st.action = undefined;
-      st.detectionTime = undefined;
-      st.restorationTime = undefined;
-      st.ports = undefined;
-      return { output: [muted("PFC watchdog stopped")] };
-    },
-  },
-  {
-    path: ["pfcwd", "interval"],
-    summary: "Set the PFC watchdog global polling interval (ms)",
-    run(args, ctx): CommandResult {
-      const n = parseWholeInt(positional(args)[0]);
-      if (n === null) return { output: [err("Usage: config pfcwd interval <poll-interval-ms>")] };
-      state(ctx).pfcwd.pollInterval = n;
-      return { output: [muted(`PFC watchdog polling interval set to ${n}ms`)] };
-    },
-  },
+  { path: ["pfcwd"], summary: "Configure PFC watchdog: start, stop, interval, counter_poll, big_red_switch", run: pfcwd },
   {
     path: ["pfc", "asymmetric"],
     summary: "Enable/disable asymmetric PFC on an interface (config interface pfc asymmetric)",
@@ -216,44 +267,6 @@ const config: SonicCmd[] = [
   },
 ];
 
-function pollLine(st: PfcwdState | undefined): OutputLine {
-  // TC-1: unset polling interval renders as the default-100ms notice.
-  return st?.pollInterval !== undefined
-    ? line(`Polling Interval:   ${st.pollInterval}ms`)
-    : line("Polling Interval:   Not Configured (default 100ms)");
-}
-
-function renderPfcwdConfig(ctx: CommandContext): OutputLine[] {
-  const st = peekFeatureState<PfcState>(ctx.device, "pfc")?.pfcwd;
-  const out: OutputLine[] = [line("Watchdog Summary"), line("----------------"), pollLine(st)];
-  if (!st?.started) {
-    out.push(muted("PFC watchdog: not started"));
-    return out;
-  }
-  out.push(line("PFC watchdog: started"), line(""));
-  const IFW = 12, AW = 10, DW = 16;
-  out.push(line(`${"PORT".padEnd(IFW)}${"ACTION".padEnd(AW)}${"DETECTION TIME".padEnd(DW)}RESTORATION TIME`));
-  out.push(line(`${"-".repeat(IFW - 2).padEnd(IFW)}${"-".repeat(AW - 2).padEnd(AW)}${"-".repeat(DW - 2).padEnd(DW)}----------------`));
-  for (const p of st.ports ?? ["all"]) {
-    out.push(line(`${p.padEnd(IFW)}${(st.action ?? "drop").padEnd(AW)}${`${st.detectionTime}ms`.padEnd(DW)}${st.restorationTime}ms`));
-  }
-  return out;
-}
-
-function renderPfcwdStats(ctx: CommandContext): OutputLine[] {
-  const st = peekFeatureState<PfcState>(ctx.device, "pfc")?.pfcwd;
-  const out: OutputLine[] = [
-    // §32: no storm/drop counters are simulated — do not fabricate them.
-    muted("PFC watchdog per-queue storm/drop counters are not simulated (config-plane only)."),
-  ];
-  if (st?.started) {
-    out.push(muted(`Watchdog armed on ${(st.ports ?? ["all"]).join(", ")} (action ${st.action ?? "drop"}); no live counters available.`));
-  } else {
-    out.push(muted("PFC watchdog not started."));
-  }
-  return out;
-}
-
 function renderAsymmetric(ctx: CommandContext, only?: string): OutputLine[] {
   const intfs = peekFeatureState<PfcState>(ctx.device, "pfc")?.interfaces ?? {};
   const names = Object.keys(intfs)
@@ -281,8 +294,8 @@ function renderPriority(ctx: CommandContext, only?: string): OutputLine[] {
 }
 
 const show: SonicCmd[] = [
-  { path: ["pfcwd", "config"], summary: "Show PFC watchdog global + per-port config", run: (_a, ctx) => ({ output: renderPfcwdConfig(ctx) }) },
-  { path: ["pfcwd", "stats"], summary: "Show PFC watchdog statistics (not simulated)", run: (_a, ctx) => ({ output: renderPfcwdStats(ctx) }) },
+  { path: ["pfcwd", "config"], summary: "Show pfc watchdog config", run: (a, ctx) => ({ output: showPfcwd(["config", ...a], ctx) }) },
+  { path: ["pfcwd", "stats"], summary: "Show pfc watchdog stats", run: (a, ctx) => ({ output: showPfcwd(["stats", ...a], ctx) }) },
   { path: ["pfc", "asymmetric"], summary: "Show asymmetric PFC per interface", run: (a, ctx) => ({ output: renderAsymmetric(ctx, positional(a)[0]) }) },
   { path: ["pfc", "priority"], summary: "Show PFC priorities per interface", run: (a, ctx) => ({ output: renderPriority(ctx, positional(a)[0]) }) },
   {

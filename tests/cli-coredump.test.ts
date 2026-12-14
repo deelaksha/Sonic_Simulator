@@ -53,6 +53,6 @@ describe("sonic-cli coredump (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "core bogus").text).toContain("Usage: core enable");
+    expect(run(state, device, s, "core bogus").text).toContain("Invalid input detected");
   });
 });

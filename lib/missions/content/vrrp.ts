@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.10.100 - ACC (VLAN 10) - gateways S1 (192.168.10.2, priority 120) and S2 (192.168.10.3, priority 100) with the virtual address 192.168.10.1 - S3 - H2 192.168.20.100.";
+
 /** VRRP state of vrid 10 on Vlan10 from KLISH `show vrrp` (table row "Vlan10  10  Master  192.168.10.1 …"). */
 const vrrpState = (c: CheckCtx, sw: string) => c.klish(sw, "show vrrp").match(/Vlan10\s+10\s+(\w+)\s+(\S+)/)?.slice(1) ?? [];
 const isMaster = (c: CheckCtx, sw: string, vip = "192.168.10.1") => {
@@ -90,9 +93,17 @@ registerMission({
       check: (c) => c.ping("H1", "192.168.20.100"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 is the VRRP master, has the virtual address 192.168.10.1 and answers ARP requests for it.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 192.168.10.1", look: "H1 gets no ARP reply from its gateway.", shows: /Destination Host Unreachable/ },
+    { device: "S1", klish: "show vrrp", look: "Compare the virtual address with the gateway of H1 and with `show vrrp` on S2.", shows: /Master +192\.168\.10\.11/ },
+  ],
+  traceHint: "The ARP request for 192.168.10.1 arrives at S1 and at S2. Neither of them answers.",
+  rootCause: "The virtual address on S1 is 192.168.10.11. H1 uses 192.168.10.1.",
   solution: [{ device: "S1", klish: ["configure terminal", "interface Vlan 10", "vrrp 10 address-family ipv4", "no vip 192.168.10.11", "vip 192.168.10.1", "end"], waitMs: 3000 }],
   explanation:
-    "S1's virtual router 10 carried a mistyped VIP (192.168.10.11). The election is per VRID, not per address, so S2 still heard S1's priority-120 advertisements for vrid 10 and stayed Backup — while the Master owned the wrong address. Nobody answered ARP for 192.168.10.1, so H1 had no gateway. RFC 5798 requires every router of a VRID to be configured with the same address list; `show vrrp` shows the mismatch in the Virtual Address column, and restoring vip 192.168.10.1 on S1 lets the Master answer for the address H1 uses.",
+    "The routers choose a master for the group number (VRID 10), not for an address. S1 has the higher priority and became master, but with the wrong address. S2 had the right address, but as a backup it must not answer. All routers of a group need the same virtual address (RFC 5798).",
 });
 
 registerMission({
@@ -124,7 +135,16 @@ registerMission({
       check: (c) => c.ping("H1", "192.168.20.100"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 is the master and S2 is the backup for 192.168.10.1, and H1 reaches H2.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 192.168.20.100", look: "A timeout: the reply of H2 may be lost on its way back.", shows: /100% packet loss/ },
+    { device: "S2", klish: "show vrrp", look: "S2 has the lower priority (100), but it is also master. So it does not hear S1.", shows: /Master +192\.168\.10\.1 +100/ },
+    { device: "ACC", klish: "show Vlan", look: "S1 and S2 talk over ACC, ports Ethernet1 and Ethernet2. Are they in the same VLAN?", shows: /Vlan20 +Up +A +Ethernet2/ },
+  ],
+  traceHint: "The request reaches H2. The reply comes back over S2, which gets no ARP reply from H1: 'could not forward to 192.168.10.100'. A capture on S2 (`sudo tcpdump -i Ethernet0 -nn`) shows only its own VRRP packets.",
+  rootCause: "Ethernet2 on ACC, the port to S2, is in VLAN 20. It belongs in VLAN 10.",
   solution: [{ device: "ACC", klish: ["configure terminal", "interface Ethernet 2", "switchport access Vlan 10", "exit", "no vlan 20", "end"], waitMs: 5000 }],
   explanation:
-    "ACC's port towards S2 had been moved into VLAN 20, so S2's Vlan10 sat on an isolated segment. VRRP advertisements are sent to 224.0.0.18 on the local LAN only; S2 stopped hearing S1, its Master_Down timer expired and it declared itself Master too (split brain, RFC 5798 §6.4.2). Worse, OSPF still offered S3 an equal-cost path back to 192.168.10.0/24 via S2, which could no longer reach H1, so H2's replies were lost. With Ethernet2 back in VLAN 10, S2 hears priority 120 again, returns to Backup, and both return paths work.",
+    "The master sends a VRRP packet every second, and a backup that hears none becomes master itself. The packets stay inside one VLAN, so S2 heard nothing and there were two masters. The router S3 still knew two equal ways to the network of H1, and the replies that went over S2 were lost. In VLAN 10 S2 hears priority 120 again and goes back to backup.",
 });

@@ -137,3 +137,116 @@ describe("interface range", () => {
     expect(sw().config.vlans!.map((v) => v.id)).not.toContain(30);
   });
 });
+
+describe("argument fixes", () => {
+  const feature = (name: string) => JSON.stringify(sw().config.features?.[name] ?? null);
+
+  it("qos maps take lists and ranges, and delete them again", () => {
+    type("configure terminal", "qos map dscp-tc m1");
+    expect(type("dscp 0,1,8-10 traffic-class 1")).not.toMatch(/Error/);
+    const entries = () => ((sw().config.features!.qos as { dscpTcMaps: { name: string; entries: Record<string, number> }[] }).dscpTcMaps.find((m) => m.name === "m1")!.entries);
+    expect(JSON.stringify(entries())).toContain("10");
+    const all = JSON.stringify(entries());
+    type("no dscp 8-10");
+    expect(JSON.stringify(entries()).length).toBeLessThan(all.length);
+    expect(type("dscp 64 traffic-class 1")).toMatch(/Error|out of range/);
+  });
+
+  it("ip name-server takes IPv6 and says that lookups stay on IPv4", () => {
+    type("configure terminal");
+    expect(type("ip name-server 2001:db8::53")).toContain("over IPv4 only");
+    expect(feature("dns")).toContain("2001:db8::53");
+    expect(type("ip name-server 2001:db8::zz")).toContain("invalid nameserver ip address");
+    type("no ip name-server 2001:db8::53");
+    expect(feature("dns")).not.toContain("2001:db8::53");
+  });
+
+  it("words that the mode does not have are refused", () => {
+    type("configure terminal");
+    expect(type("bfd xyz")).toContain(INVALID);
+    type("router ospf");
+    expect(type("redistribute ospf")).toContain(INVALID);
+    expect(type("redistribute static")).not.toContain("Error");
+    type("exit", "router bgp 65001");
+    expect(type("network 2001:db8::/64")).toContain(INVALID);
+    type("exit", "interface Ethernet 5");
+    for (const l of ["vrrp default priority 100", "no vrrp default priority", "vrrp 10 ip 10.4.4.100", "vrrp autoconfigure"]) expect(type(l)).toContain(INVALID);
+    expect(feature("vrrp")).not.toContain("10");
+  });
+
+  it("ip vrf ... nht is kept, with the note that nothing acts on it", () => {
+    type("configure terminal", "ip vrf Vrf1");
+    expect(type("ip vrf Vrf1 nht resolve-via-default")).toContain("saved, but not simulated");
+  });
+
+  it("CoPP: no police / no set clear the field", () => {
+    type("configure terminal", "copp-action grp1", "police cir 500 cbs 600", "set trap-queue 4");
+    expect(feature("copp")).toContain('"cir":500');
+    expect(type("no police cbs")).toBe("");
+    expect(feature("copp")).not.toContain('"cbs"');
+    type("no police", "no set trap-queue");
+    expect(feature("copp")).not.toMatch(/"cir"|trapQueue/);
+    expect(type("police pir 8000")).toContain(INVALID);
+  });
+
+  it.each([
+    ["config interface vrrp ip remove", "<interface_name>"],
+    ["config interface vrrp ip add Ethernet5", "<vrrp_id>"],
+    ["config interface vrrp track_interface remove Ethernet5 10", "<track_interface>"],
+    ["config interface vrrp6 remove", "<interface_name>"],
+    ["config interface vrrp6 ipv6 remove Ethernet5 10", "<ipv6_addr>"],
+    ["config interface vrrp6 track_interface add", "<interface_name>"],
+    ["config interface vrrp pre_empt Ethernet5 10", "<mode>"],
+  ])("Click: %s → Missing argument", (cmd, arg) => {
+    if ((S().cliMode[sw().id] ?? ["exec"]).length) type("exit");
+    const t = type(cmd);
+    expect(t).toContain(`Usage: ${cmd.split(" ").filter((w) => !/^(Ethernet\d+|\d+)$/.test(w)).join(" ")} [OPTIONS] <interface_name> <vrrp_id>`);
+    expect(t).toContain(`Missing argument "${arg}"`);
+    expect(t).not.toContain("undefined");
+  });
+});
+
+describe("KLISH never shows a Click usage line for a line it cannot parse", () => {
+  it.each([
+    [["interface Ethernet 5"], "no ip address 10.0.0.1"],
+    [["router bgp 65001"], "neighbor 192.168.1.2 poll-interval 120"],
+    [[], "route-map RM in"],
+    [["copp-action g1"], "police cir 1000 cbs 1000 pir 2000"],
+  ])("%j %s", (enter, cmd) => {
+    type("configure terminal", ...enter);
+    const t = type(cmd);
+    expect(t).toMatch(/Invalid input detected|not completed/);
+    expect(t).not.toMatch(/Usage|config /);
+  });
+});
+
+describe("KLISH: the forms with fewer or more words do what the device does", () => {
+  it("no ip address / no ipv6 address without a value remove every address; eui-64 builds the address", () => {
+    const e5 = () => sw().interfaces.find((i) => i.name === port5)!;
+    const port5 = sw().interfaces.filter((i) => /^Ethernet/.test(i.name)).at(-1)!.name;
+    const n = port5.replace("Ethernet", "");
+    type("configure terminal", `interface Ethernet ${n}`, "no switchport access Vlan", "no ip address", "ip address 10.9.9.1/24", "ipv6 address 2001:db8:9::/64 eui-64");
+    expect(e5().ipv4).toEqual([{ address: "10.9.9.1", prefix: 24 }]);
+    const global = () => e5().ipv6.filter((a) => !a.address.startsWith("fe80"));
+    expect(global()).toHaveLength(1);
+    expect(global()[0].address).toMatch(/^2001:db8:9::?[0-9a-f:]*ff:fe/);
+    expect(type("ipv6 address 2001:db8:9::/48 eui-64")).toContain("/64");
+    expect(type("no ip address")).not.toMatch(/Error|Usage/);
+    type("no ipv6 address");
+    expect(e5().ipv4).toEqual([]);
+    expect(global()).toEqual([]);
+  });
+
+  it("refuses a VRF, a community or a next-hop option that cannot be", () => {
+    type("configure terminal");
+    expect(type("ntp vrf NoSuchVrf")).toContain("does not exist");
+    expect(type("ip vrf Vrf1234567890123")).toContain(INVALID);
+    type("route-map RM permit 10");
+    expect(type("set community 65536:1")).toContain(INVALID);
+    expect(type("set ip next-hop 10.1.1.1 priority 50")).toContain(INVALID);
+    expect(type("set community 65001:100 no-export")).not.toContain("Error");
+    type("exit", "router bgp 65001");
+    expect(type("timers connect 5")).toContain(INVALID);
+    expect(type("network 10.0.0.0/24 area 0")).toContain(INVALID);
+  });
+});

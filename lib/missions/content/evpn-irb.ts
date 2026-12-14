@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "LEAF1 (VTEP 10.0.0.1) with H1 10.1.0.11; LEAF2 (VTEP 10.0.0.2) with H2 10.2.0.22; LEAF3 (VTEP 10.0.0.3) with H3 10.1.0.13 and H4 10.2.0.24. All leaves connect to SPINE. The tenant VRF is Vrf-red.";
+
 /** A BGP (EVPN-imported) route in Vrf-red for prefix via the given VTEP. */
 const vrfRouteVia = (c: CheckCtx, leaf: string, prefix: string, vtep: string) => {
   const [dst, len] = prefix.split("/");
@@ -88,6 +91,16 @@ registerMission({
       check: (c) => ["LEAF1", "LEAF2", "LEAF3"].every((l) => l3vni(c, l) === "50000") && vrfRouteVia(c, "LEAF1", "10.2.0.0/24", "10.0.0.2"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 reaches H2 on LEAF2 through the tenant VRF, as it reaches H4 on LEAF3.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 10.2.0.22", look: "H2 is in another subnet, so the packet must be routed between the leaves.", shows: /100% packet loss/ },
+    { device: "LEAF2", shell: "show vxlan vrfvnimap", look: "Which VNI has the VRF of the tenant on this leaf?", shows: /Vrf-red \| 50001/ },
+    { device: "LEAF1", shell: "show vxlan vrfvnimap", look: "Compare it with a leaf that works." },
+    { device: "LEAF1", klish: "show bgp l2vpn evpn", look: "The route targets (RT) of the routes from LEAF2 end in another number than those of LEAF3.", shows: /RT:65002:50001/ },
+  ],
+  traceHint: "The echo request reaches H2 by a detour through LEAF3, and H2 answers. The reply ends at LEAF2: 'no route to 10.1.0.11'.",
+  rootCause: "On LEAF2 the VRF Vrf-red uses the L3 VNI 50001. All other leaves use 50000.",
   solution: [
     {
       device: "LEAF2",
@@ -96,7 +109,7 @@ registerMission({
     },
   ],
   explanation:
-    "LEAF2 had mapped Vrf-red to L3 VNI 50001 instead of 50000. With auto-derived route targets (AS:VNI) its type-5 and type-2 routes carried RT …:50001, which no other leaf imports into Vrf-red, and they would have tunnelled routed traffic with a VNI LEAF2 does not decapsulate into the VRF. Symmetric IRB requires the same L3 VNI per tenant VRF on every VTEP (RFC 9135 §4); `show bgp l2vpn evpn` (RT) and `show vxlan vrfvnimap` reveal the mismatch, and remapping VLAN 500 / Vrf-red to 50000 restores import and forwarding.",
+    "The L3 VNI is the number that routed packets of a tenant carry between the leaves, and it is also part of the route target. A leaf imports only routes with its own route target. So LEAF2 and the other leaves ignored each other's routes for Vrf-red. The L3 VNI of a tenant must be the same on every leaf (RFC 9135).",
 });
 
 registerMission({
@@ -128,7 +141,16 @@ registerMission({
       check: (c) => /^10010\s+L2\s+\S+\s+\d+\s+\d+\s+1\s/m.test(c.shell("LEAF1", "show evpn vni")) && c.ping("H1", "10.2.0.22"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 and H3 reach each other. They are in the same subnet 10.1.0.0/24, on different leaves.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 10.1.0.13", look: "'Destination Host Unreachable': H1 gets no ARP reply for H3.", shows: /Destination Host Unreachable/ },
+    { device: "LEAF1", klish: "show evpn vni", look: "Compare the number of remote VTEPs of VNI 10010 with the number of leaves that have VLAN 10.", shows: /10010 +L2 +vtep1-10 +1 +0 +0 / },
+    { device: "LEAF3", shell: "show vxlan vlanvnimap", look: "Which VLANs of LEAF3 have a VNI?", shows: /Total count : 2/ },
+  ],
+  traceHint: "The ARP request of H1 arrives at LEAF1 and goes no further: there is no 'VXLAN encap' event after it.",
+  rootCause: "LEAF3 has no VNI for VLAN 10. The line VLAN 10 to VNI 10010 is missing.",
   solution: [{ device: "LEAF3", shell: ["exit", "config vxlan map add vtep1 10 10010"], waitMs: 10000 }],
   explanation:
-    "LEAF3 had lost its VLAN 10 → VNI 10010 map, so it no longer advertised a type-3 (inclusive multicast) route or H3's type-2 MAC/IP routes in VNI 10010. LEAF1 had no remote VTEP for that VNI and no ARP entry to suppress with, so H1's ARP for H3 went nowhere — routed traffic was unaffected because it uses the L3 VNI. Bridging between leaves needs the same VLAN-to-VNI mapping on every VTEP of the segment (RFC 7432 / RFC 8365); `show evpn vni` (Remote VTEPs) and `show vxlan vlanvnimap` show the gap.",
+    "Without the map, LEAF3 does not tell the other leaves that it belongs to VNI 10010, so LEAF1 does not send it any broadcast of VLAN 10. Routed traffic uses another VNI, the L3 VNI, and kept working. A VLAN that spans several leaves needs the same VNI map on each of them.",
 });

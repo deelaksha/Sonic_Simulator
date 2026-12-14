@@ -67,7 +67,7 @@ describe("sonic-cli subinterface (config-plane)", () => {
   it("rejects an out-of-range vlan id and stores nothing", () => {
     const { state, device } = sw();
     const s = subif("Ethernet0.10");
-    expect(run(state, device, s, "encapsulation dot1q vlan-id 5000").text).toContain("VLAN ID must be 1-4094");
+    expect(run(state, device, s, "encapsulation dot1q vlan-id 5000").text).toContain("Value out of range(");
     expect(run(state, device, ["exec"], "show subinterfaces status").text).toContain("No subinterfaces configured");
   });
 

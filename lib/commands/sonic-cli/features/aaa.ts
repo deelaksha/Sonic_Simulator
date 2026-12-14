@@ -10,7 +10,8 @@
  *
  * Not wired (Click has no equivalent — see the module's own docstring): the MFA
  * (`aaa authentication login mfa`, `aaa cac-piv ...`), console-auth
- * (`aaa authentication login console`), authorization (`aaa authorization ...`)
+ * (`aaa authentication login console`), authorization (`aaa authorization ...`: LDAP or local;
+ * TACACS+ command authorization and accounting are `config aaa ...` only)
  * and name-service (`aaa name-service ...`) commands. There is no
  * `aaa authentication fallback` command in the grammar, so the Click `fallback`
  * config is unreachable from the modal CLI.

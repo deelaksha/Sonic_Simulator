@@ -42,6 +42,8 @@ import { CommandContext, CommandResult, OutputLine, line, err, muted } from "../
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { featureState, peekFeatureState } from "../../models/feature-state";
 import { interfaceByName } from "../../models/device";
+import { parseIpv6 } from "../../models/ipv6";
+import { ETHERTYPE, MAC_RE, normMac } from "../../protocols/acl-rules";
 
 /** policy-map types (fbs.txt: policy-map <name> type <...>). */
 const POLICY_TYPES = ["qos", "forwarding", "monitoring"] as const;
@@ -57,7 +59,10 @@ const RATE = { min: 1, max: 4294967295 }; // uint32 (police cir/cbs)
 const CIDR = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/;
 
 /** Match fields the classifier accepts, with their `show class-map` rendering. */
-const MATCH_FIELDS = ["dscp", "pcp", "vlan", "ip-protocol", "src-ip", "dst-ip", "src-port", "dst-port"] as const;
+const MATCH_FIELDS = [
+  "dscp", "pcp", "vlan", "ip-protocol", "src-ip", "dst-ip", "src-port", "dst-port",
+  "src-ipv6", "dst-ipv6", "src-mac", "dst-mac", "ethertype", "dei", "ecn", "tcp-flags", "icmp-type", "icmp-code", "acl",
+] as const;
 export type MatchField = (typeof MATCH_FIELDS)[number];
 
 export interface FbsMatch {
@@ -69,6 +74,8 @@ export interface FbsClassifier {
   name: string;
   matches: FbsMatch[];
   description?: string;
+  /** `class-map <name> match-type acl`: the only match is the ACL ("acl" field, "<ip|ipv6|mac>:<name>"). */
+  matchType?: "acl";
 }
 
 export interface FbsFlowAction {
@@ -145,6 +152,36 @@ function validateMatch(field: MatchField, value: string | undefined): { value: s
       }
       return { value };
     }
+    case "src-ipv6":
+    case "dst-ipv6": {
+      const [a, len] = value.split("/");
+      if (parseIpv6(a) === null || !/^\d+$/.test(len ?? "") || Number(len) > 128) return { error: `% Error: Invalid input — ${field} must be an IPv6 prefix (e.g. 2001:db8::/32)` };
+      return { value };
+    }
+    case "src-mac":
+    case "dst-mac": {
+      const parts = value.split("/");
+      if (parts.length > 2 || !parts.every((x) => MAC_RE.test(x))) return { error: `% Error: Invalid input — ${field} must be <mac>[/<mask>]` };
+      return { value: normMac(value) };
+    }
+    case "ethertype": {
+      const n = ETHERTYPE[value.toLowerCase()] ?? (/^0x[0-9a-f]{1,4}$/i.test(value) ? parseInt(value, 16) : 0);
+      if (n < 0x600) return { error: "% Error: Invalid input — ethertype must be ip|ipv6|arp|0x0600-0xffff" };
+      return { value: `0x${n.toString(16)}` };
+    }
+    case "dei":
+      return range({ min: 0, max: 1 });
+    case "ecn":
+      return range({ min: 0, max: 3 });
+    case "icmp-type":
+    case "icmp-code":
+      return range({ min: 0, max: 255 });
+    case "tcp-flags":
+      if (!/^\d+\/\d+$/.test(value)) return { error: "% Error: Invalid input — tcp-flags must be <value>/<mask>" };
+      return { value };
+    case "acl":
+      if (!/^(ip|ipv6|mac):.+$/.test(value)) return { error: "% Error: Invalid input — acl must be <ip|ipv6|mac>:<access-list>" };
+      return { value };
   }
 }
 
@@ -167,6 +204,8 @@ function matchText(m: FbsMatch): string {
       return m.value.includes("-") ? `l4-port source range ${m.value.replace("-", " ")}` : `l4-port source eq ${m.value}`;
     case "dst-port":
       return m.value.includes("-") ? `l4-port destination range ${m.value.replace("-", " ")}` : `l4-port destination eq ${m.value}`;
+    default:
+      return `${m.field} ${m.value}`;
   }
 }
 
@@ -182,9 +221,12 @@ const config: SonicCmd[] = [
     summary: "Create an FBS classifier (class-map <name> match-type fields match-all)",
     run(args, ctx): CommandResult {
       const name = positional(args)[0];
-      if (!name) return { output: [err("Usage: config fbs classifier add <name>")] };
+      if (!name) return { output: [err("Usage: config fbs classifier add <name> [acl]")] };
       const st = state(ctx);
-      if (!st.classifiers.some((c) => c.name === name)) st.classifiers.push({ name, matches: [] }); // re-add is idempotent
+      const matchType = positional(args)[1] === "acl" ? ("acl" as const) : undefined;
+      const existing = st.classifiers.find((c) => c.name === name);
+      if (existing && existing.matchType !== matchType) return { output: [err(`% Error: classifier '${name}' already exists with match-type ${existing.matchType ?? "fields"}`)] };
+      if (!existing) st.classifiers.push({ name, matches: [], ...(matchType ? { matchType } : {}) }); // re-add is idempotent
       return { output: [muted(`FBS classifier ${name} created`)] };
     },
   },
@@ -339,16 +381,16 @@ const config: SonicCmd[] = [
         }
         case "police": {
           const rest = pos.slice(3);
-          const upd: { cir?: number; cbs?: number } = {};
+          const upd: Partial<Record<"cir" | "cbs" | "pir" | "pbs", number>> = {};
           for (let i = 0; i < rest.length; i += 2) {
             const key = rest[i];
-            if (key !== "cir" && key !== "cbs") return { output: [err(`% Error: Invalid input — unknown police parameter '${key}' (expected cir|cbs)`)] };
+            if (key !== "cir" && key !== "cbs" && key !== "pir" && key !== "pbs") return { output: [err(`% Error: Invalid input — unknown police parameter '${key}' (expected cir|cbs|pir|pbs)`)] };
             const val = parseUint(rest[i + 1]);
             if (val === null || val < RATE.min || val > RATE.max) return { output: [err(`% Error: Invalid input — police ${key} must be ${RATE.min}-${RATE.max}`)] };
             upd[key] = val;
           }
-          if (upd.cir === undefined) return { output: [err("Usage: config fbs policy flow action <policy> <classifier> police cir <n> [cbs <n>]")] };
-          entry = { name: "police", detail: [`cir ${upd.cir}`, upd.cbs !== undefined ? `cbs ${upd.cbs}` : ""].filter(Boolean).join(" ") };
+          if (upd.cir === undefined) return { output: [err("Usage: config fbs policy flow action <policy> <classifier> police cir <n> [cbs <n>] [pir <n>] [pbs <n>]")] };
+          entry = { name: "police", detail: (["cir", "cbs", "pir", "pbs"] as const).filter((k) => upd[k] !== undefined).map((k) => `${k} ${upd[k]}`).join(" ") };
           break;
         }
         case "set-ip-nexthop":
@@ -444,7 +486,7 @@ function policyTypeOf(st: FbsState, name: string): PolicyType | undefined {
 
 /** `show class-map <name>` rendering for one classifier. */
 function classifierLines(st: FbsState, c: FbsClassifier): OutputLine[] {
-  const out: OutputLine[] = [line(`Class-map ${c.name} match-type fields`)];
+  const out: OutputLine[] = [line(`Class-map ${c.name} match-type ${c.matchType ?? "fields"}`)];
   if (c.matches.length === 0) {
     out.push(muted("  no match criteria"));
   } else {

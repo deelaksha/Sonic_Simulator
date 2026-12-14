@@ -33,10 +33,11 @@
  */
 import { line, err } from "../../types";
 import { registerModal } from "../registry";
-import { cpList, cpRunningLines } from "../config-plane";
+import { cpList } from "../config-plane";
 import { Device } from "../../../models/device";
 import { NetInterface } from "../../../models/interface";
 import { peekFeatureState } from "../../../models/feature-state";
+import type { PfcState } from "../../sonic/qospfc";
 import { countersDb } from "../../../protocols/flex-counters";
 import { QueueCounters, QueueCounter, emptyQueue } from "../../../protocols/qos-model";
 import { CpuQueues, peekCoppRuntime } from "../../../protocols/cpu-daemon";
@@ -224,11 +225,11 @@ function deviceWatermark(dev: Device): string[] {
 // ---------------------------------------------------------------- PFC watchdog
 
 function pfcWatchdog(dev: Device): string[] {
-  const poll = peekFeatureState<{ pfcwd?: { pollInterval?: number } }>(dev, "pfc")?.pfcwd?.pollInterval;
-  const cp = cpRunningLines(dev).map((l) => /^priority-flow-control watchdog counter-poll (enable|disable)/.exec(l.line.trim())).filter(Boolean).pop();
+  const wd = peekFeatureState<PfcState>(dev, "pfc")?.pfcwd;
+  const poll = wd?.pollInterval;
   return [" ", "Watchdog Summary", "----------------",
     `${L("Polling Interval:", 20)}: ${poll ?? "Not Configured (default 100ms)"}`,
-    `${L("Flex Counters:", 20)}: ${cp ? `${cp[1]}d` : "Not Available"}`, " "];
+    `${L("Flex Counters:", 20)}: ${wd?.counterPoll ? `${wd.counterPoll}d` : "Not Available"}`, " "];
 }
 
 // ---------------------------------------------------------------- service-policy CtrlPlane

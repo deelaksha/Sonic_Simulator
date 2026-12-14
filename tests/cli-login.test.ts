@@ -75,7 +75,7 @@ describe("sonic-cli login (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "login concurrent-session limit 99").text).toContain("must be 1-12");
+    expect(run(state, device, s, "login concurrent-session limit 99").text).toContain("Value out of range(");
     // nothing stored on rejection
     expect(run(state, device, ["exec"], "show login").text).toContain("No login configuration");
   });

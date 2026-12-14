@@ -23,6 +23,10 @@ export interface CommandResult {
   clear?: boolean;
   /** A long-running capture (tcpdump) the store keeps feeding until -c / Ctrl+C. */
   liveCapture?: LiveCaptureSpec;
+  /** The command waits for a password: the terminal asks for it without showing it, then runs `sshpass -p <it> <command>`. */
+  /** The terminal is in this program from now on (a mode stack, see sonic-cli.ts). */
+  enter?: string[];
+  passwordPrompt?: { text: string; command: string };
 }
 
 export interface LiveCaptureSpec {

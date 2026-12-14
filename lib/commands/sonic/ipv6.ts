@@ -18,7 +18,7 @@ import { isValidIpv6, isValidPrefix6, normalizeIpv6, isLinkLocal6, parseIpv6, ne
 import { RouteType, routeDistance } from "../../models/route";
 import { rebuildConnectedRoutes6 } from "../../models/factory";
 import { syncConnected6, linkLocalOf } from "../../protocols/ipv6";
-import { frrUptime } from "./frr-route";
+import { frrUptime, srv6Interface, srv6Segments } from "./frr-route";
 import { vrfNames } from "../../models/vrf";
 import { Route } from "../../models/route";
 import { linkLocalFromMac } from "../../models/ipv6";
@@ -124,7 +124,7 @@ export const FRR_ROUTE_CODES_V6 = [
   "       t - trapped, o - offload failure",
 ];
 
-const CODE6: Record<RouteType | "local", string> = { connected: "C", local: "L", static: "S", default: "S", ospf: "O", bgp: "B" };
+const CODE6: Record<RouteType | "local", string> = { connected: "C", local: "L", static: "S", default: "S", ospf: "O", bgp: "B", isis: "I" };
 
 interface Entry6 {
   type: RouteType | "local";
@@ -135,6 +135,7 @@ interface Entry6 {
   nextHop: string | null;
   ifName: string;
   since: number;
+  srv6?: string;
 }
 
 /**
@@ -147,7 +148,7 @@ export function renderFrrRoutes6(device: Device, nowMs: number, filter?: { netwo
   const ifName = (id: string) => findInterface(device, id)?.name ?? id;
   for (const r of device.routingTable6 ?? []) {
     if ((r.vrf ?? "default") !== vrf) continue;
-    const e: Entry6 = { type: r.type, dest: r.destination, prefix: r.prefix, distance: routeDistance(r), metric: r.metric, nextHop: r.nextHop, ifName: ifName(r.interfaceId), since: r.installedAtMs ?? nowMs };
+    const e: Entry6 = { type: r.type, dest: r.destination, prefix: r.prefix, distance: routeDistance(r), metric: r.metric, nextHop: r.nextHop, ifName: ifName(r.interfaceId) + srv6Interface(r), since: r.installedAtMs ?? nowMs, srv6: srv6Segments(r) };
     all.push(e);
     if (r.type === "connected") {
       for (const a of findInterface(device, r.interfaceId)?.ipv6 ?? []) {
@@ -185,7 +186,7 @@ export function renderFrrRoutes6(device: Device, nowMs: number, filter?: { netwo
       const prefixText = `${CODE6[head.type]}${selected ? ">" : " "}${selected ? "*" : " "} ${k}${showDm ? ` [${head.distance}/${head.metric}]` : ""}`;
       set.forEach((e, i) => {
         const w = showDm ? ", weight 1" : "";
-        const nh = e.nextHop ? ` via ${e.nextHop}, ${e.ifName}${w}` : ` is directly connected, ${e.ifName}${w}`;
+        const nh = e.nextHop ? ` via ${e.nextHop}, ${e.ifName}${w}` : ` is directly connected, ${e.ifName}${e.srv6 || w}`;
         const lead = i === 0 ? prefixText : `  ${selected ? "*" : " "}${" ".repeat(Math.max(1, prefixText.length - 3))}`;
         lines.push(`${lead}${nh}, ${frrUptime(nowMs - e.since)}`);
       });

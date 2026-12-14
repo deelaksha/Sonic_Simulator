@@ -271,7 +271,7 @@ function renderRadius(ctx: CommandContext): OutputLine[] {
     for (const s of st.servers) {
       if (g["statistics"] !== "enable" || !stats[s.ip]) continue;
       out.push(line(""), line(`Statistics for RADIUS_SERVER address ${s.ip}`));
-      for (const [k, v] of Object.entries(stats[s.ip])) out.push(line(`${k} ${v}`));
+      for (const [k, v] of Object.entries(stats[s.ip])) out.push(line(`               ${k} ${v}`));
     }
   }
   return out;

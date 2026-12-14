@@ -48,7 +48,7 @@ export function DevicePanel({ device }: { device: Device }) {
         </IconButton>
       </div>
       <TabBar<Section> label="Device sections" value={at} onChange={setSection} tabs={tabs} />
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3" tabIndex={0} role="region" aria-label="Device details">
         {at === "overview" && <Overview device={device} />}
         {at === "ports" && <PortList device={device} />}
         {at === "config" && <Config device={device} />}
@@ -201,7 +201,7 @@ function Config({ device }: { device: Device }) {
           </span>
         )}
       </div>
-      <pre className="min-h-0 flex-1 overflow-auto rounded border border-edge bg-sunken p-2 font-mono text-[11px] leading-relaxed text-fg2">{text}</pre>
+      <pre tabIndex={0} aria-label="Running configuration" className="min-h-0 flex-1 overflow-auto rounded border border-edge bg-sunken p-2 font-mono text-[11px] leading-relaxed text-fg2">{text}</pre>
     </div>
   );
 }

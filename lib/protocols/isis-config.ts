@@ -118,7 +118,7 @@ function perLevel(cmd: string, v: PerLevel | undefined, levelLast = false): stri
   return v.map((x, i) => (levelLast ? ` ${cmd} ${x} level-${i + 1}` : ` ${cmd} level-${i + 1} ${x}`));
 }
 
-export function isisInterfaceLines(c: IsisIfCfg): string[] {
+function isisInterfaceLines(c: IsisIfCfg): string[] {
   return [
     ` ip router isis ${c.tag}`,
     ...(c.circuitType ? [` isis circuit-type ${levelName(c.circuitType)}`] : []),
@@ -136,7 +136,7 @@ export function isisInterfaceLines(c: IsisIfCfg): string[] {
   ];
 }
 
-export function isisRouterLines(i: IsisInstance): string[] {
+function isisRouterLines(i: IsisInstance): string[] {
   const pw = (cmd: string, a?: IsisInstance["areaPassword"]) => (a ? [` ${cmd} ${a.type} ${a.password}${a.snp ? ` authenticate snp ${a.snp}` : ""}`] : []);
   const gen = i.lspGen;
   const timers = (n: number) => `gen-interval ${n} refresh-interval 900 max-lifetime 1200`;
@@ -157,9 +157,14 @@ export function isisRouterLines(i: IsisInstance): string[] {
   ];
 }
 
-/** Interface blocks and the `router isis` block of `show running-config`. */
-export function isisRunningConfig(features: Record<string, unknown>): string[] {
-  const c = features[ISIS_KEY] as IsisConfig | undefined;
-  if (!c) return [];
-  return [...Object.keys(c.ifs).flatMap((n) => [`interface ${n}`, ...isisInterfaceLines(c.ifs[n]), "exit", "!"]), ...(c.instance ? isisRouterLines(c.instance) : [])];
+/** The `interface …` blocks of `show running-config`. */
+export function isisInterfaceBlocks(features: Record<string, unknown>): string[] {
+  const ifs = (features[ISIS_KEY] as IsisConfig | undefined)?.ifs ?? {};
+  return Object.keys(ifs).flatMap((n) => [`interface ${n}`, ...isisInterfaceLines(ifs[n]), "exit", "!"]);
+}
+
+/** The `router isis` block of `show running-config`. */
+export function isisRouterBlock(features: Record<string, unknown>): string[] {
+  const i = (features[ISIS_KEY] as IsisConfig | undefined)?.instance;
+  return i ? isisRouterLines(i) : [];
 }

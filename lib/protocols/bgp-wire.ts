@@ -83,6 +83,7 @@ export interface KeepaliveMsg {
 }
 export interface RefreshMsg {
   type: 5;
+  afi: number;
 }
 export type BgpMsg = OpenMsg | UpdateMsg | NotificationMsg | KeepaliveMsg | RefreshMsg;
 
@@ -114,6 +115,9 @@ export function encodeOpen(o: Omit<OpenMsg, "type">): number[] {
   const myAs = o.myAs > 0xffff ? AS_TRANS : o.myAs;
   return header(MSG.OPEN, [o.version, ...u16(myAs), ...u16(o.holdTime), ...ipBytes(o.bgpId), params.length, ...params]);
 }
+
+/** RFC 2918: AFI, reserved, SAFI. */
+export const encodeRefresh = (afi: number, safi: number): number[] => header(MSG.ROUTE_REFRESH, [...u16(afi), 0, safi]);
 
 export const encodeKeepalive = (): number[] => header(MSG.KEEPALIVE, []);
 
@@ -372,7 +376,7 @@ export function decodeMessages(bytes: Uint8Array, as4: boolean): BgpMsg[] {
     else if (type === MSG.UPDATE) out.push(decodeUpdate(m, as4));
     else if (type === MSG.NOTIFICATION) out.push({ type: 3, code: m[19], subcode: m[20], data: Array.from(m.slice(21)) });
     else if (type === MSG.KEEPALIVE) out.push({ type: 4 });
-    else if (type === MSG.ROUTE_REFRESH) out.push({ type: 5 });
+    else if (type === MSG.ROUTE_REFRESH) out.push({ type: 5, afi: rd16(m, 19) });
     else throw new BgpDecodeError(1, 3, "bad type");
     o += len;
   }

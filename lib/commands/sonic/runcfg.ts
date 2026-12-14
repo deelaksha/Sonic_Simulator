@@ -26,6 +26,8 @@ import { Device } from "../../models/device";
 import { DEFAULT_VRF } from "../../models/vrf";
 import { Route } from "../../models/route";
 import { inactiveStatics } from "../../models/static-routes";
+import { isisInterfaceBlocks, isisRouterBlock } from "../../protocols/isis-config";
+import { srv6RouteText, srv6RunningConfig } from "../../protocols/srv6-config";
 import { BgpConfig, BgpNbrAf, BgpNeighbor, afConfig } from "../../protocols/bgp";
 import { configDbJson } from "../../sonicdb/project";
 import { Row, Tables } from "../../sonicdb/schema";
@@ -81,7 +83,7 @@ function bgpInstances(features: Record<string, unknown>): [string, BgpConfig][] 
 function nbrGlobal(nb: BgpNeighbor): string[] {
   const p = ` neighbor ${nb.peer}`;
   const out: string[] = [];
-  if (nb.remoteAs !== undefined) out.push(`${p} remote-as ${nb.remoteAs}`);
+  if (nb.remoteAs !== undefined) out.push(`${p} remote-as ${nb.asType ?? nb.remoteAs}`);
   if (nb.description) out.push(`${p} description ${nb.description}`);
   if (nb.shutdown) out.push(`${p} shutdown`);
   if (nb.bfd) out.push(`${p} bfd`);
@@ -138,11 +140,11 @@ function frrBgpBlock(vrf: string, c: BgpConfig): string[] {
 
 /** zebra/staticd `ip route` lines (default VRF first, then `vrf X ... exit-vrf`). */
 function frrStatics(d: Device): string[] {
-  const statics: Route[] = [...d.routingTable, ...inactiveStatics(d), ...d.routingTable6].filter((r) => r.type === "static" && r.nextHop);
+  const statics: Route[] = [...d.routingTable, ...inactiveStatics(d), ...d.routingTable6].filter((r) => r.type === "static" && (r.nextHop || r.srv6));
   const byVrf = new Map<string, string[]>();
   for (const r of statics) {
     const v = r.vrf ?? DEFAULT_VRF;
-    const l = `${r.destination.includes(":") ? "ipv6" : "ip"} route ${r.destination}/${r.prefix} ${r.nextHop}`;
+    const l = `${r.destination.includes(":") ? "ipv6" : "ip"} route ${r.destination}/${r.prefix} ${r.srv6 ? srv6RouteText(r) : r.nextHop}`;
     const arr = byVrf.get(v) ?? [];
     if (!arr.includes(l)) arr.push(l);
     byVrf.set(v, arr);
@@ -159,10 +161,12 @@ const frrHeader = (hostname: string) => ["frr version 10.3", "frr defaults tradi
 
 /**
  * vtysh `show running-config [bgp]`. Simplified: the integrated config carries
- * static routes and BGP only (OSPF and other daemons are not rendered here).
+ * static routes, BGP and IS-IS only (OSPF and other daemons are not rendered here).
  */
-function vtyshRunningConfig(d: Device, bgpOnly: boolean): string[] {
-  const body = [...(bgpOnly ? [] : frrStatics(d)), ...bgpInstances(d.config.features ?? {}).flatMap(([v, c]) => frrBgpBlock(v, c))];
+export function vtyshRunningConfig(d: Device, bgpOnly: boolean): string[] {
+  const f = d.config.features ?? {};
+  const bgp = bgpInstances(f).flatMap(([v, c]) => frrBgpBlock(v, c));
+  const body = bgpOnly ? bgp : [...frrStatics(d), ...isisInterfaceBlocks(f), ...bgp, ...isisRouterBlock(f), ...srv6RunningConfig(d)];
   return ["Building configuration...", "", "Current configuration:", "!", ...frrHeader(d.config.hostname || d.name), ...body, "end"];
 }
 

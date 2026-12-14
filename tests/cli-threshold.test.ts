@@ -63,7 +63,7 @@ describe("sonic-cli threshold (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "threshold device 150").text).toContain("range 1-100");
+    expect(run(state, device, s, "threshold device 150").text).toContain("Value out of range(");
     expect(run(state, device, ["exec"], "show threshold device").text).toContain("No device threshold configured");
   });
 });

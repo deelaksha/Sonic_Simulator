@@ -20,6 +20,8 @@ export interface Route {
   installedAtMs?: number;
   /** VRF the route belongs to; undefined = "default". */
   vrf?: string;
+  /** Static route out of sr0 with `segments` (FRR): packets are encapsulated in IPv6 towards these SRv6 SIDs. */
+  srv6?: { segments: string[] };
 }
 
 const DEFAULT_DISTANCE: Record<RouteType, number> = { connected: 0, static: 1, default: 1, ospf: 110, bgp: 20, isis: 115 };

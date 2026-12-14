@@ -80,14 +80,14 @@ describe("sonic-cli ipv6 modal CLI", () => {
     expect(eth1?.ipv6.length).toBe(0);
   });
 
-  it("invalid ipv6 address surfaces the real Click usage error, not a fake one", () => {
+  it("invalid ipv6 address gets the klish error and adds nothing", () => {
     const { state, device } = sw();
     const { text } = session(state, device, ["exec"], [
       "configure terminal",
       "interface Ethernet 0",
       "ipv6 address 10.0.0.1/24",
     ]);
-    expect(text).toContain("Usage: config interface ipv6 add <port> <ipv6>/<prefix>");
+    expect(text).toContain('Invalid input detected at "^" marker');
     expect(device.interfaces.find((i) => i.name === "Ethernet0")?.ipv6.length).toBe(0);
   });
 

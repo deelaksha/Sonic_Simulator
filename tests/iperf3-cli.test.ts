@@ -78,7 +78,7 @@ describe("show queue counters / watermark / pfc counters", () => {
   it("queue counters: one block per port, UC0-7 + MC8-15, counts from the model", () => {
     iperf(byName("H3").id, "iperf3 -s");
     iperf(H1(), "iperf3 -c 192.168.3.10 -u -b 100M -S 184 -t 1");
-    advance(1500);
+    advance(11_000); // the queue counters are polled every 10 s
     const lines = sw(S1(), "show queue counters Ethernet2").split("\n");
     expect(lines[0]).toBe("For namespace :");
     expect(lines[1]).toBe("     Port   TxQ  Counter/pkts  Counter/bytes  Drop/pkts  Drop/bytes");

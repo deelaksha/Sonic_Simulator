@@ -17,10 +17,13 @@ import { ping6Command } from "./ping6";
 import { traceroute6Command } from "./ping6";
 import { ospfCommand } from "./ospfctl";
 import { bgpCommand } from "./bgpctl";
+import { vtyshCommand } from "./vtysh";
 import { configCommand, showCommand } from "./sonic";
 import { sonicClearCommand } from "./sonic/arpnd";
 import { aclshowCommand } from "./sonic/acl";
 import { counterpollCommand } from "./sonic/qoscounterpoll";
+import { pfcwdCommand } from "./sonic/qospfc";
+import { pfcGenCommand } from "./pfcgen";
 import { sonicDbCliCommand, redisCliCommand } from "./sonicdb";
 import { dockerCommand } from "./docker";
 import { loggerCommand } from "./logger";
@@ -76,6 +79,8 @@ const helpCommand: CommandHandler = {
 export const COMMANDS: CommandHandler[] = [
   aclshowCommand,
   counterpollCommand,
+  pfcwdCommand,
+  pfcGenCommand,
   sonicDbCliCommand,
   redisCliCommand,
   dockerCommand,
@@ -99,6 +104,7 @@ export const COMMANDS: CommandHandler[] = [
   vrrpCommand,
   ospfCommand,
   bgpCommand,
+  vtyshCommand,
   ...SNMP_CLIENT_COMMANDS,
   routeCommand,
   ifconfigCommand,

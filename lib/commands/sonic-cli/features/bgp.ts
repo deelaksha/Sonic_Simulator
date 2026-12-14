@@ -43,9 +43,11 @@ import { err } from "../../types";
 import { line, muted } from "../../types";
 import { registerModal } from "../registry";
 import { cpStoreLine } from "../config-plane";
-import { subViewFrame } from "../../../sonic/grammar";
+import { checkLine, subViewFrame } from "../../../sonic/grammar";
+import { isValidIpv4 } from "../../../models/ip";
+import { isLinkLocal6, isValidIpv6, normalizeIpv6 } from "../../../models/ipv6";
 import { getBgpConfig } from "../../../protocols/bgp";
-import { bgpRouterId, bgpTable, peekBgpRuntime, totalMsgs } from "../../../protocols/bgp-daemon";
+import { bgpRouterId, bgpTable, clearBgpPeers, peekBgpRuntime, totalMsgs } from "../../../protocols/bgp-daemon";
 import { frrUptime } from "../../sonic/frr-route";
 
 /** Sub-view context "<ctx>@<vrf>" → parts + the Click prefix for that instance. */
@@ -83,6 +85,10 @@ registerModal({
   },
 });
 
+/** Neighbors by interface or link-local address: their lines are kept, no session runs (sub-view context instead of an address). */
+const UNNUMBERED = "unnumbered";
+const NO_UNNUMBERED = "(simulator) saved, but not simulated: BGP sessions run between global IPv4 or IPv6 addresses only";
+
 // configure-router-bgp-view
 registerModal({
   id: "bgp",
@@ -103,6 +109,11 @@ registerModal({
     }
     if (head === "neighbor") {
       const peer = args[0];
+      if (!isNo && (/^interface$/i.test(peer ?? "") || (isValidIpv6(peer ?? "") && isLinkLocal6(peer)))) {
+        if (!checkLine("configure-router-bgp-view", raw).ok) return null;
+        cpStoreLine(ctx.device, "router-bgp", raw, false);
+        return { output: [muted(NO_UNNUMBERED)], enter: subViewFrame("configure-router-bgp-nbr-view", UNNUMBERED) };
+      }
       if (!peer) return { output: [err("% neighbor address required.")] };
       if (isNo) return { output: delegate(`${pre} no neighbor ${args.join(" ")}`) };
       const out = delegate(`${pre} neighbor ${args.join(" ")}`);
@@ -112,10 +123,12 @@ registerModal({
     }
     if (head === "network") {
       if (!args[0]) return { output: [err("% prefix required.")] };
+      if (args.length > 1 || args[0].includes(":")) return null; // IPv6 networks: address-family ipv6 unicast
       return { output: delegate(`${pre} ${no}network ${args[0]}`) };
     }
     if (head === "timers") {
       const a = args.filter((x) => x !== "bgp");
+      if (a.length ? !a.every((x) => /^\d+$/.test(x)) : !isNo) return null;
       const out = delegate(isNo ? `${pre} no timers` : `${pre} timers ${a.join(" ")}`);
       // keep the typed line in show running-configuration (as the generic config-plane store did)
       if (!out.some((o) => o.kind === "error")) cpStoreLine(ctx.device, "router-bgp", raw, isNo);
@@ -177,6 +190,7 @@ registerModal({
   keywords: ["remote-as", "timers", "update-source", "bfd", "shutdown", "description", "ebgp-multihop", "address-family"],
   run({ head, isNo, args, viewctx, delegate }) {
     const { ctx: peer, pre, at } = scope(viewctx);
+    if (peer === UNNUMBERED) return null;
     if (head === "address-family") {
       const fam = args[0]?.toLowerCase();
       if (isNo) return fam === "l2vpn" ? { output: delegate(`${pre} no neighbor ${peer} activate evpn`) } : fam === "ipv6" ? { output: delegate(`${pre} ipv6 no neighbor ${peer} activate`) } : { output: [] };
@@ -197,6 +211,7 @@ registerModal({
   keywords: ["activate", "route-map", "prefix-list", "filter-list", "weight", "soft-reconfiguration"],
   run({ view, head, isNo, args, viewctx, delegate }) {
     const { ctx: peer, pre } = scope(viewctx);
+    if (peer === UNNUMBERED) return null;
     const af = view === "configure-router-bgp-nbr-ipv6-view" ? `${pre} ipv6` : pre;
     return { output: delegate(`${af} ${isNo ? "no " : ""}neighbor ${peer} ${head} ${args.join(" ")}`.trim()) };
   },
@@ -209,7 +224,34 @@ registerModal({
   keywords: ["activate"],
   run({ isNo, viewctx, delegate }) {
     const { ctx: peer, pre } = scope(viewctx);
+    if (peer === UNNUMBERED) return null;
     return { output: delegate(`${pre} ${isNo ? "no " : ""}neighbor ${peer} activate evpn`) };
+  },
+});
+
+// `clear bgp all|ipv4|ipv6 ...` (bgp.xml): {*|<as>|<peer>|external} [in|out|soft [in|out]].
+registerModal({
+  id: "bgp-clear",
+  views: ["enable-view"],
+  keywords: ["clear"],
+  run({ ctx, raw, args }) {
+    const a = args.map((x) => x.toLowerCase());
+    if (a[0] !== "bgp" || !["all", "ipv4", "ipv6"].includes(a[1]) || !checkLine("enable-view", raw).ok) return null;
+    let i = a[2] === "unicast" ? 3 : 2;
+    const vrf = a[i] === "vrf" ? args[i + 1] : "default";
+    if (a[i] === "vrf") i += 2;
+    const who = a[i++];
+    const addr = isValidIpv4(who) ? who : isValidIpv6(who) ? normalizeIpv6(who) : undefined;
+    if (who !== "*" && who !== "external" && !addr && !/^\d+$/.test(who)) return null; // interface, peer-group, dampening
+    const soft = a[i] === "soft";
+    const dir = a[soft ? i + 1 : i] as "in" | "out" | undefined;
+    const afi = a[1] === "ipv4" ? 1 : a[1] === "ipv6" ? 2 : undefined;
+    const peers = clearBgpPeers(ctx.device, vrf, (nb, ebgp) => who === "*" || (who === "external" ? ebgp : addr ? nb.peer === addr : nb.remoteAs === Number(who)), { mode: dir ?? (soft ? "both" : "hard"), afi });
+    if (peers.length || who === "*") return { output: [] };
+    const af = afi === 2 ? "IPv6 Unicast" : "IPv4 Unicast";
+    // bgp_vty.c bgp_clear
+    if (addr) return { output: [err(`% BGP: Unknown neighbor - "${who}"`)] };
+    return { output: [err(who === "external" ? `% BGP: No external ${af} peer is configured` : `% BGP: No ${af} peer is configured with AS ${who}`)] };
   },
 });
 

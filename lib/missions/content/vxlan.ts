@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 172.16.100.11 - LEAF1 (VTEP 10.0.0.1) - SPINE - LEAF2 (VTEP 10.0.0.2) - H2 172.16.100.12. VLAN 100 is stretched over both leaves with VXLAN.";
+
 /** KLISH `show vxlan remote vni` on `leaf` has a row VlanN | vtep | vni. */
 const remoteVni = (c: CheckCtx, leaf: string, vlan: number, vtep: string, vni: number) =>
   new RegExp(`\\|\\s*Vlan${vlan}\\s*\\|\\s*${vtep.replace(/\./g, "\\.")}\\s*\\|\\s*${vni}\\s*\\|`).test(c.klish(leaf, "show vxlan remote vni"));
@@ -97,9 +100,18 @@ registerMission({
       check: (c) => localMap(c, "LEAF1", 100, 10100),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "VLAN 100 has the VNI 10100 on both leaves, and H1 reaches H2.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 172.16.100.12", look: "H1 gets no ARP reply from H2.", shows: /Destination Host Unreachable/ },
+    { device: "LEAF1", shell: "show vxlan remotevni all", look: "No other leaf is known for VLAN 100.", shows: /Total count : 0/ },
+    { device: "LEAF2", shell: "show vxlan vlanvnimap", look: "Compare the VNI of Vlan100 with LEAF1.", shows: /Vlan100 \| 10101/ },
+  ],
+  traceHint: "The ARP request of H1 arrives at LEAF1 and goes no further: there is no 'VXLAN encap' event after it.",
+  rootCause: "LEAF2 maps VLAN 100 to VNI 10101. LEAF1 uses VNI 10100.",
   solution: [{ device: "LEAF2", shell: ["exit", "sudo config vxlan map del vtep1 100 10101", "sudo config vxlan map add vtep1 100 10100"], waitMs: 3000 }],
   explanation:
-    "LEAF2 mapped VLAN 100 to VNI 10101 while LEAF1 used 10100. The VNI is the segment identifier carried in every VXLAN header (RFC 7348) and in the EVPN route targets, so the leaves built two separate segments: LEAF1 ignored LEAF2's type-3 route for 10101, never added it to the 10100 flood list, and H1's ARP never reached H2. Mapping the VLAN to the same VNI on both leaves joins the segment again.",
+    "The VNI is the number of the network inside a VXLAN packet, as the VLAN number is in a tag. With two numbers there were two separate networks. LEAF1 uses only EVPN routes for its own VNI, so it did not know that LEAF2 also has VLAN 100, and it did not send the ARP request there.",
 });
 
 registerMission({
@@ -130,7 +142,16 @@ registerMission({
       check: (c) => c.ping("H1", "172.16.100.12"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "LEAF1 reaches the VTEP address 10.0.0.2 of LEAF2, and H1 reaches H2.",
+  diagnostics: [
+    { device: "LEAF1", shell: "show vxlan remotevtep", look: "LEAF1 has no tunnel to another leaf.", shows: /Total count : 0/ },
+    { device: "LEAF1", klish: "show ip route", look: "A tunnel needs a route to the loopback of the other leaf. Is 10.0.0.2/32 there?", shows: /^(?![\s\S]*10\.0\.0\.2\/32)[\s\S]*10\.0\.0\.1\/32/ },
+    { device: "LEAF2", klish: "show ip bgp", look: "A network that LEAF2 announces itself has the next hop 0.0.0.0.", shows: /Displayed 1 routes/ },
+  ],
+  traceHint: "The ARP request of H1 arrives at LEAF1 and goes no further: there is no 'VXLAN encap' event after it.",
+  rootCause: "LEAF2 does not announce its loopback 10.0.0.2/32. The line `network 10.0.0.2/32` is missing in its BGP configuration.",
   solution: [{ device: "LEAF2", klish: ["configure terminal", "router bgp 65002", "address-family ipv4 unicast", "network 10.0.0.2/32", "end"], waitMs: 5000 }],
   explanation:
-    "LEAF2 had lost its `network 10.0.0.2/32` statement, so its VTEP loopback was no longer in the underlay. EVPN routes carry the VTEP address as BGP next hop, and BGP does not use a route whose next hop is unreachable (RFC 4271 §9.1.2), so LEAF2's type-3 and type-2 routes were dropped and no tunnel could be built — even though every session stayed Established. Re-originating the loopback makes the next hop resolvable and the overlay comes back.",
+    "VXLAN packets travel between the loopbacks of the leaves over the normal routed network (the underlay). EVPN routes from LEAF2 have the next hop 10.0.0.2. BGP does not use a route if it cannot reach the next hop, so LEAF1 built no tunnel, although all BGP sessions were up.",
 });

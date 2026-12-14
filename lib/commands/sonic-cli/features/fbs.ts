@@ -10,9 +10,12 @@
  *     no class-map <name> / no policy-map <name>
  *   configure-fields-classifier-view:
  *     match source-address|destination-address ip <cidr> | host <ip>
- *     match ip protocol <0-255|tcp|udp|icmp>, match dscp <0-63>, match vlan <id>, match pcp <0-7>
+ *     match source-address|destination-address ipv6|mac ..., ethertype, dei, ecn, tcp-flags, icmp-type|icmp-code
+ *     match ip protocol <0-255|tcp|udp|icmp|icmpv6>, match dscp <0-63|name>, match vlan <id>, match pcp <0-7|name>
  *     match l4-port source|destination eq <port> | range <begin> <end>
  *     no match ..., description <text>
+ *   configure-acl-classifier-view (class-map <name> match-type acl):
+ *     match access-group ip|ipv6|mac <acl> / no match access-group: packets the ACL permits
  *   configure-policy-view:
  *     class <name> [priority <n>]  → configure-<type>-flow-view;  no class <name>; description
  *   configure-forwarding-flow-view:
@@ -28,6 +31,7 @@
 import { err, muted, line, OutputLine } from "../../types";
 import { registerModal } from "../registry";
 import { subViewFrame } from "../../../sonic/grammar";
+import { AclState, DSCP, FLAG_ORDER, PCP } from "../../../protocols/acl-rules";
 import { featureState, peekFeatureState } from "../../../models/feature-state";
 import type { FbsState } from "../../sonic/fbs";
 import { Device } from "../../../models/device";
@@ -69,9 +73,10 @@ registerModal({
       if (head === "class-map") {
         if (!args[0]) return { output: [err("% class-map name required.")] };
         if (isNo) return { output: delegate(`config fbs classifier del ${args[0]}`) };
-        if (args[1]?.toLowerCase() !== "match-type" || args[2]?.toLowerCase() !== "fields") return null; // acl / copp classifiers: not modelled
-        delegate(`config fbs classifier add ${args[0]}`);
-        return { output: [], enter: subViewFrame("configure-fields-classifier-view", args[0]) };
+        const kind = args[2]?.toLowerCase();
+        if (args[1]?.toLowerCase() !== "match-type" || (kind !== "fields" && kind !== "acl")) return null; // copp: features/copp.ts
+        const e = errorsOnly(delegate(`config fbs classifier add ${args[0]}${kind === "acl" ? " acl" : ""}`));
+        return e.length ? { output: e } : { output: [], enter: subViewFrame(`configure-${kind}-classifier-view`, args[0]) };
       }
       return null; // switch/global service-policy binds to "Switch", not modelled here
     }
@@ -100,33 +105,51 @@ registerModal({
   },
 });
 
-/** `match ...` tokens (after "match") → Click field + value, or an error. */
-function parseMatch(a: string[]): { field: string; value?: string } | { error: string } {
+const PROTO: Record<string, string> = { tcp: "6", udp: "17", icmp: "1", icmpv6: "58" };
+const ECN = ["non-ect", "ect-1", "ect-0", "ce"];
+
+/** `match ...` tokens (after "match") → Click field + value (undefined: none typed); null = another criterion. */
+function parseMatch(a: string[]): { field: string; value?: string } | null {
   const k = a.map((t) => t.toLowerCase());
-  if (k[0] === "source-address" || k[0] === "destination-address") {
-    if (k[1] !== "ip") return { error: "% Only IPv4 address matches are modelled (source-address|destination-address ip ...)" };
-    const field = k[0] === "source-address" ? "src-ip" : "dst-ip";
-    if (k[2] === undefined) return { field };
-    return { field, value: k[2] === "host" ? `${a[3]}/32` : a[2] };
+  const [kind, t1] = k;
+  if (kind === "access-group") return { field: "acl", value: a[2] && `${t1}:${a[2]}` };
+  if (kind === "source-address" || kind === "destination-address") {
+    if (!["ip", "ipv6", "mac"].includes(t1)) return null;
+    const field = `${kind === "source-address" ? "src" : "dst"}-${t1}`;
+    if (a[2] === undefined) return { field };
+    const host = { ip: "/32", ipv6: "/128" }[t1] ?? "";
+    if (k[2] === "host") return { field, value: `${a[3]}${host}` };
+    return { field, value: t1 === "mac" ? `${a[2]}/${a[3]}` : a[2] };
   }
-  if (k[0] === "ip" && k[1] === "protocol") {
-    const v = k[2] === undefined ? undefined : ({ tcp: "6", udp: "17", icmp: "1" } as Record<string, string>)[k[2]] ?? a[2];
-    return { field: "ip-protocol", value: v };
+  if (kind === "ip" && t1 === "protocol") return { field: "ip-protocol", value: PROTO[k[2]] ?? a[2] };
+  if (kind === "l4-port") {
+    if (t1 !== "source" && t1 !== "destination") return null;
+    const field = t1 === "source" ? "src-port" : "dst-port";
+    if (a[2] === undefined) return { field };
+    return { field, value: k[2] === "range" ? `${a[3]}-${a[4]}` : a[3] };
   }
-  if (k[0] === "dscp" || k[0] === "vlan" || k[0] === "pcp") return { field: k[0], value: a[1] };
-  if (k[0] === "l4-port" && (k[1] === "source" || k[1] === "destination")) {
-    const field = k[1] === "source" ? "src-port" : "dst-port";
-    if (k[2] === undefined) return { field };
-    if (k[2] === "eq") return { field, value: a[3] };
-    if (k[2] === "range") return { field, value: `${a[3]}-${a[4]}` };
-    return { error: "% Usage: match l4-port source|destination eq <port> | range <begin> <end>" };
+  if (kind === "tcp-flags") {
+    let val = 0;
+    let mask = 0;
+    for (const t of k.slice(1)) {
+      const i = FLAG_ORDER.indexOf(t.replace(/^not-/, ""));
+      if (i < 0) return null;
+      const bit = 1 << i;
+      mask |= bit;
+      if (!t.startsWith("not-")) val |= bit;
+    }
+    return { field: kind, value: mask ? `${val}/${mask}` : undefined };
   }
-  return { error: `% Match '${a.join(" ")}' is not modelled` };
+  if (kind === "dscp") return { field: kind, value: t1 === undefined ? undefined : String(DSCP[t1] ?? t1) };
+  if (kind === "pcp") return { field: kind, value: t1 === undefined ? undefined : String(PCP[t1] ?? t1) };
+  if (kind === "ecn") return { field: kind, value: t1 === undefined ? undefined : String(ECN.indexOf(t1)) };
+  if (["vlan", "ethertype", "dei", "icmp-type", "icmp-code"].includes(kind)) return { field: kind, value: a[1] };
+  return null;
 }
 
 registerModal({
   id: "fbs-classifier",
-  views: ["configure-fields-classifier-view"],
+  views: ["configure-fields-classifier-view", "configure-acl-classifier-view"],
   keywords: ["match", "description"],
   run({ head, isNo, args, viewctx, ctx, delegate }) {
     const name = viewctx ?? "";
@@ -136,10 +159,16 @@ registerModal({
       return { output: [] };
     }
     const m = parseMatch(args);
-    if ("error" in m) return { output: [err(m.error)] };
+    if (!m) return null; // the dispatcher prints the klish error
     if (isNo) return { output: errorsOnly(delegate(`config fbs classifier no-match ${name} ${m.field}`)) };
-    if (m.value === undefined) return { output: [err(`% match ${args.join(" ")}: value required`)] };
-    return { output: errorsOnly(delegate(`config fbs classifier match ${name} ${m.field} ${m.value}`)) };
+    if (m.value === undefined) return null;
+    const e = errorsOnly(delegate(`config fbs classifier match ${name} ${m.field} ${m.value}`));
+    if (e.length) return { output: e };
+    if (m.field === "acl" && !peekFeatureState<AclState>(ctx.device, "acl")?.tables.some((t) => t.name === args[2])) {
+      return { output: [muted(`(simulator) access-list ${args[2]} does not exist: this class matches no packet until you create it`)] };
+    }
+    if (m.field.endsWith("ipv6") || m.value.startsWith("ipv6:")) return { output: [muted("(simulator) saved, but not simulated: service policies only see routed IPv4 packets, so this class never matches")] };
+    return { output: [] };
   },
 });
 
@@ -160,6 +189,7 @@ registerModal({
     const pi = args.findIndex((t) => t.toLowerCase() === "priority");
     const existing = p?.flows.find((f) => f.classifier === cls);
     const prio = pi >= 0 ? args[pi + 1] : String(existing?.priority ?? 0);
+    if (!fbs(ctx.device).classifiers.some((c) => c.name === cls)) return { output: [err(`% Error: Classifier ${cls} not found`)] };
     const e = errorsOnly(delegate(`config fbs policy flow add ${policy} ${cls} ${prio}`));
     if (e.length) return { output: e };
     return { output: [], enter: subViewFrame(`configure-${p?.type ?? "qos"}-flow-view`, `${policy} ${cls}`) };
@@ -191,7 +221,7 @@ registerModal({
       target = n;
       rest = args.slice(1 + used);
     } else {
-      return { output: [err("% Usage: set ip next-hop <ip> [vrf <name>] [priority <n>] | set interface <if>|null [priority <n>]")] };
+      return null; // next-hop groups, replication groups, IPv6 next hops, ars: saved only
     }
     if (isNo) return { output: errorsOnly(delegate(`config fbs policy flow no-action ${policy} ${cls} ${action} ${target}`)) };
     const opts: string[] = [];

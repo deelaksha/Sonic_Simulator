@@ -47,7 +47,7 @@ export const FILES_KEY = "sonicdb_files";
  */
 export const RUNTIME_KEYS = new Set([
   "ospfd", "bgpd", "bfdd", "teamd", "iccpd", "lldpd", "vrrpd", "vxlan-rt", "sflow-agent", "snmp-agent", "counters", "copp-runtime", "cpu-queues", "qos-flows", "qos-queues", "qos-pfc",
-  "ospf6d", "radvd", "slaac", "udld", "errdisable", "storm-control", "dhcp-snooping", "link-track", "mirror", "evpn-mh-rt", "macsec-rt", "isisd",
+  "ospf6d", "radvd", "slaac", "udld", "errdisable", "storm-control", "dhcp-snooping", "link-track", "mirror", "evpn-mh-rt", "macsec-rt", "srv6-rt", "srv6-rt-saved", "isisd",
 ]);
 const RUNTIME_PREFIXES = ["ospfd:", "bgpd:"];
 

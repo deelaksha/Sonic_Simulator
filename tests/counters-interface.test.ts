@@ -32,6 +32,7 @@ describe("show interfaces counters (portstat)", () => {
   it("renders the portstat layout and OK counters equal the interface model", () => {
     const s1 = ospf();
     S().execCommand(byName("H1").id, "ping -c 3 192.168.3.10");
+    advance(1000); // the next poll
     const text = out(S().execCommand(s1, "show interfaces counters"));
     const lines = text.split("\n");
     expect(lines[0]).toMatch(HDR);
@@ -79,12 +80,14 @@ describe("show interfaces counters (portstat)", () => {
   it("sonic-clear counters snapshots: later shows display deltas since the clear", () => {
     const s1 = ospf();
     S().execCommand(byName("H1").id, "ping -c 2 192.168.3.10");
+    advance(1000); // the next poll
     expect(out(S().execCommand(s1, "sonic-clear counters"))).toBe("Cleared counters");
     let text = out(S().execCommand(s1, "show interfaces counters"));
     expect(text.split("\n")[0]).toMatch(/^Last cached time was \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}$/);
     expect(row(text, "Ethernet2")[2]).toBe("0");
     const before = byName("S1").interfaces.find((i) => i.name === "Ethernet2")!.statistics.rxFrames;
     S().execCommand(byName("H1").id, "ping -c 2 192.168.3.10");
+    advance(1000); // the next poll
     const after = byName("S1").interfaces.find((i) => i.name === "Ethernet2")!.statistics.rxFrames;
     text = out(S().execCommand(s1, "show interfaces counters"));
     expect(Number(row(text, "Ethernet2")[2])).toBe(after - before);
@@ -94,6 +97,7 @@ describe("show interfaces counters (portstat)", () => {
   it("detailed / errors / -a / -i / -p views", () => {
     const s1 = ospf();
     S().execCommand(byName("H1").id, "ping -c 2 192.168.3.10");
+    advance(1000); // the next poll
     const e2 = byName("S1").interfaces.find((i) => i.name === "Ethernet2")!;
     const det = out(S().execCommand(s1, "show interfaces counters detailed Ethernet2"));
     expect(det).toContain(`Total Packets Received Without Errors.......... ${e2.statistics.rxFrames}`);
@@ -112,6 +116,7 @@ describe("show interfaces counters (portstat)", () => {
     advance(25_000);
     const s1 = byName("S1").id; // KLISH by default
     S().execCommand(byName("H1").id, "ping -c 2 192.168.3.10");
+    advance(1000); // the next poll
     let text = out(S().execCommand(s1, "show interface counters"));
     expect(text.split("\n")[0]).toMatch(HDR);
     expect(Number(row(text, "Ethernet2")[2])).toBeGreaterThan(0);

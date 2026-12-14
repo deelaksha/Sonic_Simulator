@@ -49,7 +49,8 @@ import { cpList } from "../commands/sonic-cli/config-plane";
 import { Tables, put, Row } from "./schema";
 import { frontPorts, ifAddrs } from "./config-db";
 import { projectFeatureAppl, projectFeatureState } from "./appl-state-features";
-import { projectCoppAppl } from "./qos-copp-db";
+import { projectCoppAppl, projectPfcwdAppl } from "./qos-copp-db";
+import { projectSrv6Route } from "./srv6-db";
 
 const portNum = (name: string) => Number(/\d+$/.exec(name)?.[0] ?? 0);
 const ifName = (d: Device, id: string) => d.interfaces.find((i) => i.id === id)?.name;
@@ -128,6 +129,10 @@ export function projectApplDb(d: Device): Tables {
     const g = all.filter((r) => !mgmt.has(r.interfaceId));
     if (!g.length) continue;
     const r0 = g[0];
+    if (r0.srv6) {
+      projectSrv6Route(d, t, r0);
+      continue;
+    }
     const vrf = r0.vrf ?? DEFAULT_VRF;
     const key = `${vrf === DEFAULT_VRF ? "" : vrf + ":"}${r0.destination}/${r0.prefix}`;
     put(t, "ROUTE_TABLE", key, {
@@ -197,6 +202,7 @@ export function projectApplDb(d: Device): Tables {
   }
   projectFeatureAppl(d, t);
   projectCoppAppl(d, t);
+  projectPfcwdAppl(d, t);
   return t;
 }
 

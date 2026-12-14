@@ -46,6 +46,7 @@ export const CSS = `
 .sw-tail.down { top: 18px; } .sw-tail.up { bottom: 18px; }
 @keyframes swSnap { 0% { transform: scale(1.35); opacity: .5; } 100% { transform: scale(1); opacity: 1; } }
 .sw-pcb .sw-t { font: 10px ui-monospace, monospace; fill: #9fb3c8; } .sw-pcb .sw-t.big { font-size: 12px; font-weight: 700; fill: #e6edf3; } .sw-pcb .sw-t.dim { fill: #5f7a8e; }
+.sw-part { cursor: pointer; outline: none; } .sw-part:hover > rect:first-child, .sw-part:focus-visible > rect:first-child { stroke: #fff; } .sw-part.on > rect:first-child { stroke: #22d3ee; stroke-width: 2.5; stroke-opacity: 1; }
 .sw-trace { fill: none; stroke: #2b6650; stroke-width: 2; } .sw-trace.up { stroke: #4ade80; stroke-opacity: .55; } .sw-trace.sel { stroke: #38bdf8; stroke-opacity: 1; stroke-width: 3; }
 .sw-trace.pcie { stroke: #a78bfa; stroke-opacity: .5; stroke-width: 4; } .sw-trace.mgmt { stroke: #a78bfa; stroke-opacity: .4; stroke-dasharray: 6 4; } .sw-trace.hot { stroke-opacity: 1; }
 .sw-dot { fill: #fde047; filter: drop-shadow(0 0 4px #facc15); } .sw-dot.cpu { fill: #c4b5fd; filter: drop-shadow(0 0 4px #a78bfa); }

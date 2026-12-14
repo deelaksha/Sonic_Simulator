@@ -23,6 +23,7 @@ type Version = [number, number, string];
 type Msg =
   | { t: "hello"; from: string }
   | { t: "bye"; from: string }
+  | { t: "play"; from: string; anim: State["packetAnim"] }
   | { t: "state"; from: string; v: Version; full: boolean; user: boolean; ids: [number, number]; set: Partial<Pick<State, Shared>>; terminals?: State["terminals"]; captures: { from: "start" | "end"; add: CaptureRecord[] } };
 
 const newer = (a: Version, b: Version) => (a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2]);
@@ -93,6 +94,12 @@ export class TabSync {
     if (this.applying) return;
     const s = this.store.getState();
     if (s.currentSessionId !== this.sessionId) return; // another lab was opened; the page reconnects
+    // Play, pause, step and speed are the same in every tab. Each tab counts the hops itself.
+    const [now, was] = [s.packetAnim, this.sent.packetAnim];
+    if (now.run !== was.run || now.paused !== was.paused || now.speed !== was.speed) {
+      this.sent = { ...this.sent, packetAnim: now };
+      if (this.peers.size) this.ch.postMessage({ t: "play", from: this.tab, anim: now } satisfies Msg);
+    }
     if (s.captures === this.sent.captures && !SHARED.some((k) => s[k] !== this.sent[k])) return;
     if (!background.active) {
       this.v = [this.v[0] + 1, this.v[1], this.tab];
@@ -130,6 +137,18 @@ export class TabSync {
     if (!this.peers.has(m.from)) {
       this.peers.add(m.from);
       this.onChange();
+    }
+    if (m.t === "play") {
+      const a = this.store.getState().packetAnim;
+      if (a.index === m.anim.index && a.speed === m.anim.speed && !a.paused === !m.anim.paused) return; // both started the same command
+      this.applying = true;
+      try {
+        this.store.setState({ packetAnim: { ...m.anim, run: a.run + 1 } });
+      } finally {
+        this.applying = false;
+      }
+      this.sent = { ...this.sent, packetAnim: this.store.getState().packetAnim };
+      return;
     }
     if (m.t === "hello") {
       if (this.v[0] < 1) this.v = [1, this.v[1], this.tab];

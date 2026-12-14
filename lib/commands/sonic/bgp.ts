@@ -71,7 +71,7 @@ import { SonicCmd, SonicFeatureModule, matchSonic, positional, clickGroupUsage }
 import { clickGroup, clickUsageError } from "./types";
 import { interfaceByName } from "../../models/device";
 import { isValidIpv4, isValidPrefix, networkAddress } from "../../models/ip";
-import { isValidIpv6, networkAddress6 } from "../../models/ipv6";
+import { isLinkLocal6, isValidIpv6, networkAddress6, normalizeIpv6 } from "../../models/ipv6";
 import { vrfNames } from "../../models/vrf";
 import { BgpAfConfig, BgpConfig, BgpNbrAf, BgpNeighbor, RedistProto, bgpConfigState, bgpVrfNames, bgpVrfState, getBgpConfig } from "../../protocols/bgp";
 import { BGP_DEFAULTS, BgpPath, BgpRt, FsmState, PeerRt, TableEntry, bgpRouterId, bgpTable, peekBgpRuntime, totalMsgs, v6Up } from "../../protocols/bgp-daemon";
@@ -260,6 +260,10 @@ function scoped(vrf: string, af: Af, tokens: string[], ctx: CommandContext): Com
   }
 }
 
+/** Peer address as stored: IPv4, or a global IPv6 address in canonical form. */
+const peerAddress = (tok: string | undefined): string | undefined =>
+  !tok ? undefined : isValidIpv4(tok) ? tok : isValidIpv6(tok) && !isLinkLocal6(tok) ? normalizeIpv6(tok) : undefined;
+
 function normalizeCidrAf(token: string | undefined): string | null {
   if (curAf === "ipv4") return normalizeCidr(token);
   if (!token || !token.includes("/")) return null;
@@ -283,10 +287,12 @@ function setNeighborAttr(ctx: CommandContext, st: BgpConfig, nb: BgpNeighbor, ke
   const ok = (msg: string): CommandResult => ({ output: [muted(msg)] });
   switch (key) {
     case "remote-as": {
-      const v = rest[0] === "internal" ? st.localAs! : rest[0] === "external" ? undefined : parseInRange(rest[0], AS.min, AS.max);
-      if (v === null || v === undefined) return { output: [err(`config router bgp neighbor: remote-as must be ${AS.min}-${AS.max}`)] };
+      const type = rest[0] === "internal" || rest[0] === "external" ? rest[0] : undefined;
+      const v = type === "internal" ? st.localAs! : type === "external" ? 0 : parseInRange(rest[0], AS.min, AS.max);
+      if (v === null) return { output: [err(`config router bgp neighbor: remote-as must be ${AS.min}-${AS.max}, internal or external`)] };
       nb.remoteAs = v;
-      return ok(`neighbor ${peer} remote-as ${v} configured`);
+      nb.asType = type;
+      return ok(`neighbor ${peer} remote-as ${type ?? v} configured`);
     }
     case "description": {
       const text = rest.join(" ").trim();
@@ -315,8 +321,8 @@ function setNeighborAttr(ctx: CommandContext, st: BgpConfig, nb: BgpNeighbor, ke
     }
     case "update-source": {
       const v = rest.filter((x) => x !== "interface").join("");
-      if (!v || (!isValidIpv4(v) && !interfaceByName(ctx.device, v))) return { output: [err("config router bgp neighbor: update-source <ipv4|interface>")] };
-      nb.updateSource = v;
+      if (!v || (!isValidIpv4(v) && !isValidIpv6(v) && !interfaceByName(ctx.device, v))) return { output: [err("config router bgp neighbor: update-source <ip|interface>")] };
+      nb.updateSource = peerAddress(v) ?? v;
       return ok(`neighbor ${peer} update-source ${v} configured`);
     }
     case "bfd":
@@ -358,7 +364,7 @@ function setNeighborAttr(ctx: CommandContext, st: BgpConfig, nb: BgpNeighbor, ke
 }
 
 const UNSET: Record<string, (keyof BgpNeighbor)[]> = {
-  "remote-as": ["remoteAs"],
+  "remote-as": ["remoteAs", "asType"],
   description: ["description"],
   "ebgp-multihop": ["ebgpMultihop"],
   timers: ["keepalive", "holdtime"],
@@ -444,8 +450,8 @@ const config: SonicCmd[] = [
     run(args, ctx): CommandResult {
       const st = cfgOf(ctx);
       if (!st) return { output: [err(NOT_CONFIGURED)] };
-      const peer = args[0];
-      if (!peer || !isValidIpv4(peer)) return { output: [err("Usage: config router bgp neighbor <ip> remote-as <as> | description <text> | ebgp-multihop <n> | timers <ka> <hold> | update-source <src> | bfd | shutdown | route-map <rm> in|out")] };
+      const peer = peerAddress(args[0]);
+      if (!peer) return { output: [err("Usage: config router bgp neighbor <ip> remote-as <as> | description <text> | ebgp-multihop <n> | timers <ka> <hold> | update-source <src> | bfd | shutdown | route-map <rm> in|out")] };
       let nb = st.neighbors.find((n) => n.peer === peer);
       if (!nb) {
         nb = { peer };
@@ -460,7 +466,7 @@ const config: SonicCmd[] = [
     summary: "Delete a neighbor (no neighbor <ip>) or one of its attributes (no neighbor <ip> <attr>)",
     run(args, ctx): CommandResult {
       const st = storeOf(ctx);
-      const peer = args[0];
+      const peer = peerAddress(args[0]) ?? args[0];
       if (!peer) return { output: [err("Usage: config router bgp no neighbor <ip> [<attribute>]")] };
       const nb = st.neighbors.find((n) => n.peer === peer);
       const attr = args[1];

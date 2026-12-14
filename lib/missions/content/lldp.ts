@@ -3,6 +3,9 @@ import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 import { lldpPortMode } from "../../protocols/lldp-daemon";
 
+const TOPOLOGY =
+  "S1, S2 and S3 in a triangle: S1 Ethernet0 - S2 Ethernet0, S1 Ethernet1 - S3 Ethernet0, S2 Ethernet1 - S3 Ethernet1. All run LLDP.";
+
 /** Does `sw`'s Click `show lldp table` list `remote` on `port`? */
 const sees = (c: CheckCtx, sw: string, port: string, remote: string) => new RegExp(`^${port}\\s+${remote}\\s`, "m").test(c.shell(sw, "show lldp table"));
 const fullMode = (c: CheckCtx, sw: string, port: string) => {
@@ -92,9 +95,17 @@ registerMission({
       check: (c) => fullMode(c, "S1", "Ethernet0"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 sees S2 on Ethernet0, and S2 sees S1 on Ethernet0.",
+  diagnostics: [
+    { device: "S1", shell: "show lldp table", look: "Which neighbour is missing? S1 has three cables to devices with LLDP.", shows: /Total entries displayed: +2/ },
+    { device: "S2", klish: "show lldp interface Ethernet 0", look: "May this port send LLDP packets, receive them, or both?", shows: /rx-only/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 for at least 30 seconds with `sudo tcpdump -i Ethernet0 -nn ether proto 0x88cc`. All LLDP packets come from S1 itself.",
+  rootCause: "On S2, Ethernet0 may receive LLDP packets but not send them (`no lldp transmit`).",
   solution: [{ device: "S2", klish: ["configure terminal", "interface Ethernet 0", "lldp transmit", "end"], waitMs: 3000 }],
   explanation:
-    "S2's Ethernet0 had `no lldp transmit`: lldpd still accepted S1's LLDPDUs but never sent its own, so the neighbour appeared on one side only. LLDP is one-way advertisement — each side only knows what the other transmits (IEEE 802.1AB adminStatus rxOnly). Re-enabling transmit made lldpd send an LLDPDU right away and S1 learned S2.",
+    "LLDP works in one direction at a time. A device learns only what its neighbour sends, and there is no answer. So S2 knew S1, but S1 could not know S2. When sending is allowed again, S2 sends a packet at once and then every 30 seconds.",
 });
 
 registerMission({
@@ -133,7 +144,15 @@ registerMission({
       check: (c) => sees(c, "S3", "Ethernet0", "S1") && sees(c, "S3", "Ethernet1", "S2"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 and S2 see S3, and S3 sees both of them.",
+  diagnostics: [
+    { device: "S1", shell: "show lldp table", look: "S3 is missing on Ethernet1, and on S2 as well.", shows: /Total entries displayed: +2/ },
+    { device: "S3", shell: "show feature status", look: "Every service of SONiC is a feature with its own container. Which one is off?", shows: /lldp +disabled/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 for at least 30 seconds with `sudo tcpdump -i Ethernet1 -nn ether proto 0x88cc`. Nothing comes from S3.",
+  rootCause: "The feature lldp is disabled on S3, so its container does not run.",
   solution: [{ device: "S3", shell: ["exit", "sudo config feature state lldp enabled"], waitMs: 32000 }],
   explanation:
-    "The lldp feature had been disabled on S3, which stops the docker-lldp container: no lldpd, so no LLDPDUs in either direction, and S3's neighbours aged it out. `show feature status` and `docker ps` show it. Enabling the feature restarts lldpd: it sends its first LLDPDUs a few seconds after start (so S1 and S2 relearn S3 at once) and fills its own table as its neighbours send their next periodic LLDPDU, within 30 s.",
+    "Without the LLDP service S3 sends no packets and does not read those of its neighbours. The neighbours remove S3 when its last information is 120 seconds old. If all ports of a device are silent, look at the service first and not at a port. After the feature is enabled, S3 sends at once, and its own table fills within 30 seconds.",
 });

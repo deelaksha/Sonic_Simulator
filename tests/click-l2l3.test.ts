@@ -72,13 +72,14 @@ describe("show interfaces <sub> (lacp lab, S1)", () => {
     expect(sh("S1", "show interfaces alias Ethernet9")).toContain("Error: Invalid interface name Ethernet9");
   });
 
-  it("description: intfutil columns, right-aligned, peer from the cabling; follows admin state", () => {
+  it("description: intfutil columns, right-aligned, PORT description or N/A; follows admin state", () => {
+    S().runCliScript(byName("S1").id, ["configure terminal", "interface Ethernet 2", "description to-H1", "end"]);
     const d = sh("S1", "show interfaces description");
     expect(d.split("\n").slice(0, 2)).toEqual(["  Interface    Oper    Admin    Alias    Description", "-----------  ------  -------  -------  -------------"]);
-    expect(d).toMatch(/^ {2}Ethernet0 +up +up +etp1 +S2:Ethernet0$/m);
-    expect(d).toMatch(/^ {2}Ethernet2 +up +up +etp3 +H1:eth0$/m);
+    expect(d).toMatch(/^ {2}Ethernet0 +up +up +etp1 +N\/A$/m);
+    expect(d).toMatch(/^ {2}Ethernet2 +up +up +etp3 +to-H1$/m);
     S().execCommand(byName("S1").id, "config interface shutdown Ethernet3");
-    expect(sh("S1", "show interfaces description Ethernet3")).toMatch(/^ {2}Ethernet3 +down +down +etp4 +H2:eth0$/m);
+    expect(sh("S1", "show interfaces description Ethernet3")).toMatch(/^ {2}Ethernet3 +down +down +etp4 +N\/A$/m);
   });
 
   it("switchport config/status: modes and members from the VLAN config, LAG members folded into the LAG", () => {

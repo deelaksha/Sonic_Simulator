@@ -70,6 +70,30 @@ it("changes made at the same moment in both tabs end in the same state", async (
   expect(A.S().network).toEqual(B.S().network);
 });
 
+it("pausing, stepping and the speed of the packet animation are the same in both tabs", async () => {
+  const id = `session_play_${Date.now()}`;
+  const A = await openTab(id);
+  A.S().loadSample();
+  syncs.push(A.join());
+  const B = await openTab(id);
+  syncs.push(B.join());
+  await settle();
+  A.S().startPacketAnim();
+  A.S().showPacketHop(2);
+  A.S().setPacketSpeed(0.5);
+  await settle();
+  expect(B.S().packetAnim).toMatchObject({ index: 2, paused: true, speed: 0.5 });
+  B.S().setPacketPaused(false);
+  await settle();
+  expect(A.S().packetAnim.paused).toBe(false);
+  // Both clocks start the same command at the same moment: no tab starts the other one again.
+  A.S().startPacketAnim();
+  B.S().startPacketAnim();
+  const runs = [A.S().packetAnim.run, B.S().packetAnim.run];
+  await settle();
+  expect([A.S().packetAnim.run, B.S().packetAnim.run]).toEqual(runs);
+});
+
 it("a different session hears nothing", async () => {
   const A = await openTab("session_one");
   syncs.push(A.join());

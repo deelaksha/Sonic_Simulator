@@ -100,7 +100,7 @@ function bgpInstance(t: Tables, vrf: string, cfg: BgpConfig): void {
   put(t, "BGP_GLOBALS", vrf, g);
   for (const n of cfg.neighbors) {
     const row: Row = { admin_status: n.shutdown ? "down" : "up" };
-    if (n.remoteAs !== undefined) row.asn = str(n.remoteAs);
+    if (n.remoteAs !== undefined) row.asn = n.asType ?? str(n.remoteAs);
     if (n.description) row.name = n.description;
     const ka = n.keepalive ?? cfg.keepalive;
     const ho = n.holdtime ?? cfg.holdtime;
@@ -259,6 +259,7 @@ function ospfInstance(d: Device, t: Tables, vrf: string, ospf: OspfConfig): void
       if (a.noSummary) row["nssa-no-summary"] = "true";
     }
     if (a?.defaultCost !== undefined) row["stub-default-cost"] = str(a.defaultCost);
+    if (a?.auth) row.authentication = a.auth === "md5" ? "MD5HMAC" : "TEXT";
     put(t, "OSPFV2_ROUTER_AREA", `${vrf}|${id}`, row);
     for (const rg of a?.ranges ?? []) {
       const rr: Row = { enable: "true", advertise: rg.notAdvertise ? "false" : "true" };
@@ -295,6 +296,12 @@ function ospfInstance(d: Device, t: Tables, vrf: string, ospf: OspfConfig): void
     if (p.priority !== undefined) row.priority = str(p.priority);
     if (p.network) row["network-type"] = p.network === "point-to-point" ? "POINT_TO_POINT_NETWORK" : "BROADCAST_NETWORK";
     if (p.bfd) row["bfd-enable"] = "true";
+    if (p.auth) row["authentication-type"] = p.auth === "md5" ? "MD5HMAC" : p.auth === "simple" ? "TEXT" : "NONE";
+    if (p.authKey !== undefined) row["authentication-key"] = p.authKey;
+    if (p.md5Key) {
+      row["authentication-key-id"] = str(p.md5Key.id);
+      row["authentication-md5-key"] = p.md5Key.key;
+    }
     put(t, "OSPFV2_INTERFACE", `${ifname}|${ip}`, row);
   }
 }
@@ -491,7 +498,8 @@ const IP_SLA_FIELD: Record<string, string> = {
   tcp_tos: "tcp_tos",
 };
 
-const FBS_MATCH: Record<string, string> = { "src-ip": "SRC_IP", "dst-ip": "DST_IP", dscp: "DSCP", pcp: "PCP", vlan: "VLAN", "ip-protocol": "IP_PROTOCOL" };
+const FBS_MATCH: Record<string, string> = { "src-ip": "SRC_IP", "dst-ip": "DST_IP", dscp: "DSCP", pcp: "PCP", vlan: "VLAN", "ip-protocol": "IP_PROTOCOL", "src-ipv6": "SRC_IPV6", "dst-ipv6": "DST_IPV6", "src-mac": "SRC_MAC", "dst-mac": "DST_MAC", ethertype: "ETHER_TYPE", dei: "DEI", ecn: "ECN", "tcp-flags": "TCP_FLAGS", "icmp-type": "ICMP_TYPE", "icmp-code": "ICMP_CODE" };
+const ACL_TYPE: Record<string, string> = { ip: "L3", ipv6: "L3V6", mac: "L2" };
 const FBS_BIND: Record<string, string> = { "forwarding|in": "INGRESS_FORWARDING_POLICY", "qos|in": "INGRESS_QOS_POLICY", "qos|out": "EGRESS_QOS_POLICY", "monitoring|in": "INGRESS_MONITORING_POLICY" };
 
 const LOADSHARE_V4: Record<string, string> = { "ipv4-src-ip": "ipv4_src_ip", "ipv4-dst-ip": "ipv4_dst_ip", "ipv4-ip-proto": "ipv4_protocol", "ipv4-l4-src-port": "ipv4_l4_src_port", "ipv4-l4-dst-port": "ipv4_l4_dst_port", symmetric: "ipv4_symmetric" };
@@ -532,11 +540,15 @@ export function projectL3Services(d: Device, t: Tables): void {
   // Flow-based services (sonic-flow-based-services.yang)
   const fbs = peekFbs(d);
   for (const c of fbs?.classifiers ?? []) {
-    const row: Row = { MATCH_TYPE: "FIELDS" };
+    const row: Row = { MATCH_TYPE: c.matchType === "acl" ? "ACL" : "FIELDS" };
     if (c.description) row.DESCRIPTION = c.description;
     for (const m of c.matches) {
       if (FBS_MATCH[m.field]) row[FBS_MATCH[m.field]] = m.value;
-      else {
+      else if (m.field === "acl") {
+        const [type, ...name] = m.value.split(":");
+        row.ACL_TYPE = ACL_TYPE[type];
+        row.ACL_NAME = name.join(":");
+      } else {
         const base = m.field === "src-port" ? "L4_SRC_PORT" : "L4_DST_PORT";
         if (/^\d+$/.test(m.value)) row[base] = m.value;
         else row[`${base}_RANGE`] = m.value;

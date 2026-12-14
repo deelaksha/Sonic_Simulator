@@ -74,6 +74,6 @@ describe("sonic-cli evpn esi-multihoming (config-plane)", () => {
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
     s = run(state, device, s, "evpn esi-multihoming").stack;
-    expect(run(state, device, s, "startup-delay 5000").text).toContain("range 0..3600");
+    expect(run(state, device, s, "startup-delay 5000").text).toContain("Value out of range(");
   });
 });

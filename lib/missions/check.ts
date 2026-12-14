@@ -19,7 +19,7 @@ export interface CheckCtx {
   ping6(from: string, ip: string): boolean;
   /** Everything that happened during one IPv4 ping on a copy of the network. */
   trace(from: string, ip: string): SimEvent[];
-  /** Output of a Linux/Click command run on a copy (e.g. `show ip route`). */
+  /** Output of a Linux/Click command run on a copy (e.g. `show ip route`); of the last one for `a && b`. */
   shell(device: string, cmd: string): string;
   /** Output of a KLISH exec-mode command run on a copy. */
   klish(device: string, cmd: string): string;
@@ -48,7 +48,7 @@ export function makeCheckCtx(net: NetworkState, typedLines: Record<string, strin
           return { value: fn(sim), events: sim.events };
         },
       };
-      const out = klish ? runSonicCli(cmd, enterSonicCli().stack, ctx).output : execute(cmd, ctx).output;
+      const out = klish ? runSonicCli(cmd, enterSonicCli().stack, ctx).output : cmd.split(" && ").map((c) => execute(c, ctx).output).pop()!;
       return out.map((l) => l.text).join("\n");
     });
   return {

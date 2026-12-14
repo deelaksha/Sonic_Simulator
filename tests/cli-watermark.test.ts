@@ -62,6 +62,6 @@ describe("sonic-cli watermark (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "watermark interval 700").text).toContain("1-600");
+    expect(run(state, device, s, "watermark interval 700").text).toContain("Value out of range(");
   });
 });

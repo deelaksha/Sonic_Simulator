@@ -7,14 +7,14 @@
  *   primitive := icmp | arp | ip | ip6 | tcp | udp | vlan [id]
  *              | [src|dst] host <ip> | [src|dst] net <cidr>
  *              | [tcp|udp] [src|dst] port <n> | [tcp|udp] [src|dst] portrange <a-b>
- *              | ether [src|dst] host <mac> | less <n> | greater <n>
+ *              | ether [src|dst] host <mac> | ether proto <n> | less <n> | greater <n>
  *
  * Adjacent primitives without an operator are an implicit `and` (as pcap does
  * for e.g. `udp port 6343`). Errors use tcpdump's wording.
  */
 import { Frame } from "../models/packet";
 import { cidrContains } from "../models/ip";
-import { wireLength } from "../sflow/wire";
+import { ETHERTYPE, wireLength } from "../sflow/wire";
 
 export type FramePredicate = (frame: Frame) => boolean;
 
@@ -60,6 +60,12 @@ export function compileFilter(expression: string): FramePredicate {
 
     if (t === "ether") {
       next();
+      if (peek() === "proto") {
+        next();
+        const type = Number(next());
+        if (!Number.isInteger(type)) fail();
+        return (f) => (f.ethernet.typeCode ?? ETHERTYPE[f.ethernet.etherType]) === type;
+      }
       if (peek() === "src" || peek() === "dst") dir = next().toLowerCase() as "src" | "dst";
       if (peek() !== "host") fail();
       next();

@@ -74,7 +74,7 @@ function serverCommand(kind: AaaServerKind, title: string, port: string): Comman
           return {
             output: [
               line(`${kind}: ${s?.running ? `running, ${port}` : "not running"}`),
-              line(`key configured: ${s?.key ? "yes" : "no"}`),
+              line(s?.key ? `${kind} key ${s.key}` : "no key set"),
               ...Object.entries(s?.users ?? {}).map(([n, u]) => line(`user ${n.padEnd(12)} priv-lvl ${u.privLvl}${u.cmds ? `  commands: ${u.cmds.join(", ")}` : ""}`)),
             ],
           };

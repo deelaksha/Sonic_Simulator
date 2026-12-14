@@ -69,9 +69,9 @@ describe("generic config-plane fallback (recognized commands are accepted + stor
 describe("exec-mode show fallback (recognized show commands degrade gracefully)", () => {
   it("a real device 'show' command with no handler is recognized, not rejected as 'unknown command'", () => {
     const { state, device } = sw();
-    // `show object-groups` now has a handler; `show dot1x statistics <mac>` is in the grammar
-    // (authmgr.xml) but has no handler.
-    const r = session(state, device, ["show dot1x detail"]);
+    // `show object-groups` now has a handler; `show buffer interface ...` is in the grammar
+    // (qos_buffer.xml) but has no handler.
+    const r = session(state, device, ["show buffer interface Ethernet all priority-group"]);
     const txt = r.output.map((o) => o.text).join("\n");
     expect(txt).not.toMatch(/unknown command/i);
     expect(txt).toMatch(/recognized SONiC command; not simulated/i);

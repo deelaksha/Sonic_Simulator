@@ -69,6 +69,6 @@ describe("sonic-cli udld (config-plane)", () => {
     const { state, device } = sw();
     let s: CliStack = ["exec"];
     s = run(state, device, s, "configure terminal").stack;
-    expect(run(state, device, s, "udld message-time 99").text).toContain("message-time must be an integer in 1..30");
+    expect(run(state, device, s, "udld message-time 99").text).toContain("Value out of range(");
   });
 });

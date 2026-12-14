@@ -12,7 +12,8 @@ const KIND: Record<ConfigChange["kind"], { label: string; cls: string }> = {
   fail: { label: "failed", cls: "border-red-500/60 bg-transparent text-red-300" },
 };
 
-export function ConfigChangesPanel() {
+/** `onFollow`: show the way of a change through the databases. */
+export function ConfigChangesPanel({ onFollow }: { onFollow(c: ConfigChange): void }) {
   const changes = useLabStore((s) => s.configChanges);
   const clear = useLabStore((s) => s.clearConfigChanges);
   const [device, setDevice] = useState("");
@@ -75,6 +76,11 @@ export function ConfigChangesPanel() {
                 <span className="text-faint">new  </span>
                 {c.next}
               </div>
+            )}
+            {c.effects && (
+              <button onClick={() => onFollow(c)} className="mt-0.5 text-accent-2 hover:underline">
+                Follow it to the chip
+              </button>
             )}
             {c.kind === "fail" && c.message && <div className="break-all text-[10.5px] text-red-300/90">{c.message}</div>}
           </div>

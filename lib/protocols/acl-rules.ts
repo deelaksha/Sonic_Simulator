@@ -103,13 +103,13 @@ export const DSCP: Record<string, number> = {
   ef: 46, "voice-admit": 44,
 };
 /** sonic_cli_acl.py:112-115 */
-const PCP: Record<string, number> = { be: 0, bk: 1, ee: 2, ca: 3, vi: 4, vo: 5, ic: 6, nc: 7 };
-const ETHERTYPE: Record<string, number> = { ip: 0x0800, ipv6: 0x86dd, arp: 0x0806 };
+export const PCP: Record<string, number> = { be: 0, bk: 1, ee: 2, ca: 3, vi: 4, vo: 5, ic: 6, nc: 7 };
+export const ETHERTYPE: Record<string, number> = { ip: 0x0800, ipv6: 0x86dd, arp: 0x0806 };
 const TCP_FLAG_BITS: Record<string, number> = { FIN: 0x01, SYN: 0x02, RST: 0x04, PSH: 0x08, ACK: 0x10, URG: 0x20 };
-const FLAG_ORDER = ["fin", "syn", "rst", "psh", "ack", "urg"];
+export const FLAG_ORDER = ["fin", "syn", "rst", "psh", "ack", "urg"];
 
-const MAC_RE = /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i;
-const normMac = (m: string): string => m.toLowerCase().replace(/-/g, ":");
+export const MAC_RE = /^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i;
+export const normMac = (m: string): string => m.toLowerCase().replace(/-/g, ":");
 
 export class AclParseError extends Error {}
 
@@ -351,8 +351,8 @@ export function tableSees(type: AclType, f: Frame): boolean {
 // Rendering
 // ---------------------------------------------------------------------------
 
-const DSCP_NAME: Record<number, string> = Object.fromEntries(Object.entries(DSCP).map(([k, v]) => [v, k]));
-const PCP_NAME: Record<number, string> = Object.fromEntries(Object.entries(PCP).map(([k, v]) => [v, k]));
+export const DSCP_NAME: Record<number, string> = Object.fromEntries(Object.entries(DSCP).map(([k, v]) => [v, k]));
+export const PCP_NAME: Record<number, string> = Object.fromEntries(Object.entries(PCP).map(([k, v]) => [v, k]));
 
 function addrText(a: Addr | undefined): string {
   if (!a) return "any";

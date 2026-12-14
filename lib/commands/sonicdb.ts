@@ -7,13 +7,16 @@
  *   redis-cli [-n <db id>] [--raw] [-h host] [-p port] [-s sock] <cmd> [args...]
  *
  * Supported commands: KEYS, SCAN, HGETALL, HGET, HMGET, HKEYS, HVALS, HLEN,
- * HEXISTS, EXISTS, TYPE, DBSIZE, PING. Writes return a READONLY error.
+ * HEXISTS, EXISTS, TYPE, DBSIZE, PING. Writes return a READONLY error, except HSET, HMSET,
+ * HDEL and DEL on the CONFIG_DB tables SRV6_MY_LOCATORS and SRV6_MY_SIDS.
  */
 import { CommandHandler, CommandResult, OutputLine, line, err, muted } from "./types";
 import { DBS, dbById, dbByName } from "../sonicdb/schema";
 import { keyspace } from "../sonicdb/project";
 import { execRedis, formatRedisCli, formatRaw, formatSonicDbCli, READONLY_ERR, Reply } from "../sonicdb/redis";
 import { isSonicDevice } from "../sonicdb/config-db";
+import { writeSrv6Config } from "../sonicdb/srv6-db";
+import { Device } from "../models/device";
 
 const READONLY_HINT = muted("(simulator) The Redis DBs are a live read-only projection of the device model — change config with `config ...` or sonic-cli, then re-read CONFIG_DB/APPL_DB/ASIC_DB.");
 
@@ -21,6 +24,14 @@ function render(lines: string[], r: Reply): OutputLine[] {
   const out = lines.map((t) => (r.kind === "err" ? err(t) : line(t)));
   if (r.kind === "err" && r.v === READONLY_ERR) out.push(READONLY_HINT);
   return out;
+}
+
+/** The SRv6 tables are the only ones written here: SONiC has no `config` command for them. */
+function exec(d: Device, db: string | undefined, args: string[]): Reply {
+  const w = db === "CONFIG_DB" ? writeSrv6Config(d, args, Date.now()) : undefined;
+  if (w === undefined) return execRedis(db ? keyspace(d, db as Parameters<typeof keyspace>[1]) : new Map(), args);
+  if (typeof w === "object") return { kind: "err", v: `ERR wrong number of arguments for '${args[0].toLowerCase()}' command` };
+  return w === "OK" ? { kind: "status", v: w } : { kind: "int", v: w };
 }
 
 const SONIC_DB_CLI_USAGE = [
@@ -75,7 +86,7 @@ export const sonicDbCliCommand: CommandHandler = {
     const db = dbByName(op);
     if (!db) return { output: [err(`Invalid database name input : '${op}'`), err(`${op} is not a valid database name (${DBS.map((d) => d.name).join(", ")})`)] };
     if (rest.length < 2) return { output: SONIC_DB_CLI_USAGE.map((t) => line(t)) };
-    const r = execRedis(keyspace(ctx.device, db.name), rest.slice(1));
+    const r = exec(ctx.device, db.name, rest.slice(1));
     return { output: render(formatSonicDbCli(r, rest[1]), r) };
   },
 };
@@ -131,8 +142,7 @@ export const redisCliCommand: CommandHandler = {
     if (dbId > 15) return { output: [err("(error) ERR DB index is out of range")] };
     const db = dbById(dbId);
     // Unused SONiC DB numbers (3 LOGLEVEL_DB, 7+ ...) exist in Redis but are empty here.
-    const ks = db ? keyspace(ctx.device, db.name) : new Map<string, Record<string, string>>();
-    const r = execRedis(ks, rest);
+    const r = exec(ctx.device, db?.name, rest);
     return { output: render(raw ? formatRaw(r) : formatRedisCli(r), r) };
   },
 };

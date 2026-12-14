@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Network, Settings, Share2, Square, Stethoscope } from "lucide-react";
+import { Network, Share2, Square, Stethoscope } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { IconButton, MenuBar, MenuItem } from "@/components/ui/kit";
 import { SaveStatus } from "./SaveStatus";
@@ -11,11 +11,9 @@ interface Props {
   onShare(): void;
   onDiagnose(): void;
   onTraffic(): void;
-  settings: boolean;
-  onSettings(): void;
 }
 
-export function Header({ menus, tabs, onShare, onDiagnose, onTraffic, settings, onSettings }: Props) {
+export function Header({ menus, tabs, onShare, onDiagnose, onTraffic }: Props) {
   const labName = useLabStore((s) => s.labName);
   const id = useLabStore((s) => s.currentSessionId);
   const traffic = useLabStore((s) => s.traffic);
@@ -28,7 +26,7 @@ export function Header({ menus, tabs, onShare, onDiagnose, onTraffic, settings, 
   return (
     <header className="flex h-11 shrink-0 items-center gap-1 border-b border-edge bg-panel px-2 sm:gap-2 sm:px-3">
       <Network size={18} className="hidden shrink-0 text-accent-2 sm:block" aria-hidden />
-      <span className="hidden shrink-0 text-sm font-semibold lg:inline">SONiC Network Lab</span>
+      <h1 className="sr-only shrink-0 text-sm font-semibold lg:not-sr-only">SONiC Network Lab</h1>
       <MenuBar menus={menus} />
       <span className="hidden h-5 w-px bg-edge sm:block" />
       <input
@@ -73,9 +71,6 @@ export function Header({ menus, tabs, onShare, onDiagnose, onTraffic, settings, 
         <IconButton label="Diagnose: find out why something fails, and get a report to share" onClick={onDiagnose}>
           <Stethoscope size={16} />
           <span className="hidden xl:inline">Diagnose</span>
-        </IconButton>
-        <IconButton label="Settings" active={settings} onClick={onSettings}>
-          <Settings size={16} />
         </IconButton>
       </div>
     </header>

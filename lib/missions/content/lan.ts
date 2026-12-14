@@ -6,6 +6,9 @@ import { peekCollector } from "../../sflow/collector";
 import { decodeDatagram } from "../../sflow/datagram";
 import { sflowSessions } from "../../sflow/agent";
 
+const TOPOLOGY =
+  "SW1 has H1 10.0.10.11 (VLAN 10) and H2 10.0.20.12 (VLAN 20), and is the gateway of both (10.0.10.1, 10.0.20.1). Trunk to SW2 with H3 10.0.10.13 and H4 (DHCP). SW1 Ethernet3 10.0.0.1 - CORE 10.0.0.2 - SRV 10.0.50.10 and TIME 10.0.60.10.";
+
 const macOf = (c: CheckCtx, host: string) => c.dev(host).interfaces[0].mac;
 /** Port and VLAN in which a switch has learned a host's MAC address. */
 const learnedOn = (c: CheckCtx, sw: string, host: string) => {
@@ -15,7 +18,8 @@ const learnedOn = (c: CheckCtx, sw: string, host: string) => {
 /** Flow samples from SW1 Ethernet0 that SRV's collector received, taken at 1 in `rate`. */
 const samplesAt = (c: CheckCtx, rate: number) =>
   (peekCollector(c.dev("SRV"))?.recent ?? []).flatMap((d) => decodeDatagram(d.bytes).samples).filter((s) => s.kind === "flow" && s.dsIndex === 1 && s.samplingRate === rate).length;
-const bigPing = (c: CheckCtx) => / 0% packet loss/.test(c.shell("H1", "ping -c 1 -M do -s 1472 10.0.50.10"));
+/** H1 may still remember the old path MTU, so the copy forgets it first. */
+const bigPing = (c: CheckCtx) => / 0% packet loss/.test(c.shell("H1", "ip route flush cache && ping -c 1 -M do -s 1472 10.0.50.10"));
 
 registerMission({
   id: "lan-mac-learning",
@@ -116,9 +120,17 @@ registerMission({
     },
     { id: "vlan20", title: "The trunk still carries VLAN 20", check: (c) => c.dev("SW2").interfaces.find((i) => i.name === "Ethernet2")!.vlan.allowedVlans.includes(20) },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 reaches H3 in VLAN 10, over the trunk between SW1 and SW2.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 10.0.10.13", look: "H1 gets no ARP reply from H3, although both are in the same subnet.", shows: /Destination Host Unreachable/ },
+    { device: "SW2", klish: "show Vlan", look: "T marks a trunk port. Is Ethernet2 in the list of VLAN 10, as it is for VLAN 20?", shows: /^(?![\s\S]*Vlan10 +Up +T +Ethernet2)[\s\S]*Vlan20 +Up +T +Ethernet2/ },
+  ],
+  traceHint: "SW1 sends the ARP request of H1 to SW2 with VLAN tag 10. There it ends: 'dropped frame on Ethernet2 (VLAN 10 not allowed on trunk)'.",
+  rootCause: "VLAN 10 is not in the allowed list of Ethernet2 on SW2, the trunk to SW1.",
   solution: [{ device: "SW2", klish: ["configure terminal", "interface Ethernet 2", "switchport trunk allowed Vlan add 10", "end"] }],
   explanation:
-    "VLAN 10 was missing from the allowed list of SW2's trunk port. SW1 still sent H1's frames with tag 10, and SW2 dropped them on arrival. A VLAN must be allowed on both ends of a trunk: a one-sided list gives no link error, only silence in that VLAN.",
+    "A VLAN must be allowed on both ends of a trunk. If it is missing on one end, there is no error on the link: only this VLAN is silent, and all others work.",
 });
 
 registerMission({
@@ -143,9 +155,17 @@ registerMission({
       check: (c) => c.ping("H2", "10.0.10.11") && c.ping("H2", "10.0.50.10"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H2 reaches hosts outside its subnet through its gateway 10.0.20.1.",
+  diagnostics: [
+    { device: "H2", shell: "ping -c 1 10.0.50.10", look: "Read for which address the ARP request got no answer.", shows: /10\.0\.20\.254 → INCOMPLETE/ },
+    { device: "H2", shell: "ip route", look: "Compare the default route with the address of SW1 in VLAN 20.", shows: /default via 10\.0\.20\.254/ },
+  ],
+  traceHint: "H2 sends an ARP request for 10.0.20.254, not for 10.0.50.10. It goes to all ports of VLAN 20 and nobody answers.",
+  rootCause: "The default gateway of H2 is 10.0.20.254. No device has this address.",
   solution: [{ device: "H2", shell: ["ip route del default", "ip route add default via 10.0.20.1"] }],
   explanation:
-    "H2's default gateway was 10.0.20.254, an address nobody has. For a destination in another subnet a host sends an ARP request for its gateway, not for the destination. Nobody answered, so the packet never left H2. Traffic inside the subnet does not need the gateway and kept working.",
+    "For a destination in another subnet a host asks for the MAC address of its gateway and sends the packet there. Without an answer the packet never leaves the host. Traffic inside the subnet does not need the gateway, so it kept working.",
 });
 
 registerMission({
@@ -170,9 +190,17 @@ registerMission({
       check: (c) => c.ping("H2", "10.0.50.10"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H2 reaches SRV, and the replies of SRV come back over CORE and SW1.",
+  diagnostics: [
+    { device: "H2", shell: "ping -c 1 10.0.50.10", look: "A timeout, not an error: the request may have arrived.", shows: /Request timeout/ },
+    { device: "CORE", klish: "show ip route", look: "CORE must send the reply to 10.0.20.12. Look for a line for VLAN 20, like the one for VLAN 10.", shows: /^(?![\s\S]*10\.0\.20\.0\/24)[\s\S]*10\.0\.10\.0\/24/ },
+  ],
+  traceHint: "The echo request reaches SRV and SRV answers. The reply ends at CORE: 'no route to 10.0.20.12'.",
+  rootCause: "CORE has no route back to VLAN 20 (10.0.20.0/24).",
   solution: [{ device: "CORE", klish: ["configure terminal", "ip route 10.0.20.0/24 10.0.0.1", "end"] }],
   explanation:
-    "The requests reached the server, but CORE had no route back to 10.0.20.0/24 and dropped the replies. Routing is decided separately for each direction and at each router. When a ping fails, find out first whether the request or the reply is lost.",
+    "Each router decides alone, and for each direction anew. The way there can work while the way back is missing. When a ping fails, first find out which of the two is lost: the request or the reply.",
 });
 
 registerMission({
@@ -197,12 +225,20 @@ registerMission({
       check: (c) => /^10\.0\.20\./.test(c.dev("H4").interfaces[0].ipv4[0]?.address ?? "") && c.ping("H4", "10.0.50.10"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "H4 gets an address in 10.0.20.0/24 from SRV (10.0.50.10).",
+  diagnostics: [
+    { device: "H4", shell: "dhclient", look: "No offer arrives.", shows: /no DHCPOFFERS received/ },
+    { device: "SW1", klish: "show ip dhcp-relay brief", look: "Compare the address with the address of SRV.", shows: /Vlan20 +10\.0\.50\.99/ },
+  ],
+  traceHint: "SW1 takes the DISCOVER of H4 and sends it on as a unicast packet to 10.0.50.99. CORE gets no ARP reply for this address: 'could not forward to 10.0.50.99'.",
+  rootCause: "The DHCP relay on Vlan20 sends the requests to 10.0.50.99. The server has the address 10.0.50.10.",
   solution: [
     { device: "SW1", klish: ["configure terminal", "interface Vlan 20", "no ip dhcp-relay 10.0.50.99", "ip dhcp-relay 10.0.50.10", "end"] },
     { device: "H4", shell: ["dhclient"] },
   ],
   explanation:
-    "The relay on Vlan20 pointed to 10.0.50.99, where no server runs. A relay takes the client's broadcast, writes its own address in VLAN 20 (10.0.20.1) into the giaddr field and sends it as a unicast to the configured server. The server chooses the address pool by giaddr, and sends its answer back to that address.",
+    "A router does not pass on broadcasts. The relay takes the broadcast of the client, adds its own address in VLAN 20 (giaddr 10.0.20.1) and sends it to the server. From giaddr the server knows for which subnet it must give an address.",
 });
 
 registerMission({
@@ -222,14 +258,22 @@ registerMission({
       hints: [
         "1472 bytes of data + 8 (ICMP) + 20 (IP) = 1500 bytes. The option -M do forbids fragmentation, so a router must drop what does not fit. Which router reports the error?",
         "Compare the MTU of the links on the path: `show interfaces status` in the Linux shell of SW1 and CORE.",
-        "SW1's Ethernet3 has MTU 1400: interface Ethernet 3, then: no mtu",
+        "SW1's Ethernet3 has MTU 1400: interface Ethernet 3, then: no mtu. H1 remembers the small MTU for your own pings until you run: ip route flush cache",
       ],
       check: bigPing,
     },
   ],
-  solution: [{ device: "SW1", klish: ["configure terminal", "interface Ethernet 3", "no mtu", "end"] }],
+  topology: TOPOLOGY,
+  expected: "A packet of 1500 bytes goes from H1 to SRV without being split.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 -M do -s 1472 10.0.50.10", look: "Which router sends the error, and which MTU does it name? After the first try H1 remembers the value.", shows: /mtu ?= ?1400/ },
+    { device: "SW1", shell: "show interfaces status", look: "Compare the column MTU of the ports on the way to SRV.", shows: /Ethernet3 .* 1400 / },
+  ],
+  traceHint: "The echo request ends at SW1: 'does not fit MTU 1400 of Ethernet3 and may not be fragmented (DF)'. SW1 answers H1 with the ICMP message 'fragmentation needed'.",
+  rootCause: "Ethernet3 on SW1 has an MTU of 1400 bytes.",
+  solution: [{ device: "SW1", klish: ["configure terminal", "interface Ethernet 3", "no mtu", "end"] }, { device: "H1", shell: ["ip route flush cache"] }],
   explanation:
-    "Ethernet3 on SW1 had an MTU of 1400 bytes, so 1500-byte packets did not fit. A packet with the DF bit is dropped, and the router answers with ICMP 'fragmentation needed' and the MTU that fits. A host that receives this message sends smaller packets to that destination (path MTU discovery). Where a firewall blocks the message, large transfers hang while ping works.",
+    "Small packets fit, so a simple ping works. A packet that is too large and may not be split is dropped, and the router tells the sender which size fits. The sender then uses smaller packets for this destination. H1 still remembers 1400 after the repair: `ip route flush cache` makes it forget. If a firewall blocks the ICMP message, large transfers simply hang.",
 });
 
 registerMission({
@@ -256,8 +300,17 @@ registerMission({
     },
     { id: "local", title: "H1 still reaches H3 (10.0.10.13)", check: (c) => c.ping("H1", "10.0.10.13") },
   ],
+  topology: TOPOLOGY,
+  expected: "H1 sends packets for other subnets to its gateway 10.0.10.1 and reaches H2 and SRV.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 10.0.20.12", look: "For which address did H1 send an ARP request? H2 is in another subnet.", shows: /10\.0\.20\.12 → INCOMPLETE/ },
+    { device: "H1", shell: "ip addr", look: "Look at the prefix length and compare it with the subnet of VLAN 10.", shows: /10\.0\.10\.11\/16/ },
+  ],
+  traceHint: "H1 sends an ARP request for 10.0.20.12 itself. It goes to all ports of VLAN 10, but H2 is in VLAN 20 and never sees it.",
+  rootCause: "H1 has the prefix length /16. The subnet of VLAN 10 is 10.0.10.0/24.",
   solution: [{ device: "H1", shell: ["ip addr del 10.0.10.11/16 dev eth0", "ip addr add 10.0.10.11/24 dev eth0"] }],
-  explanation: "",
+  explanation:
+    "With /16 H1 thinks that all addresses from 10.0.0.0 to 10.0.255.255 are in its own subnet, so it asks for them directly and does not use the gateway. Its own subnet still works, and that makes this mistake hard to see. With /24, H1 sends everything outside 10.0.10.x to 10.0.10.1.",
 });
 
 registerMission({
@@ -282,8 +335,17 @@ registerMission({
       check: (c) => c.ping("H1", "10.0.50.10") && c.ping("H2", "10.0.50.10"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "SW1 sends packets for 10.0.50.0/24 to CORE (10.0.0.2), and H1 and H2 reach SRV.",
+  diagnostics: [
+    { device: "H1", shell: "ping -c 1 10.0.50.10", look: "The error comes from 10.0.10.1. A router that answers 'Net Unreachable' has no route.", shows: /From 10\.0\.10\.1 .*Destination Net Unreachable/ },
+    { device: "SW1", klish: "show ip route", look: "Is there a line for 10.0.50.0/24? Compare with 10.0.60.0/24, which is also behind CORE.", shows: /^(?![\s\S]*10\.0\.50\.0\/24)[\s\S]*10\.0\.60\.0\/24/ },
+  ],
+  traceHint: "The echo request ends at SW1: 'no route to 10.0.50.10', and SW1 sends an ICMP error back to H1. Nothing goes out of Ethernet3.",
+  rootCause: "SW1 has no route to 10.0.50.0/24.",
   solution: [{ device: "SW1", klish: ["configure terminal", "ip route 10.0.50.0/24 10.0.0.2", "end"] }],
-  explanation: "",
+  explanation:
+    "A router can only send a packet on if its routing table has a line for the destination. SW1 is not connected to 10.0.50.0/24 and has no default route, so it needs a static route with CORE as the next hop. The other direction is separate: CORE needs its own routes back to the office.",
 });
 
 registerMission({
@@ -308,8 +370,17 @@ registerMission({
       check: (c) => /^\*/m.test(c.shell("SW1", "show ntp associations")),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "SW1 is synchronised with TIME (10.0.60.10): the line in `show ntp associations` starts with a star.",
+  diagnostics: [
+    { device: "SW1", klish: "show ntp associations", look: "No star, the state .INIT. and reach 0: the server has never answered.", shows: /10\.0\.60\.11 +\.INIT\. +16 .* 0 / },
+    { device: "SW1", shell: "ping -c 1 10.0.60.11", look: "Does anybody have the address that SW1 asks?" },
+  ],
+  traceHint: "Capture in the Linux shell of CORE with `sudo tcpdump -i Ethernet2 -nn`, then run `show ntp associations` on SW1. CORE asks with ARP for 10.0.60.11 and gets no answer.",
+  rootCause: "SW1 uses the NTP server 10.0.60.11. The server TIME has the address 10.0.60.10.",
   solution: [{ device: "SW1", klish: ["configure terminal", "no ntp server 10.0.60.11", "ntp server 10.0.60.10", "end"] }],
-  explanation: "",
+  explanation:
+    "NTP runs over UDP, so a wrong address gives no error, only silence. The column reach shows the last eight polls: 0 means no answer at all, 377 means that all were answered. With the right address SW1 gets the time (stratum 2) and marks the server with a star.",
 });
 
 registerMission({
@@ -338,11 +409,20 @@ registerMission({
       check: (c) => (peekCollector(c.dev("SRV"))?.flowSamples ?? 0) > 0,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "SW1 samples packets on Ethernet0 and Ethernet1 and sends the samples to the collector 10.0.50.10, UDP port 6343.",
+  diagnostics: [
+    { device: "SW1", klish: "show sflow", look: "Compare the address of the collector with the address of SRV.", shows: /IP addr: 10\.0\.50\.110/ },
+    { device: "SW1", shell: "ping -c 1 10.0.50.110", look: "Does anybody have this address?" },
+  ],
+  traceHint: "Capture in the Linux shell of SW1 with `sudo tcpdump -i Ethernet3 -nn port 6343` while H1 sends data. The sFlow packets leave SW1, but their destination is 10.0.50.110.",
+  rootCause: "SW1 sends its samples to 10.0.50.110. The collector runs on SRV, 10.0.50.10.",
   solution: [
     { device: "SW1", klish: ["configure terminal", "no sflow collector 10.0.50.110", "sflow collector 10.0.50.10 6343", "end"] },
     { device: "H1", shell: ["iperf3 -c 10.0.50.10 -u -b 10M -t 5"], waitMs: 15000 },
   ],
-  explanation: "",
+  explanation:
+    "sFlow packets go over UDP, and nobody confirms them. SW1 cannot see that they are lost, and `show sflow` looks normal. So check sFlow at both ends: do the samples leave the switch, and do they arrive at the collector?",
 });
 
 registerMission({
@@ -373,9 +453,17 @@ registerMission({
       check: (c) => samplesAt(c, 256) > 0,
     },
   ],
+  topology: TOPOLOGY,
+  expected: "Ethernet0 and Ethernet1 are both sampled at 1 in 256, so H1 and H2 both appear at the collector.",
+  diagnostics: [
+    { device: "SW1", klish: "show sflow interface", look: "Compare the sampling rate of the two host ports. A larger number means fewer samples.", shows: /Ethernet0 +\| up +\| +2560000/ },
+  ],
+  traceHint: "The sFlow packets that SW1 sends to SRV contain samples of H2's traffic and almost none of H1's. The sFlow panel shows the source port and the rate of each sample.",
+  rootCause: "The sampling rate of Ethernet0, the port of H1, is 1 in 2560000. It should be 1 in 256.",
   solution: [
     { device: "SW1", klish: ["configure terminal", "interface Ethernet 0", "sflow sampling-rate 256", "end"] },
     { device: "H1", shell: ["iperf3 -c 10.0.50.10 -u -b 10M -t 5"], waitMs: 15000 },
   ],
-  explanation: "",
+  explanation:
+    "The switch copies on average one packet of N, and the collector multiplies by N. With N = 2560000 a host must send millions of packets before one is sampled. A rate that is too large hides hosts. A rate that is too small gives the CPU and the collector too much work.",
 });

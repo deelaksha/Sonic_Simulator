@@ -7,11 +7,12 @@
 import { useMemo, useState } from "react";
 import { ArrowRight, Ban, ChevronDown, CircleCheck, CornerDownRight, Cpu, LogIn, LogOut, ScanSearch, Tag, TableProperties } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
-import type { SimEvent } from "@/lib/engine";
+import type { CaptureRecord, SimEvent } from "@/lib/engine";
+import { cpuSees } from "@/lib/commands/tcpdump";
 import { Frame } from "@/lib/models/packet";
 import { isSwitch } from "@/lib/models/device";
 import { frameToBytes } from "@/lib/sflow/wire";
-import { buildJourney, classifiedVlan, hasWireBytes, HeaderChange, headerChanges, headerFields, Journey, journeySummary, layerRanges, packetKey, packetsOf, Visit } from "@/lib/trace/journey";
+import { buildJourney, classifiedVlan, hasWireBytes, HeaderChange, headerChanges, headerFields, Journey, journeySummary, layerRanges, packetKey, packetsOf, traceOf, Visit } from "@/lib/trace/journey";
 import { Empty, TabBar } from "@/components/ui/kit";
 import { OsiPanel } from "./OsiPanel";
 import { MacLookupView, RouteLookupView, ArpLookupView, EncapsulationView } from "./LookupViews";
@@ -55,7 +56,7 @@ export function PacketInspector() {
           </select>
           <ChevronDown size={14} className="pointer-events-none absolute right-2 top-2 text-muted" />
         </div>
-        {journey && <Summary journey={journey} />}
+        {journey && <Summary journey={journey} source={source} />}
         {event && (
           <p className="mt-2 text-[11px] leading-snug text-fg2">
             <span className="text-muted">
@@ -91,15 +92,27 @@ export function PacketInspector() {
   );
 }
 
-function Summary({ journey }: { journey: Journey }) {
+function Summary({ journey, source }: { journey: Journey; source: readonly SimEvent[] }) {
+  const trace = useMemo(() => traceOf(source, journey.key), [source, journey.key]);
   const s = useMemo(() => journeySummary(journey), [journey]);
   return (
     <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[11px]" data-testid="packet-summary">
       <dt className="text-muted">Protocol</dt>
       <dd className="text-fg">
         {s.protocol}
-        {s.id && <span className="text-muted"> · ID {s.id}</span>}
+        {s.id && <span className="text-muted"> · IPv4 ID {s.id}</span>}
       </dd>
+      <dt className="text-muted">Packet</dt>
+      <dd className="font-mono text-[10.5px] text-fg">
+        {journey.key}
+        <span className="text-muted">
+          {" "}
+          · trace {trace.id}
+          {trace.packets.length > 1 && `, packet ${trace.packets.indexOf(journey.key) + 1} of ${trace.packets.length}`}
+        </span>
+      </dd>
+      <dt className="text-muted">Devices</dt>
+      <dd className="text-fg">{journey.visits.map((v) => v.deviceName).join(" → ")}</dd>
       <dt className="text-muted">From, to</dt>
       <dd className="break-all font-mono text-[10.5px] text-fg">
         {s.source} → {s.destination}
@@ -139,6 +152,12 @@ function Trace({ journey, selected, onPick }: { journey: Journey; selected: SimE
   const original = journey.visits[0].egress[0]?.event.frame;
   const final = journey.visits.length > 1 ? last.ingress?.frame : undefined;
   const changes = original && final ? headerChanges(original, final) : [];
+  const captures = useLabStore((s) => s.captures);
+  const seen = useMemo(() => {
+    const mine = new Map<string, CaptureRecord>();
+    for (const c of captures) if (packetKey(c.frame) === journey.key) mine.set(`${c.deviceId}|${c.interfaceId}|${c.dir}`, c);
+    return mine;
+  }, [captures, journey.key]);
   return (
     <ol className="space-y-2" data-testid="packet-trace">
       {final && (
@@ -154,13 +173,13 @@ function Trace({ journey, selected, onPick }: { journey: Journey; selected: SimE
         </details>
       )}
       {journey.visits.map((v, i) => (
-        <VisitCard key={`${v.deviceId}-${i}`} v={v} n={i + 1} selected={selected} onPick={onPick} last={i === journey.visits.length - 1} />
+        <VisitCard key={`${v.deviceId}-${i}`} seen={seen} v={v} n={i + 1} selected={selected} onPick={onPick} last={i === journey.visits.length - 1} />
       ))}
     </ol>
   );
 }
 
-function VisitCard({ v, n, selected, onPick, last }: { v: Visit; n: number; selected: SimEvent; onPick(e: SimEvent): void; last: boolean }) {
+function VisitCard({ v, n, selected, onPick, last, seen }: { seen: Map<string, CaptureRecord>; v: Visit; n: number; selected: SimEvent; onPick(e: SimEvent): void; last: boolean }) {
   const device = useLabStore((s) => s.network.devices[v.deviceId]);
   const sw = device && isSwitch(device.type);
   const vlan = sw ? classifiedVlan(v) : undefined;
@@ -168,6 +187,18 @@ function VisitCard({ v, n, selected, onPick, last }: { v: Visit; n: number; sele
   const failed = v.end && /DROPPED|UNREACHABLE|EXCEEDED/.test(v.end.type);
   const others = v.steps.filter((e) => !e.detail && e !== v.end && !/^(ROUTE_MATCH|IP_PACKET_CREATED|FRAME_FORWARDED|FRAME_FLOODED|TTL_DECREMENT)$/.test(e.type));
   const changes = dedupe(v.egress.flatMap((e) => e.changes));
+  /** What the port counted until now, and who could capture this packet there. */
+  const port = (id: string | undefined, dir: "rx" | "tx") => {
+    const i = device?.interfaces.find((x) => x.id === id);
+    const c = seen.get(`${v.deviceId}|${id}|${dir}`);
+    return (
+      i && (
+        <span className="block text-[10.5px] text-muted">
+          {dir === "rx" ? i.statistics.rxFrames : i.statistics.txFrames} frames {dir === "rx" ? "in" : "out"} until now; {!c ? "not in the capture" : !sw || cpuSees(c, device) ? "in the capture, visible to tcpdump" : "in the capture, but not visible to tcpdump: the chip forwards it"}
+        </span>
+      )
+    );
+  };
   return (
     <li className="rounded-lg border border-edge bg-panel-2">
       <div className="flex items-center gap-2 border-b border-edge px-2.5 py-1.5">
@@ -181,6 +212,7 @@ function VisitCard({ v, n, selected, onPick, last }: { v: Visit; n: number; sele
           <Step icon={<LogIn size={12} />} label="In" on={selected === v.ingress} onClick={() => onPick(v.ingress!)}>
             port <b className="font-semibold text-fg">{v.ingress.interfaceName}</b>
             {v.ingress.frame?.vlan ? `, tagged VLAN ${v.ingress.frame.vlan.vlanId}` : ", untagged"}
+            {port(v.ingress.interfaceId, "rx")}
           </Step>
         ) : (
           <Step icon={<Cpu size={12} />} label="Start">created by this device</Step>
@@ -211,6 +243,7 @@ function VisitCard({ v, n, selected, onPick, last }: { v: Visit; n: number; sele
           <Step key={e.event.id} icon={<LogOut size={12} />} label="Out" on={selected === e.event} onClick={() => onPick(e.event)}>
             port <b className="font-semibold text-fg">{e.port}</b>
             {e.event.frame?.vlan ? `, tagged VLAN ${e.event.frame.vlan.vlanId}` : ", untagged"}
+            {port(e.event.interfaceId, "tx")}
           </Step>
         ))}
         {v.egress.length > 1 && <div className="pl-[4.6rem] text-muted">Flooded: a copy went out of every port in the VLAN.</div>}

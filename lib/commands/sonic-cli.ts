@@ -24,6 +24,7 @@ import { delVlan } from "../models/vlan-ops";
 import { saveConfig } from "../sonicdb/persist";
 import { rebuildConnectedRoutes, rebuildConnectedRoutes6 } from "../models/factory";
 import { execute } from "./index";
+import { runVtysh, vtyshPrompt } from "./vtysh";
 import { runModalHandlers } from "./sonic-cli/registry";
 import { cpStoreLine } from "./sonic-cli/config-plane";
 import { lagEntry } from "./sonic/lacp";
@@ -50,6 +51,7 @@ export function cliModeFor(device: Device | undefined, override: CliStack | unde
 
 /** Modal prompt for a stack, e.g. "sonic#", "sonic(config)#", "sonic(config-if-Ethernet0)#". */
 export function cliPrompt(stack: CliStack, hostname: string): string {
+  if (stack[0] === "vtysh") return vtyshPrompt(stack, hostname);
   const top = stack[stack.length - 1];
   if (!top || top === "exec") return `${hostname}#`;
   if (top.startsWith("gv:")) return `${hostname}(${top.slice(3).split("|")[1] ?? "config"})#`;
@@ -134,6 +136,7 @@ function ifName(parts: string[]): string | null {
 }
 
 export function runSonicCli(input: string, stack: CliStack, ctx: CommandContext): SonicCliResult {
+  if (stack[0] === "vtysh") return runVtysh(input, stack, ctx);
   let events: SimEvent[] | undefined;
   const delegate: Delegate = (cmd) => {
     const r = execute(cmd, ctx);
@@ -145,7 +148,7 @@ export function runSonicCli(input: string, stack: CliStack, ctx: CommandContext)
   const pipe = klishPipeAt(raw);
   if (pipe < 0 || LINUX_TOOLS.includes(raw.split(/\s/)[0])) {
     const res = dispatch(raw, stack, ctx, delegate);
-    return { ...res, events };
+    return { ...res, output: hideClickUsage(res.output, raw, stack, ctx.device), events };
   }
   if (!/^(do\s+)?show\s/i.test(raw)) return { output: lineError(raw, { ok: false, column: pipe }, stack, ctx.device), stack };
   const filter = raw.slice(pipe + 1);
@@ -164,6 +167,17 @@ function expandAbbreviations(raw: string, stack: CliStack): string {
     if (full.toLowerCase() !== line.toLowerCase() && checkLine(view, full).ok) return full + pipe;
   }
   return raw;
+}
+
+/** A Click usage line means nothing at the KLISH prompt: a line that KLISH cannot parse gets its own error. */
+function hideClickUsage(output: OutputLine[], raw: string, stack: CliStack, device: Device): OutputLine[] {
+  const first = output.find((l) => l.kind === "error");
+  if (!first || !isGrammarLoaded() || !/^(% )?(Usage|Expected): |^(config|show) [^:]+: /.test(first.text) || LINUX_TOOLS.includes(raw.split(/\s/)[0])) return output;
+  const line = raw.replace(/^do\s+/i, "");
+  const views = line === raw ? stack.map(viewForStackTop) : [];
+  if ([...views, "enable-view"].some((v) => checkLine(v, line).ok)) return output;
+  const at = checkLine(/^show\s/i.test(line) || !views.length ? "enable-view" : views[views.length - 1], line);
+  return lineError(raw, { ...at, column: at.column + raw.length - line.length }, stack, device);
 }
 
 /** The answer klish gives to a line it cannot parse: a caret under the first word that does not fit. */
@@ -373,8 +387,6 @@ function configMode(cmd: string, rest: string[], raw: string, stack: CliStack, c
   // Feature handlers (vlan, ...) registered in ./sonic-cli/features.
   const r = runModalHandlers({ ctx, view: "configure-view", head, isNo, args, raw, delegate });
   if (r) return r.enter ? { output: r.output, stack: [...stack, r.enter] } : stay(r.output);
-  // `system vlan <id> reserve` / `no ...` — accepted (no packet-plane effect).
-  if (head === "system" && args[0]?.toLowerCase() === "vlan") return stay();
   // Data-driven sub-mode entry (router bgp, route-map, ip access-list, bfd, line vty ...).
   if (!isNo) {
     const e = checkLine("configure-view", raw).ok && resolveModeEntry("configure-view", raw.trim().split(/\s+/));

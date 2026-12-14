@@ -9,15 +9,13 @@ import { ChevronLeft, ChevronRight, Copy, Database, Search } from "lucide-react"
 import { useLabStore } from "@/lib/store/lab-store";
 import { Device } from "@/lib/models/device";
 import { isSonicDevice } from "@/lib/sonicdb/config-db";
-import { keyspace } from "@/lib/sonicdb/project";
 import { DbName, DBS } from "@/lib/sonicdb/schema";
-import { entriesUsed, propagation } from "@/lib/sonicdb/explain";
-import { chipTables, kernelTables } from "@/lib/sonicdb/tables";
-import { Empty, TabBar } from "@/components/ui/kit";
+import { entriesUsed, Place, placeRows } from "@/lib/sonicdb/explain";
+import { objectNames } from "@/lib/sonicdb/flow";
+import { Empty, IconButton, TabBar } from "@/components/ui/kit";
+import { ChangeFlow, OP, WithNames } from "./ChangeFlow";
 
-/** Redis databases, and the two places outside Redis that hold forwarding state. */
-type Source = DbName | "Linux kernel" | "Switching chip";
-const ABOUT: Record<Source, string> = {
+const ABOUT: Record<Place, string> = {
   CONFIG_DB: "What you configured",
   APPL_DB: "What the applications want programmed (routes, neighbours, VLANs)",
   ASIC_DB: "The SAI objects syncd writes into the chip",
@@ -29,14 +27,16 @@ const ABOUT: Record<Source, string> = {
 };
 const ORDER: DbName[] = ["CONFIG_DB", "APPL_DB", "ASIC_DB", "STATE_DB", "COUNTERS_DB", "FLEX_COUNTER_DB"];
 const MAX_ROWS = 300;
-const rowsOf = (d: Device, s: Source) => (s === "Linux kernel" ? kernelTables(d) : s === "Switching chip" ? chipTables(d) : keyspace(d, s));
+const OID = /oid:0x[0-9a-f]+/g;
 
-export function DatabaseExplorer() {
+/** `change`: a configuration change to show first. */
+export function DatabaseExplorer({ change }: { change?: { id: number } }) {
   const devices = useLabStore((s) => s.network.devices);
   const selectedId = useLabStore((s) => s.selectedDeviceId);
   const switches = Object.values(devices).filter(isSonicDevice);
   const [pick, setPick] = useState<string>();
-  const [view, setView] = useState<"tables" | "change" | "packet">("tables");
+  const [view, setView] = useState<"tables" | "change" | "packet">(change ? "change" : "tables");
+  useEffect(() => void (change && setView("change")), [change]);
   const device = switches.find((d) => d.id === selectedId) ?? switches.find((d) => d.id === pick) ?? switches[0];
   if (!device) return <Empty icon={<Database size={26} />} title="No SONiC switch in this lab">Add a switch to see its databases.</Empty>;
   return (
@@ -68,7 +68,7 @@ export function DatabaseExplorer() {
           </select>
         }
       />
-      {view === "tables" ? <Tables device={device} /> : view === "change" ? <Change deviceId={device.id} /> : <LastPacket device={device} />}
+      {view === "tables" ? <Tables device={device} /> : view === "change" ? <Change device={device} asked={change} /> : <LastPacket device={device} />}
     </div>
   );
 }
@@ -103,14 +103,25 @@ function useRecent(id: string, rows: Map<string, Record<string, string>>): Map<s
 }
 
 function Tables({ device }: { device: Device }) {
-  const [db, setDb] = useState<Source>("CONFIG_DB");
+  const [db, setDb] = useState<Place>("CONFIG_DB");
   const [table, setTable] = useState("");
   const [query, setQuery] = useState("");
   const [field, setField] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const current = useDeferredValue(device);
-  const ks = useMemo(() => rowsOf(current, db), [current, db]);
+  const ks = useMemo(() => placeRows(current, db), [current, db]);
+  const names = useMemo(() => (db === "ASIC_DB" || db === "COUNTERS_DB" || db === "FLEX_COUNTER_DB" ? objectNames(current) : new Map<string, string>()), [current, db]);
+  /** Choosing an object ID goes to the object. */
+  const follow = (id: string) => {
+    const key = [...placeRows(current, "ASIC_DB").keys()].find((k) => k.endsWith(`:${id}`));
+    if (!key) return;
+    setDb("ASIC_DB");
+    setTable("");
+    setField("");
+    setQuery(id);
+    setOpen(key);
+  };
   const all = useRecent(`${device.id}|${db}`, ks);
   const separator = DBS.find((d) => d.name === db)?.separator ?? "|";
   const tableOf = (k: string) => (db === "ASIC_DB" && k.startsWith("ASIC_STATE:") ? k.split(":")[1].replace("SAI_OBJECT_TYPE_", "") : k.split(separator)[0]);
@@ -125,13 +136,13 @@ function Tables({ device }: { device: Device }) {
   const inTable = [...ks, ...[...recent].filter(([k, op]) => op === "removed" && !ks.has(k)).map(([k]) => [k, {}] as [string, Record<string, string>])].filter(([k]) => !table || tableOf(k) === table);
   const fields = table ? [...new Set(inTable.flatMap(([, v]) => Object.keys(v)))].sort() : [];
   const q = query.trim().toLowerCase();
-  const rows = inTable.filter(([k, v]) => (!field || v[field] !== undefined) && (!q || k.toLowerCase().includes(q) || Object.entries(v).some(([f, x]) => (!field || f === field) && `${f}=${x}`.toLowerCase().includes(q))));
+  const rows = inTable.filter(([k, v]) => (!field || v[field] !== undefined) && (!q || k.toLowerCase().includes(q) || [k, ...Object.values(v)].some((x) => (x.match(OID) ?? []).some((i) => names.get(i)?.toLowerCase().includes(q))) || Object.entries(v).some(([f, x]) => (!field || f === field) && `${f}=${x}`.toLowerCase().includes(q))));
   const copy = (k: string, text: string) => navigator.clipboard.writeText(text).then(() => (setCopied(k), setTimeout(() => setCopied(null), 1500)));
   const pick = "max-w-[12rem] rounded border border-edge bg-panel-2 px-1.5 py-1 font-mono text-fg";
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5 border-b border-edge p-2 text-[11px]">
-        <select value={db} onChange={(e) => (setDb(e.target.value as Source), setTable(""), setField(""), setOpen(null))} className={pick} aria-label="Database">
+        <select value={db} onChange={(e) => (setDb(e.target.value as Place), setTable(""), setField(""), setOpen(null))} className={pick} aria-label="Database">
           <optgroup label="Redis databases">
             {ORDER.map((d) => (
               <option key={d}>{d}</option>
@@ -160,7 +171,7 @@ function Tables({ device }: { device: Device }) {
         )}
         <label className="relative min-w-[8rem] flex-1">
           <Search size={12} className="absolute left-2 top-[7px] text-faint" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search keys and values" aria-label="Search keys and values" className="w-full rounded border border-edge bg-panel-2 py-1 pl-6 pr-2 text-fg" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search keys, values and names" aria-label="Search keys and values" className="w-full rounded border border-edge bg-panel-2 py-1 pl-6 pr-2 text-fg" />
         </label>
       </div>
       <p className="px-2.5 py-1.5 text-[11px] text-muted">{ABOUT[db]}.</p>
@@ -178,7 +189,9 @@ function Tables({ device }: { device: Device }) {
                     <td className="w-[45%] p-0 align-top">
                       <button onClick={() => setOpen(on ? null : k)} aria-expanded={on} title={k} className="flex w-full items-center gap-1 py-1 pl-1 pr-2 text-left hover:bg-panel-3">
                         <ChevronRight size={11} className={`shrink-0 text-faint ${on ? "rotate-90" : ""}`} />
-                        <span className={`min-w-0 ${on ? "break-all" : "truncate"} ${op === "removed" ? "text-muted line-through" : "text-accent-2"}`}>{k}</span>
+                        <span className={`min-w-0 ${on ? "break-all" : "truncate"} ${op === "removed" ? "text-muted line-through" : "text-accent-2"}`}>
+                          <WithNames text={k} names={names} />
+                        </span>
                         {op && <span className={`ml-auto shrink-0 font-sans text-[10px] ${OP[op].split(" ")[1]}`}>{op}</span>}
                       </button>
                     </td>
@@ -193,7 +206,9 @@ function Tables({ device }: { device: Device }) {
                           {entries.map(([f, x]) => (
                             <div key={f} className="flex gap-3">
                               <dt className="w-40 shrink-0 break-all text-muted">{f}</dt>
-                              <dd className="min-w-0 break-all text-fg">{x}</dd>
+                              <dd className="min-w-0 break-all text-fg">
+                                <WithNames text={x} names={names} onFollow={follow} />
+                              </dd>
                             </div>
                           ))}
                         </dl>
@@ -214,62 +229,36 @@ function Tables({ device }: { device: Device }) {
   );
 }
 
-const OP = { added: "border-l-ok text-green-300", modified: "border-l-warn text-amber-300", removed: "border-l-danger text-red-300" } as const;
-
-/** Every undo step is a change: compare the databases before and after it. */
-function Change({ deviceId }: { deviceId: string }) {
-  const past = useLabStore((s) => s.past);
-  const network = useLabStore((s) => s.network);
-  const [back, setBack] = useState(0);
-  // Only the steps that touched this switch's databases.
-  const steps = useMemo(() => {
-    const states = [...past, network];
-    const out: { rows: ReturnType<typeof propagation> }[] = [];
-    for (let i = states.length - 1; i > 0 && out.length < 15; i--) {
-      const [a, b] = [states[i - 1].devices[deviceId], states[i].devices[deviceId]];
-      if (!a || !b) continue;
-      const rows = propagation(a, b);
-      if (rows.some((r) => r.db === "CONFIG_DB" || r.db === "APPL_DB")) out.push({ rows });
-    }
-    return out;
-    // the live network ticks; the steps only change with `past`
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [past, deviceId]);
-  const step = steps[Math.min(back, steps.length - 1)];
-  if (!step) return <Empty title="No change recorded for this switch yet">Configure something, such as a VLAN or an IP address, and see here what it adds in every database.</Empty>;
-  const at = Math.min(back, steps.length - 1);
+/** The commands that changed this switch, and the way of each through SONiC. */
+function Change({ device, asked }: { device: Device; asked?: { id: number } }) {
+  const all = useLabStore((s) => s.configChanges);
+  const changes = useMemo(() => all.filter((c) => c.deviceId === device.id && c.effects).reverse(), [all, device.id]);
+  const [picked, setPicked] = useState<number | undefined>(asked?.id);
+  useEffect(() => setPicked(asked?.id), [asked]);
+  const at = Math.max(0, changes.findIndex((c) => c.id === picked));
+  const change = changes[at];
+  if (!change) return <Empty title="No change recorded for this switch yet">Configure something, such as a VLAN or an IP address, and follow it from the command to the chip.</Empty>;
+  const go = (i: number) => setPicked(i === 0 ? undefined : changes[i]?.id); // the newest: keep following
   return (
-    <div className="min-h-0 flex-1 overflow-auto p-2.5">
-      <div className="mb-2 flex items-center gap-1 text-[11px] text-muted">
-        <button className="rounded p-1 hover:bg-panel-3 disabled:opacity-40" onClick={() => setBack(at + 1)} disabled={at >= steps.length - 1} aria-label="Older change">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-1 border-b border-edge p-2 text-[11px]">
+        <IconButton label="Older change" onClick={() => go(at + 1)} disabled={at >= changes.length - 1} className="!h-7">
           <ChevronLeft size={14} />
-        </button>
-        {at === 0 ? "Latest change" : `${at} change${at === 1 ? "" : "s"} earlier`}
-        <button className="rounded p-1 hover:bg-panel-3 disabled:opacity-40" onClick={() => setBack(at - 1)} disabled={at === 0} aria-label="Newer change">
+        </IconButton>
+        <select value={change.id} onChange={(e) => go(changes.findIndex((c) => c.id === Number(e.target.value)))} aria-label="Change" className="min-w-0 flex-1 rounded border border-edge bg-panel-2 px-1.5 py-1 font-mono text-fg">
+          {changes.map((c) => (
+            <option key={c.id} value={c.id}>
+              {new Date(c.ts).toLocaleTimeString()} {c.command}
+            </option>
+          ))}
+        </select>
+        <IconButton label="Newer change" onClick={() => go(at - 1)} disabled={at === 0} className="!h-7">
           <ChevronRight size={14} />
-        </button>
+        </IconButton>
       </div>
-      {ORDER.slice(0, 4).map((db) => {
-        const rows = step.rows.filter((r) => r.db === db);
-        return (
-          <section key={db} className="mb-3">
-            <h3 className="text-[11px] font-semibold text-fg">
-              {db} <span className="font-normal text-muted">{rows.length ? `${rows.length} entr${rows.length === 1 ? "y" : "ies"}` : "not affected"}</span>
-            </h3>
-            {rows.slice(0, 60).map((r) => (
-              <div key={r.key} className={`mt-1 border-l-2 bg-panel-2 px-2 py-1 font-mono text-[10.5px] ${OP[r.op]}`}>
-                <span className="mr-1.5 font-sans text-[10px]">{r.op}</span>
-                <span className="break-all text-fg">{r.key}</span>
-                {r.fields.map((f) => (
-                  <div key={f.field} className="break-all pl-3 text-fg2">
-                    <span className="text-muted">{f.field}</span>: {f.before !== undefined && <span className="text-faint line-through">{f.before}</span>} {f.after}
-                  </div>
-                ))}
-              </div>
-            ))}
-          </section>
-        );
-      })}
+      <div className="min-h-0 flex-1 overflow-auto p-2.5" tabIndex={0} role="region" aria-label="The way of this change">
+        <ChangeFlow key={change.id} change={change} device={device} />
+      </div>
     </div>
   );
 }

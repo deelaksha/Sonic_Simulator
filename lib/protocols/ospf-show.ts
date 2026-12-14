@@ -160,7 +160,7 @@ export function renderOspfSummary(device: Device, now: number, vrf?: string): st
       else out.push("   We are an ABR, but not the NSSA Elected Translator.");
     }
     out.push(`   Number of fully adjacent neighbors in this area: ${oifs.reduce((n, o) => n + o.nbrs.filter((x) => x.state === "Full").length, 0)}`);
-    out.push("   Area has no authentication");
+    out.push(`   Area has ${a.auth === "md5" ? "message digest" : a.auth === "simple" ? "simple password" : "no"} authentication`);
     if (a.id !== "0.0.0.0") out.push("   Number of full virtual adjacencies going through this area: 0");
     out.push(`   SPF algorithm executed ${rt?.spf.perArea[a.id] ?? 0} times`);
     const lsas = liveLsas(rt, a.id, now).map((x) => parseLsaHeader(x.e.lsa));
@@ -289,6 +289,11 @@ export function renderInterfaces(device: Device, now: number, ifname?: string, v
     out.push(`  Neighbor Count is ${oif.nbrs.length}, Adjacent neighbor count is ${oif.nbrs.filter((n) => n.state === "Full").length}`);
     if (oif.bfd) out.push("  BFD: Detect Multiplier: 3, Min Rx interval: 300, Min Tx interval: 300");
     out.push(`  LSA retransmissions: ${oif.lsRxmt}`);
+    // ospf_vty.c ospf_interface_auth_show: the interface's own setting only
+    const p = cfg.ifParams?.[oif.name];
+    if (p?.auth === "null") out.push("  Authentication NULL is enabled");
+    else if (p?.auth === "simple") out.push("  Simple password authentication enabled");
+    else if (p?.auth === "md5" && p.md5Key) out.push("  Cryptographic authentication enabled", "  Algorithm:MD5");
   }
   out.push("");
   return out;

@@ -102,6 +102,6 @@ describe("sonic-cli dhcpv6_relay (config-plane)", () => {
       "interface Ethernet 0",
       "ipv6 dhcp-relay max-hop-count 99",
     ]);
-    expect(text).toContain("max hop count must be an integer in 0..16");
+    expect(text).toContain("Value out of range(");
   });
 });

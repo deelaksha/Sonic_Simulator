@@ -2,6 +2,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 192.168.1.10 - S1 (AS 65001) - S3 (AS 65003) - H3 192.168.3.10, and a longer way through S2 (AS 65002).";
+
 /** The neighbour's line in FRR's `show ip bgp summary` (empty string if absent). */
 const summaryLine = (c: CheckCtx, sw: string, peer: string) =>
   c.shell(sw, "show ip bgp summary").split("\n").find((l) => l.startsWith(`${peer} `)) ?? "";
@@ -90,9 +93,18 @@ registerMission({
       check: (c) => /^10\.0\.13\.2\s+4\s+65003\s/.test(summaryLine(c, "S1", "10.0.13.2")),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "The BGP session S1 - S3 is established, and traffic from H1 to H3 takes the direct link.",
+  diagnostics: [
+    { device: "H1", shell: "traceroute -n 192.168.3.10", look: "The packets go through S2 (10.0.12.2). The direct way has one hop less.", shows: /10\.0\.12\.2/ },
+    { device: "S1", klish: "show ip bgp neighbors 10.0.13.2", look: "Is the session established? Read the line 'Last reset'. It says what S3 did not like.", shows: /BGP state = (?!Established)[\s\S]*Bad Peer AS/ },
+    { device: "S3", klish: "show ip bgp summary", look: "The column AS: which AS does S3 expect from 10.0.13.1?", shows: /10\.0\.13\.1 +4 +65011/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 with `sudo tcpdump -i Ethernet1 -nn -v port 179`: the TCP connection opens, both sides send OPEN, then one side sends a NOTIFICATION and closes it. This repeats.",
+  rootCause: "S3 is configured with remote-as 65011 for its neighbour 10.0.13.1. S1 is in AS 65001.",
   solution: [{ device: "S3", klish: ["configure terminal", "router bgp 65003", "neighbor 10.0.13.1", "remote-as 65001", "end"], waitMs: 5000 }],
   explanation:
-    "S3 had `remote-as 65011` for neighbor 10.0.13.1, but S1 announces My AS 65001 in its OPEN. A BGP speaker must reject an OPEN whose AS differs from the configured remote-as with NOTIFICATION 2/2 Bad Peer AS (RFC 4271 §6.2), so the session flapped between Active and Idle and S1 only had the path through AS 65002. Correcting remote-as on S3 lets the OPENs match and the shorter AS_PATH 65003 wins again.",
+    "Each side says its own AS number in the OPEN message. If it is not the configured one, the other side must refuse the session with 'Bad Peer AS' (RFC 4271). S1 then used the longer way through AS 65002. With the right number the session comes up, and the shorter AS path wins again.",
 });
 
 registerMission({
@@ -123,7 +135,16 @@ registerMission({
       check: (c) => c.ping("H1", "192.168.3.10"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "All BGP sessions are established, every switch has a route to 192.168.3.0/24, and H1 reaches H3.",
+  diagnostics: [
+    { device: "S1", klish: "show ip bgp summary", look: "The sessions are up. The last numbers show how many networks came from each neighbour.", shows: /10\.0\.13\.2 .* 0 +1 N\/A/ },
+    { device: "S1", klish: "show ip bgp", look: "Is the network of H3 in the table?", shows: /Displayed 1 routes/ },
+    { device: "S3", klish: "show ip bgp", look: "A network that S3 announces itself has the next hop 0.0.0.0.", shows: /Displayed 1 routes/ },
+  ],
+  traceHint: "The echo request ends at the first switch: 'S1: no route to 192.168.3.10', and S1 sends an ICMP error to H1.",
+  rootCause: "S3 no longer has the line `network 192.168.3.0/24` in its BGP configuration.",
   solution: [{ device: "S3", klish: ["configure terminal", "router bgp 65003", "address-family ipv4 unicast", "network 192.168.3.0/24", "end"], waitMs: 3000 }],
   explanation:
-    "S3's `network 192.168.3.0/24` statement had been removed, so S3 no longer originated its host subnet: sessions stayed Established but carried no route for it. BGP advertises only prefixes injected by `network` (when a matching route exists in the RIB) or by redistribution; restoring the statement makes S3 send an UPDATE and both S1 and S2 install the route again.",
+    "An established session only means that the two routers talk. BGP announces a network only if it is told to, with `network` or `redistribute`. With the line back in place, S3 sends an UPDATE, and S1 and S2 install the route.",
 });

@@ -56,7 +56,11 @@ registerModal({
     }
 
     if (head === "ip" && args[0]?.toLowerCase() === "address") {
-      if (!args[1]) return { output: [err("% IP address required.")] };
+      if (!args[1]) {
+        if (!isNo) return { output: [err("% IP address required.")] };
+        const all = ctx.device.interfaces.find((i) => i.name === name)?.ipv4 ?? [];
+        return { output: [...all].flatMap((a) => delegate(`config interface ip del ${name} ${a.address}/${a.prefix}`)) };
+      }
       return { output: delegate(`config interface ip ${isNo ? "del" : "add"} ${name} ${args[1]}`) };
     }
 

@@ -52,6 +52,10 @@
  *   5. PFC: the queue is solved once more as if lossy; where it WOULD drop, the
  *      switch pauses the flow's ingress link at that priority:
  *      frames/s = 2 * pausedFraction * linkBps / (65535 quanta * 512 bit).
+ *      A neighbour can also pause a lossless queue of the switch (frames it sends, ./pfc.ts):
+ *      the queue then sends only in the rest of the time, holds XOFF bytes, and a queue that
+ *      is stopped completely pauses its senders too. The PFC watchdog (./pfcwd.ts) ends that:
+ *      action drop = the queue drops everything, forward = it ignores the pause.
  *   6. Delivered/dropped packets update per-queue counters (features["qos-queues"]),
  *      PFC counters (features["qos-pfc"]), InterfaceStats tx/rx/txDropped on every
  *      hop (so port counters show utilisation) and drop counters (recordDrop
@@ -74,7 +78,8 @@ import { sflowSampleFlow } from "../sflow/agent";
 import { SimContext } from "../engine/context";
 import { NetInterface } from "../models/interface";
 import type { QosState } from "../commands/sonic/qos";
-import type { PfcState } from "../commands/sonic/qospfc";
+import { GEN_KEY, PAUSE_KEY, losslessOf, pause, pausedFraction } from "./pfc";
+import { PFCWD_KEY, pfcwdAction } from "./pfcwd";
 
 export const TICK_MS = 100;
 export const TRACE_MS = 2000;
@@ -150,6 +155,10 @@ export interface QueueCounter {
 export type QueueCounters = Record<string, QueueCounter[]>;
 /** features["qos-pfc"]: port -> pause frames per priority. */
 export type PfcCounters = Record<string, { rx: number[]; tx: number[] }>;
+
+/** Packets a switch port received per traffic class (the ingress priority groups): port -> TC 0..7. */
+export type PgCounters = Record<string, number[]>;
+export const PG_KEY = "_qos-pg";
 
 // ---------------------------------------------------------------- framing
 
@@ -233,7 +242,10 @@ function vxlanInner(f: Frame): Frame | undefined {
 export function traceFlowPath(state: NetworkState, srcId: string, dstIp: string, probe?: FlowProbe): FlowHop[] | null {
   const dst = deviceOwningIp(state, dstIp);
   if (!dst || dst.id === srcId) return null;
-  const sim = new Simulation(structuredClone(state), { wallBase: 0 });
+  const copy = structuredClone(state);
+  // A paused queue keeps its path: the probe is not stopped by PFC.
+  for (const d of Object.values(copy.devices)) for (const k of [PAUSE_KEY, PFCWD_KEY, GEN_KEY]) delete d.config.features?.[k];
+  const sim = new Simulation(copy, { wallBase: 0 });
   sim.runPing(srcId, dstIp, { count: 1 });
   let from = 0;
   let isProbe = (f: Frame) => f.icmp?.type === "echo-request" && f.ipv4?.dstIp === dstIp;
@@ -287,6 +299,10 @@ interface PortCfg {
   wred?: { min: number; max: number; maxp: number };
   lossless: Set<number>;
   qos: boolean; // SONiC switch port with 8 queues
+  /** Part of the time a queue may not send (0..1). */
+  paused: number[];
+  /** Queues whose traffic the PFC watchdog drops. */
+  dropped: Set<number>;
 }
 
 function linkCap(state: NetworkState, h: FlowHop): number {
@@ -304,7 +320,7 @@ function linkCap(state: NetworkState, h: FlowHop): number {
 function portCfg(state: NetworkState, h: FlowHop): PortCfg {
   const dev = state.devices[h.dev];
   const cap = linkCap(state, h);
-  if (!isSwitch(dev.type)) return { cap, sched: DEFAULT_DWRR_WEIGHTS.map(() => ({ strict: false, weight: 1 })), lossless: new Set(), qos: false };
+  if (!isSwitch(dev.type)) return { cap, sched: DEFAULT_DWRR_WEIGHTS.map(() => ({ strict: false, weight: 1 })), lossless: new Set(), qos: false, paused: [], dropped: new Set() };
   const qs = peekFeatureState<QosState>(dev, "qos");
   const b = qs?.interfaces[h.outIf];
   const policy = b?.schedulerPolicy ? qs?.schedulers.find((p) => p.name === b.schedulerPolicy) : undefined;
@@ -315,9 +331,17 @@ function portCfg(state: NetworkState, h: FlowHop): PortCfg {
   const wp = b?.wredPolicy ? qs?.wredPolicies.find((p) => p.name === b.wredPolicy) : undefined;
   const green = wp?.colors.find((c) => c.color === "green");
   const wred = green ? { min: green.min * 1024, max: green.max * 1024, maxp: green.prob / 100 } : undefined;
-  const pfc = peekFeatureState<PfcState>(dev, "pfc")?.interfaces[h.outIf]?.priorities ?? [];
-  return { cap, sched, wred, lossless: new Set(pfc), qos: true };
+  const act = (q: number) => pfcwdAction(dev, h.outIf, q);
+  const obeys = losslessOf(dev, h.outIf).filter((q) => act(q) !== "drop" && act(q) !== "forward");
+  const paused = sched.map((_, q) => (act(q) === "drop" ? 1 : obeys.includes(q) ? pausedFraction(dev, h.outIf, q) : 0));
+  return { cap, sched, wred, lossless: new Set(obeys), qos: true, paused, dropped: new Set(sched.map((_, q) => q).filter((q) => act(q) === "drop")) };
 }
+
+/** What the queues can ask of the scheduler: a paused queue sends only in the time left to it. */
+const demands = (cfg: PortCfg, byQ: { d: number }[][]) => byQ.map((l, q) => {
+  const sum = l.reduce((s, e) => s + e.d, 0);
+  return cfg.paused[q] ? Math.min(sum, cfg.cap * (1 - cfg.paused[q])) : sum;
+});
 
 /** DSCP -> TC (ingress port map) -> queue (egress port map) on a switch hop. */
 export function classify(dev: Device, inIf: string | undefined, outIf: string, dscp: number): { tc: number; queue: number } {
@@ -404,6 +428,8 @@ export interface PauseResult {
   peerIf: string;
   prio: number;
   fps: number;
+  /** The upstream queue may not send at all. */
+  stopped: boolean;
 }
 
 export interface ModelResult {
@@ -466,7 +492,7 @@ function solve(state: NetworkState, flows: QosFlow[], pfc: boolean, cfgCache: Ma
         nO[i][k] = d;
         byQ[info[i][k].queue].push({ i, k, d });
       }
-      const served = schedule(cfg.cap, byQ.map((l) => l.reduce((s, e) => s + e.d, 0)), cfg.sched);
+      const served = schedule(cfg.cap, demands(cfg, byQ), cfg.sched);
       byQ.forEach((l, q) => {
         const share = fairShare(served[q], l.map((e) => e.d));
         l.forEach((e, n) => (nA[e.i][e.k] = Math.min(e.d, share[n])));
@@ -482,7 +508,7 @@ function solve(state: NetworkState, flows: QosFlow[], pfc: boolean, cfgCache: Ma
     const cfg = cfgCache.get(key)!;
     const byQ: { i: number; d: number }[][] = Array.from({ length: 8 }, () => []);
     for (const e of ports.get(key)!) byQ[info[e.i][e.k].queue].push({ i: e.i, d: e.i === i && e.k === k ? Infinity : O[e.i][e.k] });
-    const served = schedule(cfg.cap, byQ.map((l) => l.reduce((s, e) => s + e.d, 0)), cfg.sched);
+    const served = schedule(cfg.cap, demands(cfg, byQ), cfg.sched);
     const l = byQ[info[i][k].queue];
     return fairShare(served[info[i][k].queue], l.map((e) => e.d))[l.findIndex((e) => e.i === i && e.d === Infinity)];
   };
@@ -565,7 +591,12 @@ export function computeRates(state: NetworkState, flows: QosFlow[]): ModelResult
     p.queues.forEach((q, n) => {
       const mk = `${key}|${n}`;
       const ld = lossyDrop.get(mk);
-      if (ld && ld.drop > 0) {
+      if (cfg.dropped.has(n)) {
+        q.occ = 0; // zero buffer
+      } else if (cfg.paused[n] === 1 && maxFrame.has(mk)) {
+        q.pausedFrac = 1;
+        q.occ = QUEUE_LIMIT_BYTES; // what the senders had on the way waits
+      } else if (ld && ld.drop > 0) {
         q.pausedFrac = Math.min(1, ld.drop / Math.max(ld.offered, EPS));
         q.occ = QUEUE_LIMIT_BYTES; // held at XOFF
       } else if (q.drop > 0) {
@@ -594,7 +625,7 @@ export function computeRates(state: NetworkState, flows: QosFlow[]): ModelResult
       seen.add(id);
       const up = f.hops[k - 1];
       const capIn = linkCap(state, up);
-      res.pauses.push({ dev: h.dev, ifName: h.inIf, peerDev: up.dev, peerIf: up.outIf, prio: inf.queue, fps: (2 * q.pausedFrac * capIn) / PAUSE_QUANTA_BITS });
+      res.pauses.push({ dev: h.dev, ifName: h.inIf, peerDev: up.dev, peerIf: up.outIf, prio: inf.queue, stopped: q.pausedFrac === 1, fps: (2 * q.pausedFrac * capIn) / PAUSE_QUANTA_BITS });
     });
   });
   return res;
@@ -677,6 +708,11 @@ export function accountTick(ctx: SimContext, nowMs: number): boolean {
       if (pin) {
         pin.statistics.rxFrames += n;
         pin.statistics.rxBytes += n * f.frameBytes;
+        const next = f.hops[k + 1];
+        if (isSwitch(peer.type) && next) {
+          const pg = (featureState<PgCounters>(peer, PG_KEY, () => ({}))[pin.name] ??= Array(8).fill(0));
+          pg[classify(peer, pin.name, next.outIf, f.dscp).tc] += n;
+        }
         if (isSwitch(peer.type)) sample(ctx, f, h, peer, pin, "rx", n);
       }
       if (isSwitch(dev.type)) {
@@ -707,6 +743,7 @@ export function accountTick(ctx: SimContext, nowMs: number): boolean {
     pfcPort(state.devices[pz.dev], pz.ifName).tx[pz.prio] += pz.fps * dtTick;
     const peer = state.devices[pz.peerDev];
     if (peer) pfcPort(peer, pz.peerIf).rx[pz.prio] += pz.fps * dtTick;
+    if (peer && isSwitch(peer.type) && pz.stopped) pause(peer, pz.peerIf, pz.prio, 1, dtTick * 1000, nowMs);
   }
 
   // Retire finished flows.

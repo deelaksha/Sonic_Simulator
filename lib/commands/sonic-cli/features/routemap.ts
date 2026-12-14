@@ -21,6 +21,7 @@
 import { err } from "../../types";
 import { registerModal } from "../registry";
 import { subViewFrame } from "../../../sonic/grammar";
+import { parseCommunity } from "../../../protocols/bgp-policy";
 
 // configure-view: `route-map <name> permit|deny <seq>` — create the statement,
 // then drop into the route-map sub-view. Also `no route-map <name> [permit|deny <seq>]`.
@@ -51,6 +52,13 @@ registerModal({
   },
 });
 
+/** Values the Click command takes as they are: communities, and nothing after the next hop. */
+function validSet(a: string[]): boolean {
+  if (a[0] === "community") return a.slice(1).every((c) => c === "none" || c === "additive" || parseCommunity(c) !== null);
+  if (a[1] === "next-hop") return a.length <= (/^(global|prefer-global)$/.test(a[2] ?? "") ? 4 : 3);
+  return true;
+}
+
 // configure-route-map-view: match / set clauses (and their `no` deletions).
 registerModal({
   id: "routemap",
@@ -61,6 +69,7 @@ registerModal({
     if (!name || !action || !seq) return { output: [err("% route-map context missing.")] };
     const prefix = `config route-map ${name} ${action} ${seq}`;
     const clause = args.join(" ").trim();
+    if (head === "set" && !isNo && !validSet(args.map((a) => a.toLowerCase()))) return null;
     if (!clause) return { output: [err(`% '${head}' clause required.`)] };
     return { output: delegate(`${prefix} ${isNo ? "no " : ""}${head} ${clause}`) };
   },

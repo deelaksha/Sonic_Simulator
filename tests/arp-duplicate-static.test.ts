@@ -59,7 +59,7 @@ describe("static ARP on the switch", () => {
     const rows = (db: "APPL_DB" | "ASIC_DB", table: string) => Object.entries(projectTables(byName("SW1"), db)[table] ?? {}).filter(([k]) => k.includes(IP));
     return {
       kernel: run("SW1", "show ip arp").includes(IP),
-      appl: rows("APPL_DB", "NEIGH_TABLE").map(([, v]) => v.neigh.toUpperCase()),
+      appl: rows("APPL_DB", "NEIGH_TABLE").map(([, v]) => String(v.neigh).toUpperCase()),
       asic: rows("ASIC_DB", "ASIC_STATE").filter(([k]) => k.startsWith("SAI_OBJECT_TYPE_NEIGHBOR_ENTRY")).length,
     };
   };

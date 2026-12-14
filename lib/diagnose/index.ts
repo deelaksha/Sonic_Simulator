@@ -17,6 +17,7 @@ import { execute, CommandContext } from "../commands";
 import { runSonicCli } from "../commands/sonic-cli";
 import { cpRunningLines } from "../commands/sonic-cli/config-plane";
 import { isGrammarLoaded, isKnownCommand } from "../sonic/grammar";
+import { deviceOfTerminal } from "../store/terminal-id";
 import { bgpVrfNames, getBgpConfig } from "../protocols/bgp";
 import { peekBgpRuntime } from "../protocols/bgp-daemon";
 import { areaType as ospfAreaType, ospfConfig, ospfConfiguredVrfs, ospfInterfaces } from "../protocols/ospf-config";
@@ -90,7 +91,7 @@ const PROMPT = /^(\S*[#$>])\s*(.*)$/;
 function readCommands(lab: LabInput): CommandRecord[] {
   const out: CommandRecord[] = [];
   for (const [id, lines] of Object.entries(lab.terminals ?? {})) {
-    const device = lab.network.devices[id]?.name;
+    const device = lab.network.devices[deviceOfTerminal(id)]?.name;
     if (!device) continue;
     const mine: CommandRecord[] = [];
     for (const l of lines) {
@@ -314,10 +315,10 @@ function bgpFindings(net: NetworkState): Finding[] {
         else if (path) add("configuration", `${d.name} cannot reach ${nb.peer}: ${path.title}. ${path.why}`, path.fix);
         else if (!peer) add("configuration", `No device in the topology has the address ${nb.peer}.`, "Correct the neighbor address.");
         else if (!pCfg?.localAs) add("configuration", `${peer.name} has no BGP configured${pVrf === "default" ? "" : ` in VRF ${pVrf}`}.`, `Configure router bgp on ${peer.name}.`);
-        else if (!nb.remoteAs) add("configuration", "The neighbor has no remote-as.", `On ${d.name}: neighbor ${nb.peer} → remote-as ${pCfg.localAs}`);
-        else if (nb.remoteAs !== pCfg.localAs) add("configuration", `${d.name} expects AS ${nb.remoteAs}, but ${peer.name} is AS ${pCfg.localAs}.`, `On ${d.name}: neighbor ${nb.peer} → remote-as ${pCfg.localAs}`);
+        else if (nb.remoteAs === undefined) add("configuration", "The neighbor has no remote-as.", `On ${d.name}: neighbor ${nb.peer} → remote-as ${pCfg.localAs}`);
+        else if (nb.asType === "external" ? pCfg.localAs === cfg.localAs : nb.remoteAs !== pCfg.localAs) add("configuration", `${d.name} expects AS ${nb.asType ?? nb.remoteAs}, but ${peer.name} is AS ${pCfg.localAs}.`, `On ${d.name}: neighbor ${nb.peer} → remote-as ${pCfg.localAs}`);
         else if (!reverse) add("configuration", `${peer.name} has no neighbor statement for any address of ${d.name}.`, `Add ${d.name} as a neighbor (remote-as ${cfg.localAs}) on ${peer.name}. With Loopback peering, also set update-source.`);
-        else if (reverse.remoteAs !== cfg.localAs) add("configuration", `${peer.name} expects AS ${reverse.remoteAs ?? "(none)"} from ${d.name}, which is AS ${cfg.localAs}.`, `On ${peer.name}: neighbor ${reverse.peer} → remote-as ${cfg.localAs}`);
+        else if (reverse.asType === "external" ? pCfg.localAs === cfg.localAs : reverse.remoteAs !== cfg.localAs) add("configuration", `${peer.name} expects AS ${reverse.asType ?? reverse.remoteAs ?? "(none)"} from ${d.name}, which is AS ${cfg.localAs}.`, `On ${peer.name}: neighbor ${reverse.peer} → remote-as ${cfg.localAs}`);
         else add("unclear", "Addresses, AS numbers and the path look right on both sides. The session may still be coming up (connect retry is 30 s), or update-source / ebgp-multihop / an ACL on TCP 179 is wrong.", "Wait a minute and check `show bgp ipv4 unicast summary`. If nothing changes, this may be a simulator problem.");
       }
     }

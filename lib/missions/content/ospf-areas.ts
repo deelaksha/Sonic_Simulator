@@ -5,6 +5,9 @@
 import { registerMission } from "../registry";
 import { CheckCtx } from "../check";
 
+const TOPOLOGY =
+  "H1 - S1 - area 1 (stub) - S2 - area 0 - S3 - area 2 (NSSA) - S4 - EXT 198.51.100.10. S3 Ethernet1 10.2.34.1 - S4 Ethernet0 10.2.34.2.";
+
 const hasNeighbor = (c: CheckCtx, sw: string, rid: string) => new RegExp(`^${rid.replace(/\./g, "\\.")}\\s+\\d+\\s+Full/`, "m").test(c.shell(sw, "show ip ospf neighbor"));
 const ospfDefault = (c: CheckCtx) => c.route("S1", "0.0.0.0/0")?.type === "ospf";
 const area1Stub = (c: CheckCtx, sw: string) => /Area ID: 0\.0\.0\.1 \(Stub\)/.test(c.shell(sw, "show ip ospf"));
@@ -93,9 +96,17 @@ registerMission({
       check: (c) => area1Stub(c, "S1") && area1Stub(c, "S2"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S1 and S2 are OSPF neighbours in area 1, a stub area, and H1 reaches the rest of the network.",
+  diagnostics: [
+    { device: "S1", klish: "show ip ospf neighbor", look: "The neighbour S2 is missing, although the link is up.", shows: /No OSPF neighbors found/ },
+    { device: "S1", klish: "show ip ospf", look: "How is area 0.0.0.1 described? Compare with the same command on S2.", shows: /Area ID: 0\.0\.0\.1\s*\n/ },
+  ],
+  traceHint: "Capture in the Linux shell of S1 with `sudo tcpdump -i Ethernet0 -nn -v`. Compare the line Options in the Hello packets: S1 sends [External] and S2 sends [none].",
+  rootCause: "On S1 area 1 is not a stub area. The line `area 1 stub` is missing.",
   solution: [{ device: "S1", klish: ["configure terminal", "router ospf", "area 1 stub", "end"], waitMs: 15000 }],
   explanation:
-    "S1 had lost `area 1 stub`, so its Hellos set the E-bit (external routing capable) while S2's, in a stub area, cleared it. RFC 2328 §10.5 requires the E-bit of a received Hello to match the receiving area's configuration, otherwise the Hello is dropped — neither router ever saw the other and the adjacency stayed down without any error on the link. Configuring the area as stub on S1 makes the options match; the adjacency comes up and S2's default summary gives S1 its way out.",
+    "Every Hello packet says if the area takes external routes (the E-bit). A router ignores a Hello with another value (RFC 2328), and it writes no error on the link. When both ends say stub, they become neighbours, and S2 sends S1 a default route for everything outside.",
 });
 
 registerMission({
@@ -131,9 +142,17 @@ registerMission({
       check: (c) => c.ping("H1", "198.51.100.10"),
     },
   ],
+  topology: TOPOLOGY,
+  expected: "S3 and S4 are OSPF neighbours in area 2, and everybody reaches EXT (198.51.100.10).",
+  diagnostics: [
+    { device: "S3", klish: "show ip ospf neighbor", look: "Only S2 is there. S4 (4.4.4.4) is missing.", shows: /^(?![\s\S]*4\.4\.4\.4)[\s\S]*2\.2\.2\.2/ },
+    { device: "S3", klish: "show ip ospf interface Ethernet1", look: "In which area is the link to S4? Compare with Ethernet0 on S4.", shows: /10\.2\.34\.1\/30.*Area 0\.0\.0\.0/ },
+  ],
+  traceHint: "Capture in the Linux shell of S3 with `sudo tcpdump -i Ethernet1 -nn -v`. The Hello packets of the two ends carry different areas: S4 sends Area 0.0.0.2.",
+  rootCause: "S3 has its link to S4 in area 0. S4 has it in area 2.",
   solution: [
     { device: "S3", klish: ["configure terminal", "router ospf", "no network 10.2.34.0/30 area 0", "network 10.2.34.0/30 area 2", "end"], waitMs: 15000 },
   ],
   explanation:
-    "S3's network statement put its link to S4 into area 0, while S4 runs it in area 2. Every OSPF packet carries its Area ID, and a router discards packets whose area does not match the receiving interface's area (RFC 2328 §8.2), so no adjacency formed and S4's type-7 external for 198.51.100.0/24 never reached S3 for translation. Moving the network back to area 2 restores the adjacency, S3 translates the type-7 into a type-5 and the rest of the domain learns the external route again.",
+    "Both ends of a link must be in the same area. A router drops OSPF packets that carry another area (RFC 2328). S4 announces the external network only inside area 2, and S3 must pass it on to the other areas. Without the neighbour S4 nobody learned the route.",
 });

@@ -107,11 +107,11 @@ export function CapturePanel() {
           {captures.length ? undefined : "Send something, for example with ping. Every frame on every port is recorded here."}
         </Empty>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto" tabIndex={0} role="region" aria-label="Captured frames">
           <table className="w-full whitespace-nowrap text-left font-mono text-[11px] text-fg2">
             <thead className="sticky top-0 bg-panel font-sans text-muted">
               <tr>
-                {["Time", "Device", "Port", "", "Size", "Frame", "Seen by"].map((h, i) => (
+                {["Time", "Device", "Port", "Way", "Size", "Frame", "Seen by"].map((h, i) => (
                   <th key={i} className="px-2 py-1 font-normal">
                     {h}
                   </th>

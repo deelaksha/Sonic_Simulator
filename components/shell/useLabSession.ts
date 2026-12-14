@@ -45,7 +45,8 @@ export function useLabSession() {
       const store = useLabStore.getState;
       const hasLab = () => Object.keys(store().network.devices).length > 0;
       if (hasLab()) return setLoading(false); // back from another page of the app
-      const { id: asked, deviceId: view } = parseLabHash(location.hash);
+      const { id: asked, deviceId: view, bad } = parseLabHash(location.hash);
+      if (bad) setProblem({ text: "This link does not name a lab. Perhaps a part of it is missing. You see the lab you had open last, or the sample." });
       const wanted = asked ?? getAppStorage().getItem("sonic_simulator_active_session_id");
       if (wanted) {
         useLabStore.setState({ currentSessionId: wanted }); // joins the other tabs of this lab

@@ -46,6 +46,9 @@ export type DropReason =
   | "MACSEC_NO_SA"
   | "MACSEC_REPLAY"
   | "MACSEC_ICV"
+  /** SRv6: a SID of this switch cannot use the packet, or no way to the first SID. */
+  | "SRV6_SID"
+  | "SRV6_ENCAP"
   | "OTHER";
 
 /** Per-interface drop counters: { [ifaceName]: { [reason]: count } }. */
@@ -62,10 +65,13 @@ const RULES: [RegExp, DropReason | null][] = [
   [/MACsec: no receive SA/, "MACSEC_NO_SA"],
   [/MACsec: replayed/, "MACSEC_REPLAY"],
   [/MACsec: ICV check failed/, "MACSEC_ICV"],
+  [/SRv6 SID .* dropped$/, "SRV6_SID"],
+  [/could not forward to .* \(srv6\)/, "SRV6_ENCAP"],
   [/STP port in BLOCKING/i, "INGRESS_STP_FILTER"],
   [/not allowed on trunk/i, "INGRESS_VLAN_FILTER"],
   [/tagged frame arrived on access port/i, "VLAN_TAG_NOT_ALLOWED"],
   [/known on ingress port/i, "L2_LOOPBACK_FILTER"],
+  [/dropped on egress by (a queue paused by PFC|the PFC watchdog)/, "EGRESS_QUEUE"],
   [/dropped on egress by/i, "ACL_EGRESS_PORT"],
   // storm-control policer / DHCP snooping hooks (lib/protocols/storm-control.ts, dhcp-snooping.ts)
   [/dropped on ingress by storm-control/i, "STORM_CONTROL"],

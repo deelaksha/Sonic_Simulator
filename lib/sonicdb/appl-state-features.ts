@@ -24,6 +24,7 @@ import { snoopGroups, mrouterPorts } from "../protocols/igmp-snooping";
 import { cpList } from "../commands/sonic-cli/config-plane";
 import { Tables, put, Row } from "./schema";
 import { projectMacsecAppl, projectMacsecState } from "./macsec-db";
+import { projectSrv6Appl } from "./srv6-db";
 
 const PROTO_KEY: Record<string, string> = { tcp: "TCP", udp: "UDP" };
 
@@ -35,6 +36,7 @@ function natRow(t: Tables, proto: string, ip: string, port: string, tIp: string,
 
 export function projectFeatureAppl(d: Device, t: Tables): void {
   projectMacsecAppl(d, t);
+  projectSrv6Appl(d, t);
   if (natEnabled(d)) {
     for (const s of cpList(d, "nat", "statics")) {
       // static basic/napt: "dnat" (default) maps global → local; "snat" swaps the roles

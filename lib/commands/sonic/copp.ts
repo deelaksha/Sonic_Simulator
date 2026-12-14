@@ -71,6 +71,14 @@ function parseUint(tok: string | undefined): number | null {
   return Number(tok);
 }
 
+const FIELD = { cir: "cir", cbs: "cbs", "trap-queue": "trapQueue", "trap-priority": "trapPriority" } as const;
+
+/** KLISH `no police [cir] [cbs]` / `no set trap-queue|trap-priority`: back to the group's default. */
+export function clearCoppFields(ctx: CommandContext, name: string, fields: string[]): void {
+  const g = state(ctx).actions.find((a) => a.name === name);
+  if (g) for (const f of fields) delete g[FIELD[f as keyof typeof FIELD]];
+}
+
 const config: SonicCmd[] = [
   {
     path: ["copp", "action", "add"],

@@ -103,8 +103,8 @@ function pam(ctx: SimContext, d: Device, user: string, password: string, rhost: 
     radius: user === "root" ? [local] : radius,
   };
   // Any other list has no branch in the template: pam_unix alone.
-  for (const module of stacks[(aaa?.loginMethods ?? []).join(",")] ?? [local]) {
-    const v = module();
+  for (const pamModule of stacks[(aaa?.loginMethods ?? []).join(",")] ?? [local]) {
+    const v = pamModule();
     if (v === "pass") return true;
     if (v === "fail" && !aaa?.failthrough) return false; // auth_err=die
   }

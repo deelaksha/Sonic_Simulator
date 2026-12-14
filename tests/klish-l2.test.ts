@@ -63,7 +63,10 @@ describe("show interface … (lacp lab)", () => {
     expect(o).toMatch(/Hardware is Eth, address is [0-9a-f:]{17}/);
     expect(o).toContain("LineSpeed 25G, Auto-negotiation off");
     const pkts = byName("S1").interfaces.find((i) => i.name === "Ethernet0")!.statistics.rxFrames;
-    expect(o).toContain(`        ${pkts} packets,`);
+    // The shown value is the last poll, at most one second old.
+    const shown = Number(/ {8}(\d+) packets,/.exec(o)![1]);
+    expect(shown).toBeGreaterThan(0);
+    expect(pkts - shown).toBeLessThanOrEqual(2);
     expect(cli("S1", "show interface Ethernet0")).toBe(o);
     expect(cli("S1", "show interface Ethernet 0-1")).toContain("Ethernet1 is up, line protocol is up");
     expect(cli("S1", "show interface Ethernet 99")).toBe("% Error: Interface Ethernet99 not found");

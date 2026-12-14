@@ -18,6 +18,7 @@
  *       `clear ip arp`, ipv4.xml:205-212).
  */
 import { clearMacsec } from "./macsec";
+import { clearSrv6Counters } from "./srv6";
 import { CommandContext, CommandHandler, CommandResult, OutputLine, line, err, muted } from "../types";
 import { SonicCmd, SonicFeatureModule, positional } from "./types";
 import { ArpEntry, Device } from "../../models/device";
@@ -216,6 +217,7 @@ export const sonicClearCommand: CommandHandler = {
     "  sonic-clear dropcounters          Clear drop counters",
     "  sonic-clear fdb all               Clear All FDB entries",
     "  sonic-clear macsec                Clear MACsec counts",
+    "  sonic-clear srv6counters          Clear SRv6 counters",
   ],
   run(args, ctx): CommandResult {
     const rest = args[0] === "ip" ? args.slice(1) : args;
@@ -226,6 +228,7 @@ export const sonicClearCommand: CommandHandler = {
       return { output: [line("Cleared counters")] };
     }
     if (args[0] === "dropcounters") return { output: clearDropcounters(ctx.device) };
+    if (args[0] === "srv6counters") return { output: clearSrv6Counters(ctx) };
     if (args[0] === "macsec") return { output: clearMacsec(args.slice(1), ctx) };
     if (args[0] === "fdb" && args[1] === "all") return { output: sonicClearFdbAll(ctx.device) };
     return { output: [err(`Error: No such command "${args[0] ?? ""}".`)] };

@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import Link from "next/link";
 import { Cpu } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
@@ -15,6 +15,13 @@ export function MissionsPanel() {
   const mission = useLabStore((s) => s.mission);
   return mission ? <ActiveMission /> : <MissionList />;
 }
+
+/** Commands in the texts are between backticks. */
+const Text = ({ children }: { children: string }) => (
+  <>
+    {children.split(/`([^`]+)`/).map((t, i) => (i % 2 ? <code key={i} className="rounded bg-panel-3 px-1 font-mono text-[10.5px] text-fg">{t}</code> : <Fragment key={i}>{t}</Fragment>))}
+  </>
+);
 
 const labLabel = (labId: string) => SONIC_FEATURES.find((f) => f.id === labId)?.label ?? labId;
 
@@ -85,6 +92,18 @@ function MissionList() {
   );
 }
 
+const Why = ({ m }: { m: Mission }) => (
+  <>
+    {m.rootCause && (
+      <p className="mb-1">
+        <b className="font-semibold text-fg">Cause: </b>
+        <Text>{m.rootCause}</Text>
+      </p>
+    )}
+    <Text>{m.explanation}</Text>
+  </>
+);
+
 function ActiveMission() {
   const active = useLabStore((s) => s.mission)!;
   const revealHint = useLabStore((s) => s.revealHint);
@@ -107,8 +126,28 @@ function ActiveMission() {
       <div className="text-[13px] font-semibold text-fg">{m.title}</div>
       <div className={`rounded-md border p-2 text-[11.5px] leading-relaxed ${m.kind === "troubleshoot" ? "border-amber-500/30 bg-amber-500/5 text-amber-100" : "border-edge bg-panel-2 text-fg2"}`}>
         {m.kind === "troubleshoot" && <div className="mb-1 text-[11px] font-semibold text-amber-300">Ticket</div>}
-        {m.summary}
+        <Text>{m.summary}</Text>
       </div>
+      {(m.topology || m.expected) && (
+        <dl className="space-y-1.5 text-[11.5px] leading-relaxed text-fg2">
+          {m.topology && (
+            <div>
+              <dt className="text-[11px] font-semibold text-faint">Topology</dt>
+              <dd className="whitespace-pre-line">
+                <Text>{m.topology}</Text>
+              </dd>
+            </div>
+          )}
+          {m.expected && (
+            <div>
+              <dt className="text-[11px] font-semibold text-faint">How it should be</dt>
+              <dd className="whitespace-pre-line">
+                <Text>{m.expected}</Text>
+              </dd>
+            </div>
+          )}
+        </dl>
+      )}
 
       <div>
         <div className="mb-1 flex items-center justify-between text-[11px] font-semibold text-faint">
@@ -130,7 +169,7 @@ function ActiveMission() {
                 </div>
                 {hints.slice(0, shown).map((h, i) => (
                   <div key={i} className="ml-5 mt-1 text-[11px] leading-snug text-muted">
-                    {h}
+                    <Text>{h}</Text>
                   </div>
                 ))}
                 {!ok && shown < hints.length && !active.solvedAtMs && (
@@ -144,18 +183,53 @@ function ActiveMission() {
         </div>
       </div>
 
+      {(m.diagnostics || m.traceHint) && (
+        <details className="rounded-md border border-edge bg-panel-2 p-2 text-[11.5px]">
+          <summary className="cursor-pointer text-accent-2">How to find it</summary>
+          <ol className="mt-1.5 space-y-2">
+            {m.diagnostics?.map((d, i) => (
+              <li key={i}>
+                <div className="font-mono text-[10.5px] text-fg">
+                  <span className="text-muted">
+                    {d.device}
+                    {d.klish ? " (sonic-cli)" : ""}:
+                  </span>{" "}
+                  {d.klish ?? d.shell}
+                </div>
+                <div className="text-[11px] leading-snug text-muted">
+                  <Text>{d.look}</Text>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {m.traceHint && (
+            <p className="mt-2 text-[11px] leading-snug text-muted">
+              <b className="font-semibold text-fg2">In the packet trace: </b>
+              <Text>{m.traceHint}</Text>
+            </p>
+          )}
+        </details>
+      )}
+
       {active.solvedAtMs ? (
         <div className="rounded-md border border-emerald-600/40 bg-emerald-500/5 p-2">
           <div className="text-[12px] font-semibold text-emerald-300">
             {m.kind === "troubleshoot" ? "Fixed" : "Mission complete"} · {mins} min
           </div>
-          <div className="mt-1 whitespace-pre-line text-[11.5px] leading-relaxed text-fg2">{m.explanation}</div>
+          <div className="mt-1 whitespace-pre-line text-[11.5px] leading-relaxed text-fg2">
+            <Why m={m} />
+          </div>
         </div>
       ) : null}
 
       <div>
         {active.solutionShown ? (
           <div className="rounded-md border border-edge bg-panel-2 p-2">
+            {!active.solvedAtMs && m.rootCause && (
+              <div className="mb-2 whitespace-pre-line text-[11.5px] leading-relaxed text-fg2">
+                <Why m={m} />
+              </div>
+            )}
             <div className="mb-1 text-[11px] font-semibold text-faint">Reference solution</div>
             {m.solution.map((s, i) => (
               <div key={i} className="mb-1.5">
@@ -168,7 +242,7 @@ function ActiveMission() {
           </div>
         ) : (
           <button onClick={showSolution} className="text-[11px] text-faint hover:text-fg2 hover:underline">
-            Stuck? Show the reference solution
+            {m.rootCause ? "Stuck? Show the cause and the solution" : "Stuck? Show the reference solution"}
           </button>
         )}
       </div>

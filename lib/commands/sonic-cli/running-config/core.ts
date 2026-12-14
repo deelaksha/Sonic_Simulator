@@ -171,6 +171,7 @@ function ospfBlock(dev: Device, vrf: string, c: OspfConfig): string[] {
   }
   const areas = [...(c.areas ?? [])].sort((a, b) => natCompare(a.id, b.id));
   for (const a of areas) {
+    if (a.auth) out.push(` area ${a.id} authentication${a.auth === "md5" ? " message-digest" : ""}`);
     if (a.type === "stub") out.push(` area ${a.id} stub${a.noSummary ? " no-summary" : ""}`);
     if (a.type === "nssa") out.push(` area ${a.id} nssa${a.noSummary ? " no-summary" : ""}`);
     if (a.defaultCost !== undefined && a.type) out.push(` area ${a.id} default-cost ${a.defaultCost}`);
@@ -191,6 +192,9 @@ function ospfIfLines(dev: Device, name: string): string[] {
     if (!p) continue;
     const out: string[] = [];
     if (p.area) out.push(` ip ospf area ${p.area}`);
+    if (p.auth) out.push(` ip ospf authentication${p.auth === "md5" ? " message-digest" : p.auth === "null" ? " null" : ""}`);
+    if (p.authKey !== undefined) out.push(` ip ospf authentication-key ${p.authKey}`);
+    if (p.md5Key) out.push(` ip ospf message-digest-key ${p.md5Key.id} md5 ${p.md5Key.key}`);
     if (p.network) out.push(` ip ospf network ${p.network}`);
     if (p.cost !== undefined) out.push(` ip ospf cost ${p.cost}`);
     if (p.priority !== undefined) out.push(` ip ospf priority ${p.priority}`);
@@ -377,7 +381,7 @@ function neighborBlock(nb: BgpNeighbor): string[] {
   const out = [" !", ` neighbor ${nb.peer}`];
   if (nb.description) out.push(`  description ${nb.description}`);
   if (nb.ebgpMultihop !== undefined) out.push(nb.ebgpMultihop ? `  ebgp-multihop ${nb.ebgpMultihop}` : "  ebgp-multihop");
-  if (nb.remoteAs !== undefined) out.push(`  remote-as ${nb.remoteAs}`);
+  if (nb.remoteAs !== undefined) out.push(`  remote-as ${nb.asType ?? nb.remoteAs}`);
   if (nb.keepalive !== undefined && nb.holdtime !== undefined) out.push(`  timers ${nb.keepalive} ${nb.holdtime}`);
   if (nb.connectRetry !== undefined) out.push(`  timers connect ${nb.connectRetry}`);
   if (nb.updateSource) out.push(`  update-source ${updateSource(nb.updateSource)}`);

@@ -29,6 +29,7 @@ import { registerModal } from "../registry";
 import { subViewFrame } from "../../../sonic/grammar";
 import { peekFeatureState } from "../../../models/feature-state";
 import type { CoppState } from "../../../protocols/cpu-traps";
+import { clearCoppFields } from "../../sonic/copp";
 
 const POLICY = "copp-system-policy";
 const errorsOnly = (out: OutputLine[]) => out.filter((o) => o.kind === "error");
@@ -68,11 +69,17 @@ registerModal({
   id: "copp-action-view",
   views: ["copp-action-view"],
   keywords: ["set", "police"],
-  run({ head, isNo, args, viewctx, delegate }) {
+  run({ ctx, head, isNo, args, viewctx, delegate }) {
     const name = viewctx ?? "";
-    if (isNo) return { output: [err("% Clearing CoPP action fields is not modelled; delete and re-create the action group")] };
+    const words = args.map((a) => a.toLowerCase());
+    if (isNo) {
+      const known = head === "police" ? ["cir", "cbs"] : ["trap-queue", "trap-priority"];
+      if (words.some((w) => !known.includes(w)) || (head === "set" && words.length !== 1)) return null;
+      clearCoppFields(ctx, name, words.length ? words : known);
+      return { output: [] };
+    }
     if (head === "police") {
-      if (args[0]?.toLowerCase() !== "cir" && args[0]?.toLowerCase() !== "cbs") return { output: [err("% Usage: police cir <n> [cbs <n>]")] };
+      if (words.some((w, i) => i % 2 === 0 && w !== "cir" && w !== "cbs")) return null;
       return { output: errorsOnly(delegate(`config copp action set ${name} police ${args.join(" ").toLowerCase()}`)) };
     }
     const field = args[0]?.toLowerCase();

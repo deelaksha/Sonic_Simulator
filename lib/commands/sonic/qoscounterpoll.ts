@@ -38,7 +38,9 @@ import { CounterpollState, POLL_TYPES, PollType, pollConfig, pollFlex } from "..
 import { tabulate } from "./counters";
 import type { CountersState } from "../../protocols/counters-daemon";
 
-const TYPES: Record<string, (typeof POLL_TYPES)[PollType]> = POLL_TYPES;
+// The srv6 group exists in the Click program only, and is off until it is enabled.
+const { srv6: SRV6, ...KLISH_TYPES } = POLL_TYPES;
+const TYPES: Record<string, (typeof POLL_TYPES)[PollType]> = KLISH_TYPES;
 
 // Exact CLI error strings (qos_counterpoll.txt ERROR-STRING TAXONOMY note).
 const INVALID = '% Error: Invalid input detected at "^" marker.';
@@ -53,7 +55,7 @@ const AMBIGUOUS = "% Error: Ambiguous command.";
 function state(ctx: CommandContext): CounterpollState {
   return featureState<CounterpollState>(ctx.device, "counterpoll", () => {
     const types: CounterpollState["types"] = {};
-    for (const [t, meta] of Object.entries(TYPES)) types[t] = { enabled: true, intervalMs: meta.default };
+    for (const t of Object.keys(TYPES)) types[t] = { enabled: true };
     return { types };
   });
 }
@@ -66,13 +68,13 @@ const config: SonicCmd[] = [
       const pos = positional(args);
       const type = pos[0];
       if (!type) return { output: [err(AMBIGUOUS)] }; // `config counterpoll` (truncated)
-      const meta = TYPES[type];
+      const meta = type === "srv6" ? SRV6 : TYPES[type];
       if (!meta) return { output: [err(INVALID)] }; // unknown type (TC-30)
       const verb = pos[1];
       if (!verb) return { output: [err(AMBIGUOUS)] }; // verb omitted (TC-38)
 
       const st = state(ctx);
-      const entry = st.types[type] ?? (st.types[type] = { enabled: true, intervalMs: meta.default });
+      const entry = st.types[type] ?? (st.types[type] = { enabled: type !== "srv6" });
 
       if (verb === "enable" || verb === "disable") {
         if (pos.length > 2) return { output: [err(INVALID)] }; // trailing garbage (TC-39)
@@ -80,6 +82,11 @@ const config: SonicCmd[] = [
           // The values stay what the last poll read.
           const st = featureState<CountersState>(ctx.device, "counters", () => ({ lastPollMs: 0, ports: {}, history: [] }));
           pollFlex(ctx.device, (st.db ??= {}), Date.now(), type as PollType);
+          if (type === "srv6") {
+            // orchagent deletes the SID counters from the chip.
+            delete st.db.srv6;
+            delete ctx.device.config.features!["srv6-rt"];
+          }
         }
         entry.enabled = verb === "enable"; // independent of interval (TC-34)
         return { output: [muted(`counterpoll ${type} ${verb}`)] };
@@ -136,7 +143,7 @@ export const counterpollCommand: CommandHandler = {
     "",
     "Usage:",
     "  counterpoll show",
-    `  counterpoll ${Object.keys(TYPES).join("|")} enable|disable`,
+    `  counterpoll ${Object.keys(POLL_TYPES).join("|")} enable|disable`,
     "  counterpoll <type> interval <ms>",
   ],
   run(args, ctx): CommandResult {
@@ -152,6 +159,7 @@ export const counterpollCommand: CommandHandler = {
     const rows = [
       row("QUEUE_STAT", "queue"), row("PORT_STAT", "port"), row("PORT_BUFFER_DROP", "port-buffer-drop"), row("RIF_STAT", "rif"), row("QUEUE_WATERMARK_STAT", "watermark"),
       row("PG_WATERMARK_STAT", "watermark"), row("PG_DROP_STAT", "pg-drop"), row("BUFFER_POOL_WATERMARK_STAT", "watermark"), row("FLOW_CNT_TRAP_STAT", "flowcnt-trap"),
+      ...(st?.types.srv6 ? [row("SRV6_STAT", "srv6")] : []),
     ];
     return { output: tabulate(["Type", "Interval (in ms)", "Status"], rows, "left").map((t) => line(t)) };
   },

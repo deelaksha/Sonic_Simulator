@@ -40,13 +40,14 @@
  *
  * Read-only: never creates feature state (peek accessors only).
  */
-import { Device } from "../models/device";
+import { Device, isSwitch } from "../models/device";
 import { peekFeatureState } from "../models/feature-state";
 import type { QosState } from "../commands/sonic/qos";
 import type { PfcState } from "../commands/sonic/qospfc";
 import type { QueueCounters } from "../protocols/qos-model";
 import { CoppGroup, CoppState, DEFAULT_GROUPS, DEFAULT_TRAPS, defaultTrapFor, resolveTrap } from "../protocols/cpu-traps";
 import type { CpuQueues, CoppRuntime } from "../protocols/cpu-daemon";
+import { PfcwdQueue, pfcwdQueues } from "../protocols/pfcwd";
 import { Tables, put, Row } from "./schema";
 import { frontPorts } from "./config-db";
 import { oid, portOid } from "./asic-db";
@@ -84,6 +85,8 @@ export function projectQosConfig(d: Device, t: Tables): void {
     if (b?.tcQueue) row.tc_to_queue_map = b.tcQueue;
     const prios = pfc?.interfaces[port]?.priorities ?? [];
     if (prios.length) row.pfc_enable = [...prios].sort((a, c) => a - c).join(",");
+    // orchagent/qosorch.cpp:2138 the priorities the watchdog may work on
+    if (row.pfc_enable) row.pfcwd_sw_enable = row.pfc_enable;
     if (Object.keys(row).length) put(t, "PORT_QOS_MAP", port, row);
     const sched = b?.schedulerPolicy ? qos?.schedulers.find((p) => p.name === b.schedulerPolicy) : undefined;
     for (let q = 0; q < 8; q++) {
@@ -93,6 +96,21 @@ export function projectQosConfig(d: Device, t: Tables): void {
       if (Object.keys(qr).length) put(t, "QUEUE", `${port}|${q}`, qr);
     }
   }
+}
+
+/** PFC_WD|<port>, PFC_WD|GLOBAL and the PFCWD polling group (sonic-utilities pfcwd/main.py). */
+export function projectPfcwdConfig(d: Device, t: Tables): void {
+  const c = peekFeatureState<PfcState>(d, "pfc")?.pfcwd;
+  for (const [port, p] of Object.entries(c?.ports ?? {})) {
+    put(t, "PFC_WD", port, {
+      ...(p.action ? { action: p.action } : {}),
+      ...(p.detectionTime ? { detection_time: str(p.detectionTime) } : {}),
+      ...(p.restorationTime !== undefined ? { restoration_time: str(p.restorationTime) } : {}),
+    });
+  }
+  const global: Row = { ...(c?.pollInterval ? { POLL_INTERVAL: str(c.pollInterval) } : {}), ...(c?.bigRedSwitch ? { BIG_RED_SWITCH: c.bigRedSwitch } : {}) };
+  if (Object.keys(global).length) put(t, "PFC_WD", "GLOBAL", global);
+  if (isSwitch(d.type)) put(t, "FLEX_COUNTER_TABLE", "PFCWD", { FLEX_COUNTER_STATUS: c?.counterPoll ?? "enable" });
 }
 
 export function projectCoppConfig(d: Device, t: Tables): void {
@@ -161,12 +179,33 @@ const QUEUE_T = 0x15; // SAI_OBJECT_TYPE_QUEUE (saitypes.h:211)
 const COUNTER_T = 0x54; // SAI_OBJECT_TYPE_COUNTER (saitypes.h:274)
 const portIdx = (name: string) => Number(/(\d+)$/.exec(name)?.[1] ?? 0) + 1;
 
+export const queueOid = (port: string, q: number) => oid(QUEUE_T, portIdx(port) * 16 + q);
+
+/** PFC watchdog fields of one queue, as pfcwdorch / pfcactionhandler.cpp write them. */
+function pfcwdFields(e: PfcwdQueue | undefined): Row {
+  if (!e) return {};
+  const row: Row = { PFC_WD_QUEUE_STATS_DEADLOCK_DETECTED: str(e.detected), PFC_WD_QUEUE_STATS_DEADLOCK_RESTORED: str(e.restored) };
+  for (const [k, name] of [["tx", "TX_PACKETS"], ["txDrop", "TX_DROPPED_PACKETS"], ["rx", "RX_PACKETS"], ["rxDrop", "RX_DROPPED_PACKETS"]] as const) {
+    row[`PFC_WD_QUEUE_STATS_${name}`] = str(e.total[k]);
+    row[`PFC_WD_QUEUE_STATS_${name}_LAST`] = str(e.last[k]);
+  }
+  if (e.armed || e.stormed) row.PFC_WD_STATUS = e.stormed ? "stormed" : "operational";
+  if (e.armed) Object.assign(row, { PFC_WD_ACTION: e.armed.action, PFC_WD_DETECTION_TIME: str(e.armed.detection * 1000), PFC_WD_RESTORATION_TIME: e.armed.restoration ? str(e.armed.restoration * 1000) : "" });
+  return row;
+}
+
+/** APPL_DB PFC_WD_TABLE_INSTORM:<port> <queue>: "storm" (kept for warm reboot). */
+export function projectPfcwdAppl(d: Device, t: Tables): void {
+  for (const e of pfcwdQueues(d)) if (e.armed && e.handler) put(t, "PFC_WD_TABLE_INSTORM", e.port, { ...t.PFC_WD_TABLE_INSTORM?.[e.port], [e.q]: "storm" });
+}
+
 export function projectQosCounters(d: Device, t: Tables): void {
   const qc = peekFeatureState<QueueCounters>(d, "qos-queues") ?? {};
   const names: Row = {};
   const ports: Row = {};
   const index: Row = {};
   const types: Row = {};
+  const wd = pfcwdQueues(d);
   const queue = (port: string, portO: string, n: number, idx: number, type: string, c?: { pkts: number; bytes: number; dropPkts: number; dropBytes: number }) => {
     const o = oid(QUEUE_T, n);
     names[`${port}:${idx}`] = o;
@@ -179,6 +218,7 @@ export function projectQosCounters(d: Device, t: Tables): void {
       SAI_QUEUE_STAT_DROPPED_PACKETS: str(c?.dropPkts ?? 0),
       SAI_QUEUE_STAT_DROPPED_BYTES: str(c?.dropBytes ?? 0),
       SAI_QUEUE_STAT_TRIM_PACKETS: "0",
+      ...(port !== "CPU" && idx < 8 ? pfcwdFields(wd.find((e) => e.port === port && e.q === idx)) : {}),
     });
   };
   const fp = frontPorts(d);

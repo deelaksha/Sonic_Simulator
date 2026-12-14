@@ -53,8 +53,11 @@ export interface Diagnostic {
   shell?: string;
   /** What to look at in the output. It may point at the fault, but it does not give the fix. */
   look: string;
-  /** Tests: the output matches this while the fault is there, and no longer after the fix. */
-  shows: RegExp;
+  /**
+   * Tests: the output matches this while the fault is there, and no longer after the fix.
+   * Unset: the command only gives something to compare with.
+   */
+  shows?: RegExp;
 }
 
 export interface Mission {

@@ -3,7 +3,8 @@
  * tcpdump, sFlow and Scapy see exactly what ospfd would send.
  *
  *   packet header      A.3.1 (24 bytes, Internet checksum over the packet minus
- *                      the 64-bit authentication field; AuType 0 = Null)
+ *                      the 64-bit authentication field; AuType 0 = Null,
+ *                      1 = simple password, 2 = cryptographic, Appendix D)
  *   Hello              A.3.2      Database Description  A.3.3
  *   LS Request         A.3.4      LS Update             A.3.5
  *   LS Acknowledgment  A.3.6
@@ -15,6 +16,8 @@
  *   AS-external-LSA    A.4.5 (type 5; type 7 NSSA-LSA, RFC 3101 A.2, same body)
  */
 import { inetChecksum } from "../sflow/wire";
+import { md5 } from "./snmp-crypto";
+import type { OspfAuth } from "./ospf-config";
 
 export const OSPF_ALL_SPF = "224.0.0.5";
 export const OSPF_ALL_DR = "224.0.0.6";
@@ -66,12 +69,26 @@ export interface OspfHeader {
   routerId: string;
   areaId: string;
   checksum: number;
+  auType: number;
 }
 
-/** Wrap a body in the 24-byte OSPF header with a valid checksum. */
-export function encodePacket(type: number, routerId: string, areaId: string, body: number[]): number[] {
+const AU_SIMPLE = 1;
+const AU_CRYPT = 2;
+const MD5_SIZE = 16;
+/** A key as fixed-size bytes, cut or zero-filled (FRR strlcpy into auth_simple[8] / auth_key[16]). */
+const keyBytes = (key: string, size: number) => Array.from({ length: size }, (_, i) => (i < key.length ? key.charCodeAt(i) & 0xff : 0));
+
+/** Wrap a body in the 24-byte OSPF header, authenticated (`seq` = cryptographic sequence number). */
+export function encodePacket(type: number, routerId: string, areaId: string, body: number[], auth: OspfAuth = { type: "null" }, seq = 0): number[] {
   const len = 24 + body.length;
-  const pkt = [2, type, ...u16(len), ...ipb(routerId), ...ipb(areaId), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...body];
+  const head = [2, type, ...u16(len), ...ipb(routerId), ...ipb(areaId), 0, 0];
+  if (auth.type === "md5") {
+    // D.4.3: no checksum; the digest of packet + key follows the packet and is not in its length
+    const pkt = [...head, ...u16(AU_CRYPT), 0, 0, auth.id, MD5_SIZE, ...u32(seq), ...body];
+    return [...pkt, ...md5([...pkt, ...keyBytes(auth.key, MD5_SIZE)])];
+  }
+  const field = auth.type === "simple" ? [...u16(AU_SIMPLE), ...keyBytes(auth.key, 8)] : [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const pkt = [...head, ...field, ...body];
   // Checksum covers the whole packet except the 8-byte authentication field.
   const ck = inetChecksum([...pkt.slice(0, 16), ...pkt.slice(24)]);
   pkt[12] = ck >> 8;
@@ -85,11 +102,39 @@ export function decodePacket(b: ArrayLike<number>): { hdr: OspfHeader; body: num
   const length = rd16(b, 2);
   if (length < 24 || length > b.length) return null;
   const all = Array.from({ length }, (_, i) => b[i]);
-  if (inetChecksum([...all.slice(0, 16), ...all.slice(24)]) !== 0) return null;
+  const auType = rd16(b, 14);
+  if (auType !== AU_CRYPT && inetChecksum([...all.slice(0, 16), ...all.slice(24)]) !== 0) return null;
   return {
-    hdr: { type: b[1], length, routerId: rdip(b, 4), areaId: rdip(b, 8), checksum: rd16(b, 12) },
+    hdr: { type: b[1], length, routerId: rdip(b, 4), areaId: rdip(b, 8), checksum: rd16(b, 12), auType },
     body: all.slice(24),
   };
+}
+
+/**
+ * ospfd/ospf_auth.c ospf_auth_check: why this packet is refused under the local
+ * authentication, or its cryptographic sequence number (0 without MD5).
+ */
+export function checkAuth(b: ArrayLike<number>, auth: OspfAuth): string | number {
+  const name = ["Null", "Simple", "Cryptographic"];
+  const auType = rd16(b, 14);
+  const want = { null: 0, simple: AU_SIMPLE, md5: AU_CRYPT }[auth.type];
+  if (auType !== want) return `auth-type mismatch, local ${name[want]}, rcvd ${name[auType] ?? auType}`;
+  if (auth.type === "simple") return keyBytes(auth.key, 8).every((x, i) => x === b[16 + i]) ? 0 : "Simple auth failed";
+  if (auth.type === "md5") {
+    const len = rd16(b, 2);
+    if (b[18] !== auth.id) return `no key ${b[18]}`;
+    const digest = md5([...Array.from({ length: len }, (_, i) => b[i]), ...keyBytes(auth.key, MD5_SIZE)]);
+    return digest.every((x, i) => x === b[len + i]) ? rd32(b, 20) : "md5 checksum mismatch";
+  }
+  return 0;
+}
+
+/** print-ospf.c: the authentication part of the -v header line. */
+function authText(b: ArrayLike<number>): string {
+  const t = rd16(b, 14);
+  if (t === AU_SIMPLE) return `simple (1)\n\tSimple text password: ${String.fromCharCode(...Array.from({ length: 8 }, (_, i) => b[16 + i]).filter(Boolean))}`;
+  if (t === AU_CRYPT) return `MD5 (2)\n\tKey-ID: ${b[18]}, Auth-Length: ${b[19]}, Crypto Sequence Number: 0x${rd32(b, 20).toString(16).padStart(8, "0")}`;
+  return `none (${t})`;
 }
 
 // --- Hello (A.3.2) ---
@@ -335,7 +380,7 @@ export function describeOspf(payload: ArrayLike<number>, verbose: boolean): stri
   let s = `OSPFv2, ${name}, length ${len}`;
   if (!verbose) return s;
   const area = rdip(payload, 8);
-  s += `\n\tRouter-ID ${rdip(payload, 4)}, ${area === "0.0.0.0" ? "Backbone Area" : `Area ${area}`}, Authentication Type: none (${rd16(payload, 14)})`;
+  s += `\n\tRouter-ID ${rdip(payload, 4)}, ${area === "0.0.0.0" ? "Backbone Area" : `Area ${area}`}, Authentication Type: ${authText(payload)}`;
   const body = Array.from(payload).slice(24, len);
   if (type === T_HELLO) {
     const h = decodeHello(body);
