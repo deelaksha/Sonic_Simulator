@@ -5,6 +5,7 @@
  * Same rule as the API: only labs their owner shared.
  */
 import type { Metadata } from "next";
+import React from "react";
 import grammar from "../../../data/sonic-cli-grammar.json";
 import { isGrammarLoaded, setGrammar } from "../../../lib/sonic/grammar";
 import { diagnose } from "../../../lib/diagnose";

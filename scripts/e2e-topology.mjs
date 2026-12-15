@@ -498,6 +498,9 @@ await test("phone: select, open the inspector, type on an on-screen keyboard", a
 
 await test("canvas: drop when zoomed, connect, occupied port, undo, redo, menus, delete", async (ctx) => {
   const p = await open(ctx);
+  // the view fits the lab while it opens: zoom out only once it stands still, or the fit undoes it
+  const view = () => p.evaluate(() => document.querySelector(".react-flow__viewport").style.transform);
+  for (let last = "", now = await view(); now !== last; await wait(300)) (last = now), (now = await view());
   await button(p, "Zoom out");
   await wait(600);
   await button(p, "Devices");

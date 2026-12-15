@@ -216,6 +216,12 @@ export default function LabPage() {
 
   return (
     <div className="flex h-[100dvh] flex-col overflow-hidden bg-canvas font-sans text-fg">
+      {/* For readers that do not run JavaScript, such as an AI's browser tool: where a lab can be read as text. */}
+      <noscript>
+        <p className="p-3 text-sm">
+          This lab runs in the browser and needs JavaScript. To read a lab without it, its owner presses Diagnose, then &quot;Share and make a link&quot;: the link is /report/&lt;session id&gt;, a plain page with the topology, the configuration and the state of every device. The same as JSON: /api/diagnose/&lt;session id&gt;?format=json.
+        </p>
+      </noscript>
       {!maximized && <Header menus={menus} tabs={session.peers} onShare={() => setDialog("share")} onDiagnose={() => setDialog("diagnose")} onTraffic={() => showPane("traffic")} />}
       {session.problem && (
         <div role="alert" className="flex items-center gap-2 border-b border-warn/40 bg-warn/10 px-3 py-1.5 text-xs text-amber-300">
