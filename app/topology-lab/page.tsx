@@ -258,12 +258,12 @@ export default function LabPage() {
                 {canvasMode === "realistic" ? (
                   <RealisticScene onEdit={() => showInspector(true)} />
                 ) : (
-                  <TopologyCanvas onFeatures={() => setDialog("features")} onDevices={() => setLeft("devices")} onDropDevice={addDevice} onEdit={() => showInspector(true)} labels={labels} setLabels={setLabels} />
+                  <TopologyCanvas onFeatures={() => setDialog("features")} onDevices={() => setLeft("devices")} onDropDevice={addDevice} onEdit={() => showInspector(true)} labels={labels} setLabels={setLabels} loading={session.loading} />
                 )}
               </Boundary>
               {deviceViewOpen && <DeviceView />}
               {session.loading && (
-                <div className="absolute inset-0 z-20 flex items-center justify-center gap-2 bg-canvas text-xs text-muted">
+                <div role="status" className="absolute inset-0 z-20 flex items-center justify-center gap-2 bg-canvas text-xs text-muted">
                   <LoaderCircle size={16} className="animate-spin" /> Opening the lab…
                 </div>
               )}

@@ -81,12 +81,14 @@ interface Props {
   onEdit(): void;
   labels: boolean | null;
   setLabels(on: boolean): void;
+  /** The lab is still being opened: it is not empty yet. */
+  loading?: boolean;
 }
 
 /** Where the user left the view of this lab, for when they come back from the realistic view. */
 let left: { sessionId: string | null; view: Viewport } | null = null;
 
-function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labelsPref, setLabels }: Props) {
+function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labelsPref, setLabels, loading }: Props) {
   const network = useLabStore((s) => s.network);
   const selectedDeviceId = useLabStore((s) => s.selectedDeviceId);
   const selectedEventId = useLabStore((s) => s.selectedEventId);
@@ -305,7 +307,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
         </div>
       )}
 
-      {deviceCount === 0 && (
+      {deviceCount === 0 && !loading && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
           <div className="pointer-events-auto text-center">
             <h2 className="text-base font-semibold text-fg">This lab is empty</h2>

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Network, Share2, Square, Stethoscope } from "lucide-react";
+import { Check, Link2, Network, Share2, Square, Stethoscope } from "lucide-react";
 import { useLabStore } from "@/lib/store/lab-store";
 import { IconButton, MenuBar, MenuItem } from "@/components/ui/kit";
 import { SaveStatus } from "./SaveStatus";
@@ -19,6 +19,12 @@ export function Header({ menus, tabs, onShare, onDiagnose, onTraffic }: Props) {
   const traffic = useLabStore((s) => s.traffic);
   const [name, setName] = useState(labName);
   const shared = useLabStore((s) => s.inCloud && s.access !== "private");
+  const [copied, setCopied] = useState(false);
+  const copyLink = () =>
+    navigator.clipboard.writeText(`${location.origin}/topology-lab#${id}`).then(
+      () => (setCopied(true), setTimeout(() => setCopied(false), 1500)),
+      () => onShare(), // copying not allowed: the share dialog shows the link to select
+    );
   const [mounted, setMounted] = useState(false); // the session ID is made in the browser, not on the server
   useEffect(() => setName(labName), [labName]);
   useEffect(() => setMounted(true), []);
@@ -49,6 +55,17 @@ export function Header({ menus, tabs, onShare, onDiagnose, onTraffic }: Props) {
           data-session={id}
         >
           <Share2 size={13} /> <span className="hidden md:inline">{shared ? "Shared" : "Share"}</span>
+        </button>
+      )}
+      {mounted && id && (
+        <button
+          onClick={copyLink}
+          title={`Session ${id}\nCopy the link of this lab. ${shared ? "Anybody with it gets a copy." : "Until you share it, it opens only in this browser (in another tab, kept in step)."}`}
+          aria-label={copied ? "Link copied" : "Copy the link of this lab"}
+          className="hidden shrink-0 items-center gap-1 rounded-md px-1.5 py-1 font-mono text-[10.5px] text-muted hover:bg-panel-3 hover:text-fg md:flex"
+        >
+          {copied ? <Check size={12} className="text-ok" /> : <Link2 size={12} />}
+          <span className="hidden xl:inline">{id.split("_").at(-1)!.slice(0, 6)}</span>
         </button>
       )}
       <SaveStatus />
