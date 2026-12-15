@@ -345,6 +345,69 @@ await test("a command in the terminal reaches canvas, databases and configuratio
   await until(p, () => document.querySelector("[data-testid=dock]").innerText.includes("VLAN_MEMBER"));
 });
 
+/** Type into one terminal, chosen by its name ("PC2 (2)" is the second terminal of PC2). */
+const typeIn = async (p, name, ...lines) => {
+  const found = await p.evaluate((n) => [...document.querySelectorAll("input")].find((i) => i.ariaLabel === `Terminal of ${n}`)?.focus() ?? [...document.querySelectorAll("input")].some((i) => i.ariaLabel === `Terminal of ${n}`), name);
+  if (found === false) throw new Error(`no terminal ${name}; open: ${await p.$$eval("[data-terminal]", (t) => t.map((x) => x.dataset.terminal).join(", "))}`);
+  for (const l of lines) (await p.keyboard.type(l), await p.keyboard.press("Enter"));
+};
+const pane = (p, name) => p.$eval(`[data-terminal="${name}"]`, (e) => e.innerText);
+
+await test("split terminals: tcpdump, continuous traffic and a link change at the same time", async (ctx) => {
+  const p = await open(ctx);
+  await select(p, "PC2");
+  await wait(300);
+  await until(p, () => !!document.querySelector('[data-terminal="PC2"]'));
+  await typeIn(p, "PC2", "tcpdump -i eth0 -nn icmp");
+  await wait(300);
+  await button(p, "Split: one more terminal next to this one"); // PC1, which is open but hidden
+  await wait(300);
+  await button(p, "Split: one more terminal next to this one"); // PC1 (2)
+  await wait(300);
+  const second = await p.$eval("[aria-label='Open another terminal']", (s) => [...s.options].find((o) => o.text === "PC2 (2)").value);
+  await p.select("[aria-label='Open another terminal']", second); // in place of PC1 (2)
+  await until(p, () => document.querySelectorAll("[data-terminal]").length === 3);
+  await typeIn(p, "PC1", "ping -c 2 192.168.100.101");
+  await until(p, () => /2 received/.test(document.querySelector('[data-terminal="PC1"]').innerText));
+  ok(/ICMP echo request/.test(await pane(p, "PC2")), "the capture in the first pane sees the ping of the second");
+
+  await select(p, "PC1"); // the traffic generator sends from the selected host
+  await wait(300);
+  await button(p, "Traffic");
+  await until(p, () => !!document.querySelector("[aria-label='Destination IP address']"));
+  await p.$eval("[aria-label='Destination IP address']", (i) => i.select());
+  await p.type("[aria-label='Destination IP address']", "192.168.100.101");
+  await p.select("[aria-label='When to stop']", "continuous");
+  await button(p, "Start");
+  await until(p, () => Number(/(\d+) packets sent/.exec(document.querySelector("header").innerText)?.[1]) > 20);
+  await typeIn(p, "PC2 (2)", "ip link set eth0 down");
+  await until(p, () => document.body.innerText.includes("Dropped on the path"));
+  const before = (await pane(p, "PC2")).split("\n").length;
+  await typeIn(p, "PC2 (2)", "ip link set eth0 up");
+  await until(p, (n) => document.querySelector('[data-terminal="PC2"]').innerText.split("\n").length > n + 5, before);
+  await button(p, "Stop");
+  await shot(p, "split-terminals");
+});
+
+await test("hardware: board parts and the chip follow the lab, the terminal stays", async (ctx) => {
+  const p = await open(ctx);
+  await select(p, "SW1");
+  await wait(300);
+  await button(p, "Open the hardware view");
+  await until(p, () => !!document.querySelector("[aria-label='SW1 hardware view']"));
+  await button(p, "Inside");
+  await p.click("[data-part=ram]"); // a part of the board drawing
+  await until(p, () => /RAM|memory/i.test(document.querySelector("[data-testid=part-details]")?.innerText ?? ""));
+  await button(p, "Chip");
+  await until(p, () => !!document.querySelector("[data-testid=asic-view]"));
+  await typeIn(p, "SW1", "configure terminal", "interface Vlan 30", "end");
+  await until(p, () => /VLAN and STP\s*1 entry/.test(document.querySelector("[data-testid=asic-view]").innerText));
+  await p.evaluate(() => [...document.querySelectorAll("[data-testid=asic-view] button")].find((b) => b.innerText.startsWith("VLAN and STP")).click());
+  await until(p, () => /\b30\b/.test(document.querySelector("[data-testid=stage-details]")?.innerText ?? ""));
+  ok(await p.$('[data-terminal="SW1"]'), "the terminal is still there next to the hardware view");
+  await shot(p, "hardware-chip");
+});
+
 const SIZES = [[1920, 1080], [1440, 900], [1366, 768], [1280, 720], [1024, 768], [768, 1024], [820, 1180], [390, 844], [844, 390]];
 await test("H. screen sizes: nothing cut off, nothing wider than the screen", async (ctx) => {
   const p = await open(ctx);
@@ -626,7 +689,7 @@ await test("packet summary: who, what, and how it ended", async (ctx) => {
   await until(p, () => !!document.querySelector("select[aria-label=Packet]"));
   const key = await p.$eval("select[aria-label=Packet]", (s) => [...s.options].find((o) => /echo request/.test(o.text)).value);
   await p.select("select[aria-label=Packet]", key);
-  await until(p, () => /ICMP · ID 0x[0-9a-f]{4}[\s\S]*192\.168\.100\.100 → 192\.168\.100\.101[\s\S]*reached PC2/.test(document.querySelector("[data-testid=packet-summary]")?.innerText ?? ""));
+  await until(p, () => /ICMP · IPv4 ID 0x[0-9a-f]{4}[\s\S]*trace T-[\s\S]*192\.168\.100\.100 → 192\.168\.100\.101[\s\S]*reached PC2/.test(document.querySelector("[data-testid=packet-summary]")?.innerText ?? ""));
   await shot(p, "packet-summary");
 });
 

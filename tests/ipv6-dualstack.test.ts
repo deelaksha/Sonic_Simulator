@@ -87,13 +87,11 @@ describe("radvd + SLAAC", () => {
     expect(formatPacket(f, { verbose: true }).join("\n")).toContain("prefix info option (3), length 32 (4): 2001:db8:1::/64, Flags [onlink, auto], valid time infinity, pref. time infinity");
   });
 
-  it("a host whose link comes up without a router sends Router Solicitations and the router answers at once", () => {
+  it("a host with its link up but no router sends Router Solicitations and the router answers at once", () => {
     advance(40_000); // initial RA burst over: next periodic RA only at ~212 s
+    // Forget the router, without a link change: a link change would also restart the switch port, and its radvd advertises at once.
     S().network.devices[byName("H1").id].config.features!.slaac = { sig: "", routers: [], addrs: [], rs: {} };
     S().network.devices[byName("H1").id].routingTable6 = [];
-    host("H1", "ip link set eth0 down");
-    advance(200);
-    host("H1", "ip link set eth0 up");
     const before = rasOut("S1", "Ethernet2").length;
     advance(1500);
     const rs = S().captures.find((x) => x.deviceId === byName("H1").id && x.dir === "tx" && x.frame.rawL3?.[40] === 133);

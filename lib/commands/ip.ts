@@ -20,6 +20,7 @@ import { NetInterface } from "../models/interface";
 import { Route, isSelectedRoute } from "../models/route";
 import { broadcastAddress, isValidIpv4, isValidPrefix, networkAddress, unusableHostAddress } from "../models/ip";
 import { rebuildConnectedRoutes } from "../models/factory";
+import { refreshLink } from "../models/topology";
 import { markStatic } from "../models/auto-dhcp";
 import { renderIp6Addr, renderIp6Route } from "../protocols/radv-daemon";
 import { addGlobal6, ensureLinkLocal, syncConnected6 } from "../protocols/ipv6";
@@ -209,7 +210,8 @@ function linkSet(ctx: CommandContext, args: string[]): CommandResult {
     const token = args[i++];
     if (token === "up" || token === "down") {
       iface.adminState = token;
-      iface.operState = token === "up" && iface.connectedTo ? "up" : "down";
+      // Carrier is lost or found on both ends of the cable: the switch port goes down too.
+      for (const id of refreshLink(ctx.network, ctx.device.id, iface.id)) rebuildConnectedRoutes(ctx.network.devices[id] ?? ctx.device);
       msgs.push(`${iface.name} set ${token}`);
     } else if (token === "mtu") {
       const mtu = Number(args[i++]);

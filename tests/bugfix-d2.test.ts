@@ -125,7 +125,7 @@ describe("bug 2: sonic-db-cli QoS / CoPP / queue tables", () => {
     lab("qos");
     out(S().execCommand(id("H3"), "iperf3 -s"));
     out(S().execCommand(id("H2"), "iperf3 -c 192.168.3.10 -u -b 10M -S 184 -t 2"));
-    advance(3000, 100);
+    advance(11_000, 100); // syncd polls the queues every 10 s
     const oid = bash("S1", "sonic-db-cli COUNTERS_DB hget COUNTERS_QUEUE_NAME_MAP Ethernet2:5");
     expect(oid).toMatch(/^oid:0x15[0-9a-f]+$/);
     expect(bash("S1", `sonic-db-cli COUNTERS_DB hget COUNTERS_QUEUE_TYPE_MAP ${oid}`)).toBe("SAI_QUEUE_TYPE_UNICAST");
@@ -140,8 +140,9 @@ describe("bug 2: sonic-db-cli QoS / CoPP / queue tables", () => {
     expect(bash("S1", "sonic-db-cli APPL_DB hget COPP_TABLE:copp-lab-ip2me trap_ids")).toBe("ip2me");
     expect(bash("S1", "sonic-db-cli APPL_DB hget COPP_TABLE:bgp trap_ids")).toBe("bgp,bgpv6");
     expect(bash("S1", "sonic-db-cli APPL_DB exists COPP_TABLE:pim")).toBe("0"); // pending: no enabled trap
+    bash("S1", "sudo counterpoll flowcnt-trap enable"); // off by default
     out(S().execCommand(id("H1"), "ping -c 2 192.168.1.1"));
-    advance(3000, 100);
+    advance(11_000, 100);
     const oid = bash("S1", "sonic-db-cli COUNTERS_DB hget COUNTERS_TRAP_NAME_MAP ip2me");
     expect(oid).toMatch(/^oid:0x54[0-9a-f]+$/);
     expect(Number(bash("S1", `sonic-db-cli COUNTERS_DB hget COUNTERS:${oid} SAI_COUNTER_STAT_PACKETS`))).toBeGreaterThan(0);

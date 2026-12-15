@@ -838,7 +838,8 @@ export const useLabStore = create<LabState>((set, get) => {
         }
       }
       for (const e of sim.events) {
-        if (e.type !== "FRAME_DROPPED" && e.type !== "ICMP_UNREACHABLE") continue;
+        // a flood with no port to go out of is a loss too, though no counter calls it a drop
+        if (e.type !== "FRAME_DROPPED" && e.type !== "ICMP_UNREACHABLE" && !(e.type === "FRAME_FLOODED" && / but no other ports in VLAN /.test(e.message))) continue;
         if (drops[e.message] !== undefined || Object.keys(drops).length < 8) drops[e.message] = (drops[e.message] ?? 0) + 1;
       }
     }, batch <= 5);
