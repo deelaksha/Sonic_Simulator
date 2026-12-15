@@ -530,7 +530,9 @@ await test("canvas: drop when zoomed, connect, occupied port, undo, redo, menus,
   await until(p, () => document.querySelectorAll(".react-flow__edge").length === 2);
   await button(p, "Redo (Ctrl+Shift+Z)");
   await until(p, () => document.querySelectorAll(".react-flow__edge").length === 3);
-  // right-click a device
+  // right-click a device; the zoomed-out view next to the open panels may not show it
+  await button(p, "Show everything");
+  await wait(500);
   const b = await (await p.evaluateHandle(() => [...document.querySelectorAll(".react-flow__node")].find((n) => n.innerText.startsWith("PC2")))).asElement().boundingBox();
   await p.mouse.click(b.x + b.width / 2, b.y + 12, { button: "right" });
   await until(p, () => !!document.querySelector("[role=menu][aria-label=Device]"));
