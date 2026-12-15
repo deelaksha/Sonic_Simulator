@@ -29,6 +29,7 @@ import { deviceVisual } from "./deviceIcons";
 import { usePacketPlayer } from "@/components/switch3d/packetPlayer";
 import { IconButton } from "@/components/ui/kit";
 import { useItemMenu } from "./ItemMenu";
+import { packetKey } from "@/lib/trace/journey";
 
 const nodeTypes = { device: DeviceNode };
 const edgeTypes = { packet: PacketEdge };
@@ -103,7 +104,15 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { screenToFlowPosition, fitView, zoomIn, zoomOut, setViewport } = useReactFlow();
-  const { hop, hopMs, run } = usePacketPlayer();
+  const { hop, hops, hopMs, run } = usePacketPlayer();
+  /** The cables the last command's packets crossed. */
+  const path = useMemo(() => new Set(hops.map((h) => connectionFor(network, h.fromDeviceId, h.fromIfaceId)?.id).filter(Boolean)), [hops, network]);
+  /** The device that dropped the packet of the hop shown (the last one once playback ended). */
+  const dropAt = useMemo(() => {
+    const h = hop ?? hops[hops.length - 1];
+    const key = h?.frame && packetKey(h.frame);
+    return key && events.some((e) => e.type === "FRAME_DROPPED" && e.deviceId === h.toDeviceId && !!e.frame && packetKey(e.frame) === key) ? h.toDeviceId : undefined;
+  }, [hop, hops, events]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const item = useItemMenu(onEdit);
   const labels = labelsPref ?? network.connections.length <= LABELS_MAX;
@@ -119,7 +128,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
       const old = new Map(prev.map((n) => [n.id, n]));
       const next = Object.values(network.devices).map((d): Node => {
         const o = old.get(d.id);
-        const glow = hop?.toDeviceId === d.id ? hop.color : !hop && picked.device === d.id ? "#22d3ee" : undefined;
+        const glow = dropAt === d.id ? PORT_STATE["admin-down"].color : hop?.toDeviceId === d.id ? hop.color : !hop && picked.device === d.id ? "#22d3ee" : undefined;
         return {
           ...o, // selection, measured size and a drag in progress belong to React Flow
           id: d.id,
@@ -131,7 +140,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
       });
       return keep(prev, next, (n) => JSON.stringify([n.position, n.data, n.style, n.selected]));
     });
-  }, [network, picked.device, hop, setNodes]);
+  }, [network, picked.device, hop, dropAt, setNodes]);
 
   // A device selected elsewhere (terminal tab, timeline) becomes the selection here.
   useEffect(() => {
@@ -148,6 +157,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
       const shut = ia?.adminState === "down" || ib?.adminState === "down";
       const ids = [c.a.interfaceId, c.b.interfaceId];
       const onThis = hop && ids.includes(hop.fromIfaceId) && ids.includes(hop.toIfaceId);
+      const near = !!selectedDeviceId && (c.a.deviceId === selectedDeviceId || c.b.deviceId === selectedDeviceId);
       const end = (d?: Device, i?: NetInterface): EndLabel => ({ port: i?.name ?? "?", vlan: d && i && vlanLabel(d, i), lane: i && lanes.get(i.id) });
       return {
         id: c.id,
@@ -159,12 +169,15 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
         data: {
           ...(onThis ? { hop, forward: c.a.interfaceId === hop.fromIfaceId, ms: hopMs, animKey: `${hop.id}-${run}` } : {}),
           ...(labels ? { ends: [end(da, ia), end(db, ib)] as [EndLabel, EndLabel], mid: up ? undefined : shut ? "shut down" : "link down" } : {}),
+          ...(near ? { near } : {}),
+          ...(path.has(c.id) ? { path: true } : {}),
         },
         className: c.id === picked.edge ? "active-edge" : undefined,
         style: {
-          stroke: c.color ?? (up ? "#64748b" : shut ? PORT_STATE["admin-down"].color : PORT_STATE.down.color),
-          strokeWidth: c.color ? 2.5 : 2,
-          strokeOpacity: up ? 1 : 0.7,
+          // The colours of the port dots: green up, amber down, red shut down.
+          stroke: c.color ?? (up ? PORT_STATE.active.color : shut ? PORT_STATE["admin-down"].color : PORT_STATE.down.color),
+          strokeWidth: near ? 3 : c.color ? 2.5 : 2,
+          strokeOpacity: near ? 1 : up ? 0.55 : 0.7,
           strokeDasharray: up ? undefined : "6 4",
         },
       };
@@ -172,7 +185,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
     setEdges((prev) => {
       return keep(prev, next.map((e) => (e.id === selectedCable ? { ...e, selected: true } : e)), (e) => JSON.stringify([e.source, e.target, e.data && { ...e.data, hop: undefined }, e.className, e.style, e.selected]));
     });
-  }, [network, picked.edge, hop, hopMs, run, labels, selectedCable, setEdges]);
+  }, [network, picked.edge, hop, hopMs, run, labels, selectedCable, selectedDeviceId, path, setEdges]);
 
   // Fit when another lab is opened, and keep it fitted while panels open and close, until the user moves the view.
   const touched = useRef(false);
@@ -268,7 +281,7 @@ function CanvasInner({ onFeatures, onDevices, onDropDevice, onEdit, labels: labe
         proOptions={{ hideAttribution: false }}
       >
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color="rgb(var(--edge))" />
-        {deviceCount > 8 && <MiniMap pannable zoomable style={{ width: 150, height: 100 }} nodeColor={(n) => deviceVisual((n.data as { type: DeviceType }).type).accent} maskColor="rgb(var(--canvas) / 0.65)" />}
+        {deviceCount > 8 && <MiniMap pannable zoomable position="top-right" style={{ width: 150, height: 100, marginTop: 52 }} nodeColor={(n) => deviceVisual((n.data as { type: DeviceType }).type).accent} maskColor="rgb(var(--canvas) / 0.65)" />}
       </ReactFlow>
 
       {(deviceCount > 0 || canUndo || canRedo) && (

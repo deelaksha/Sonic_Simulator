@@ -1,5 +1,6 @@
 /** The report as Markdown: readable by people and by any AI assistant. */
 import type { Finding, Report } from "./index";
+import { DeviceType, isHost } from "../models/device";
 
 const VERDICT: Record<Report["verdict"], string> = {
   "no-problem-found": "No problem found",
@@ -64,7 +65,7 @@ export function toMarkdown(r: Report): string {
     "",
     "## Topology",
     "",
-    ...r.topology.devices.map((d) => `- **${d.name}** (${d.type}, ${d.power})${d.gateway ? `, gateway ${d.gateway}` : ""}${d.interfaces.map((i) => `\n  - ${i}`).join("")}`),
+    ...r.topology.devices.map((d) => `- **${d.name}** (${d.type}, ${d.power})${d.gateway ? `, gateway ${d.gateway}` : isHost(d.type as DeviceType) ? ", no default gateway" : ""}${d.interfaces.map((i) => `\n  - ${i}`).join("")}`),
     "",
     "Cables:",
     ...(r.topology.links.length ? r.topology.links.map((l) => `- ${l}`) : ["- none"]),

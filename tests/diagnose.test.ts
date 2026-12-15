@@ -7,6 +7,8 @@ import { fixPrompt, toMarkdown } from "../lib/diagnose/markdown";
 import { redactText } from "../lib/diagnose/redact";
 import { GET } from "../app/api/diagnose/[sessionId]/route";
 import { POST } from "../app/api/diagnose/route";
+import ReportPage from "../app/report/[sessionId]/page";
+import { renderToStaticMarkup } from "react-dom/server";
 import { lan2, resetAll, routed } from "./helpers";
 import { settle, solve, typeAt } from "./mission-helpers";
 
@@ -148,6 +150,21 @@ describe("/api/diagnose", () => {
     expect(json).toMatchObject({ verdict: "no-problem-found", fixPrompt: null });
     expect(json.pings[0]).toMatchObject({ from: "PC1", typed: true, ok: true });
     expect(fetchMock.mock.calls[0][0]).toContain("/sonic_sessions/session_1794929513378_v3ypy?");
+  });
+
+  it("/report/<id> is the same report as a plain page, with every switch's addresses and each host's gateway", async () => {
+    const { state } = lan2();
+    vi.stubGlobal("fetch", async () => Response.json({ fields: { name: { stringValue: "My lab" }, networkJson: { stringValue: JSON.stringify(state) } } }));
+    const html = renderToStaticMarkup(await ReportPage({ params: { sessionId: "session_1794929513378_v3ypy" } }));
+    expect(html).toContain("# SONiC lab diagnosis: My lab");
+    expect(html).toContain("no default gateway");
+    S().loadSample();
+    const sw = run().state.SW1;
+    expect(sw).toContain("$ show ip interfaces");
+    expect(sw).not.toMatch(/Unrecognized|Invalid|unknown command/i);
+    vi.stubGlobal("fetch", async () => new Response("", { status: 403 }));
+    expect(renderToStaticMarkup(await ReportPage({ params: { sessionId: "session_1_abc" } }))).toContain("is private");
+    expect(renderToStaticMarkup(await ReportPage({ params: { sessionId: "../x" } }))).toContain("not a lab session ID");
   });
 
   it("GET reports bad IDs, unknown sessions and an unreachable database", async () => {

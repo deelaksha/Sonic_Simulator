@@ -43,7 +43,8 @@ A shared lab (GET) does contain them.
 curl "https://sonic-simulator-phi.vercel.app/api/diagnose/SESSION_ID?format=json"
 ```
 
-The ID starts with `session_` and is shown under **Share** in the app. The lab must be
+The ID starts with `session_`. It is the part after `#` in the lab's link: the link button
+next to **Share** copies that link, and its tooltip shows the full ID. The lab must be
 shared first. The answer is for the lab as last saved.
 
 ## JSON answer

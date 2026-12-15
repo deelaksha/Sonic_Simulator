@@ -36,7 +36,7 @@ export function DiagnoseDialog({ onClose }: { onClose(): void }) {
     setBusy(false);
     const s = useLabStore.getState();
     if (!r.ok || s.cloudSyncStatus !== "synced") return setError(`${s.cloudError ?? r.error ?? "The lab could not be saved in the cloud"}. You can still copy the report below.`);
-    setLink(`${location.origin}/api/diagnose/${r.id}`);
+    setLink(`${location.origin}/report/${r.id}`); // a plain page: readable by tools that do not run JavaScript (also as /api/diagnose/<id>)
   };
   const prompt = report && fixPrompt(report);
 

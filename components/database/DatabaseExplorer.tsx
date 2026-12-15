@@ -27,6 +27,43 @@ const ABOUT: Record<Place, string> = {
   "Switching chip": "Not a database: the simulated chip's own tables. Packets are looked up here and never in Redis",
 };
 const ORDER: DbName[] = ["CONFIG_DB", "APPL_DB", "ASIC_DB", "STATE_DB", "COUNTERS_DB", "FLEX_COUNTER_DB"];
+/** The databases a change goes through, as tabs; the others are in a list next to them. */
+const MAIN: Place[] = ["CONFIG_DB", "APPL_DB", "ASIC_DB", "STATE_DB"];
+const OTHER: Place[] = ["COUNTERS_DB", "FLEX_COUNTER_DB", "Linux kernel", "Switching chip"];
+/** Plain words for the tables a beginner meets first. */
+const TABLE_HELP: Record<string, string> = {
+  DEVICE_METADATA: "The switch itself: host name, MAC address, platform",
+  PORT: "Front-panel ports: speed, MTU, admin state",
+  PORT_TABLE: "Front-panel ports: speed, MTU, admin state",
+  PORTCHANNEL: "Link aggregation groups (LACP): several ports used as one link",
+  PORTCHANNEL_MEMBER: "Which ports belong to which port channel",
+  LAG_TABLE: "Link aggregation groups (LACP): several ports used as one link",
+  VLAN: "Virtual LANs: separate layer-2 networks on the same switch",
+  VLAN_TABLE: "Virtual LANs: separate layer-2 networks on the same switch",
+  VLAN_MEMBER: "Which ports are in which VLAN, tagged (trunk) or untagged (access)",
+  VLAN_MEMBER_TABLE: "Which ports are in which VLAN, tagged (trunk) or untagged (access)",
+  VLAN_INTERFACE: "IP addresses of VLAN interfaces (SVIs), the gateway of a VLAN",
+  INTERFACE: "IP addresses of routed ports",
+  INTF_TABLE: "IP addresses of routed ports and VLAN interfaces",
+  LOOPBACK_INTERFACE: "IP addresses of loopback interfaces, always up",
+  MGMT_INTERFACE: "The IP address of the out-of-band management port",
+  STATIC_ROUTE: "Routes you typed in",
+  ROUTE_TABLE: "Routes the routing software chose, waiting to be programmed into the chip",
+  NEIGH_TABLE: "IP address to MAC address of directly connected neighbours (from ARP or ND)",
+  FDB_TABLE: "MAC addresses learned on ports, per VLAN: where to send a frame",
+  ACL_TABLE: "Access lists: sets of rules that allow or drop traffic",
+  ACL_RULE: "One rule of an access list",
+  BGP_NEIGHBOR: "BGP peers",
+  LLDP_ENTRY_TABLE: "Neighbours discovered with LLDP",
+  ROUTE_ENTRY: "A route in the chip: destination prefix to next hop",
+  NEIGHBOR_ENTRY: "A neighbour in the chip: IP address to MAC address",
+  FDB_ENTRY: "A MAC address in the chip's forwarding table",
+  NEXT_HOP: "Where a route sends packets: a neighbour on a router interface",
+  ROUTER_INTERFACE: "A layer-3 interface in the chip (a routed port or a VLAN interface)",
+  VIRTUAL_ROUTER: "A routing table in the chip (the default one, or a VRF)",
+  HOSTIF: "The Linux network device of a port, so the CPU can send and receive",
+  SWITCH: "The switching chip itself",
+};
 const MAX_ROWS = 300;
 const OID = /oid:0x[0-9a-f]+/g;
 
@@ -111,6 +148,9 @@ function Tables({ device }: { device: Device }) {
   const [open, setOpen] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const current = useDeferredValue(device);
+  const events = useLabStore((s) => s.events);
+  /** Keys of the entries the last command's packets were forwarded with. */
+  const used = useMemo(() => new Set(entriesUsed(current, events).flatMap((u) => u.where.map((w) => w.entry).filter((x): x is string => !!x))), [current, events]);
   const ks = useMemo(() => placeRows(current, db), [current, db]);
   const names = useMemo(() => (db === "ASIC_DB" || db === "COUNTERS_DB" || db === "FLEX_COUNTER_DB" ? objectNames(current) : new Map<string, string>()), [current, db]);
   /** Choosing an object ID goes to the object. */
@@ -140,14 +180,22 @@ function Tables({ device }: { device: Device }) {
   const rows = inTable.filter(([k, v]) => (!field || v[field] !== undefined) && (!q || k.toLowerCase().includes(q) || [k, ...Object.values(v)].some((x) => (x.match(OID) ?? []).some((i) => names.get(i)?.toLowerCase().includes(q))) || Object.entries(v).some(([f, x]) => (!field || f === field) && `${f}=${x}`.toLowerCase().includes(q))));
   const copy = (k: string, text: string) => navigator.clipboard.writeText(text).then(() => (setCopied(k), setTimeout(() => setCopied(null), 1500)));
   const pick = "max-w-[12rem] rounded border border-edge bg-panel-2 px-1.5 py-1 font-mono text-fg";
+  const choose = (d: Place) => (setDb(d), setTable(""), setField(""), setOpen(null));
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5 border-b border-edge p-2 text-[11px]">
-        <select value={db} onChange={(e) => (setDb(e.target.value as Place), setTable(""), setField(""), setOpen(null))} className={pick} aria-label="Database">
+        <div role="tablist" aria-label="Database" className="flex shrink-0 overflow-hidden rounded border border-edge">
+          {MAIN.map((d) => (
+            <button key={d} role="tab" aria-selected={db === d} title={ABOUT[d]} onClick={() => choose(d)} className={`px-2 py-1 font-mono ${db === d ? "bg-accent-2/15 text-accent-2" : "bg-panel-2 text-muted hover:text-fg"}`}>
+              {d}
+            </button>
+          ))}
+        </div>
+        <select value={OTHER.includes(db) ? db : ""} onChange={(e) => e.target.value && choose(e.target.value as Place)} className={`${pick} ${OTHER.includes(db) ? "!border-accent-2/60" : ""}`} aria-label="Other databases">
+          <option value="">more…</option>
           <optgroup label="Redis databases">
-            {ORDER.map((d) => (
-              <option key={d}>{d}</option>
-            ))}
+            <option>COUNTERS_DB</option>
+            <option>FLEX_COUNTER_DB</option>
           </optgroup>
           <optgroup label="Outside Redis">
             <option>Linux kernel</option>
@@ -175,7 +223,10 @@ function Tables({ device }: { device: Device }) {
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search keys, values and names" aria-label="Search keys and values" className="w-full rounded border border-edge bg-panel-2 py-1 pl-6 pr-2 text-fg" />
         </label>
       </div>
-      <p className="px-2.5 py-1.5 text-[11px] text-muted">{ABOUT[db]}.</p>
+      <p className="px-2.5 py-1.5 text-[11px] text-muted">
+        {ABOUT[db]}.{table && TABLE_HELP[table] && <span className="text-fg2"> {table}: {TABLE_HELP[table]}.</span>}
+        {used.size > 0 && rows.some(([k]) => used.has(k)) && <span className="ml-1 text-accent-2">Marked: used by the last packet.</span>}
+      </p>
       <div className="min-h-0 flex-1 overflow-auto">
         {!rows.length && <p className="p-3 text-xs text-muted">{ks.size ? "Nothing matches." : `${db} has no entries yet.`}</p>}
         <table className="w-full table-fixed text-left font-mono text-[11px]">
@@ -186,13 +237,14 @@ function Tables({ device }: { device: Device }) {
               const entries = Object.entries(v).filter(([f]) => !field || f === field);
               return (
                 <Fragment key={k}>
-                  <tr className={`border-b border-edge/50 ${op ? `border-l-2 ${OP[op].split(" ")[0]} bg-panel-2` : ""}`}>
+                  <tr className={`border-b border-edge/50 ${op ? `border-l-2 ${OP[op].split(" ")[0]} bg-panel-2` : used.has(k) ? "border-l-2 border-l-accent-2 bg-accent-2/5" : ""}`}>
                     <td className="w-[45%] p-0 align-top">
                       <button onClick={() => setOpen(on ? null : k)} aria-expanded={on} title={k} className="flex w-full items-center gap-1 py-1 pl-1 pr-2 text-left hover:bg-panel-3">
                         <ChevronRight size={11} className={`shrink-0 text-faint ${on ? "rotate-90" : ""}`} />
                         <span className={`min-w-0 ${on ? "break-all" : "truncate"} ${op === "removed" ? "text-muted line-through" : "text-accent-2"}`}>
                           <WithNames text={k} names={names} />
                         </span>
+                        {used.has(k) && !op && <span className="ml-auto shrink-0 rounded-sm bg-accent-2/15 px-1 font-sans text-[10px] text-accent-2" title="The last packet was forwarded with this entry">used</span>}
                         {op && <span className={`ml-auto shrink-0 font-sans text-[10px] ${OP[op].split(" ")[1]}`}>{op}</span>}
                       </button>
                     </td>
@@ -203,6 +255,7 @@ function Tables({ device }: { device: Device }) {
                   {on && (
                     <tr className="border-b border-edge/50 bg-panel-2">
                       <td colSpan={2} className="px-5 py-1.5">
+                        {TABLE_HELP[tableOf(k)] && <p className="mb-1 font-sans text-muted">{TABLE_HELP[tableOf(k)]}.</p>}
                         <dl>
                           {entries.map(([f, x]) => (
                             <div key={f} className="flex gap-3">

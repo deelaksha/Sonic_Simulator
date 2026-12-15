@@ -339,7 +339,7 @@ await test("a command in the terminal reaches canvas, databases and configuratio
   await until(p, () => [...document.querySelectorAll(".react-flow__edgelabel-renderer *")].some((e) => e.textContent === "VLAN 20"));
   await until(p, () => /VLAN_MEMBER\|Vlan20\|Ethernet1\s*added/.test(document.querySelector("[data-testid=db-explorer]").innerText)); // marked as new
   await shot(p, "database");
-  await p.select("select[aria-label=Database]", "Switching chip");
+  await p.select("select[aria-label='Other databases']", "Switching chip");
   await until(p, () => /VLAN\|20/.test(document.querySelector("[data-testid=db-explorer]").innerText));
   await button(p, "What a change did");
   await until(p, () => document.querySelector("[data-testid=dock]").innerText.includes("VLAN_MEMBER"));

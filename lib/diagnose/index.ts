@@ -457,7 +457,7 @@ export function diagnose(lab: LabInput): Report {
       }),
     ),
     state: Object.fromEntries(
-      devices.filter((d) => !isHost(d.type)).map((d) => [d.name, isSwitch(d.type) ? showAll(net, d, ["show interface status", "show Vlan", "show ip route", "show mac address-table", "show ip arp"], true) : showAll(net, d, ["ip neigh"], false)]),
+      devices.filter((d) => !isHost(d.type)).map((d) => [d.name, isSwitch(d.type) ? showAll(net, d, ["show interface status", "show ip interfaces", "show Vlan", "show ip route", "show mac address-table", "show ip arp"], true) : showAll(net, d, ["ip neigh"], false)]),
     ),
     recentCommands: commands.map((c) => ({ ...c, output: c.output.length > 12 ? [...c.output.slice(0, 12), `… ${c.output.length - 12} more lines`] : c.output })),
   };

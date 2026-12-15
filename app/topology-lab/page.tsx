@@ -16,6 +16,7 @@ import { TopologyCanvas } from "@/components/topology/TopologyCanvas";
 import { Inspector, useHasSelection } from "@/components/inspector/Inspector";
 import { TerminalTabs } from "@/components/terminal/TerminalTabs";
 import { PacketTimeline } from "@/components/timeline/PacketTimeline";
+import { HopCard } from "@/components/timeline/HopCard";
 import { PacketClock, PacketToolbar, usePacketPlayer } from "@/components/switch3d/packetPlayer";
 import { AskHost, Boundary, IconButton, MenuItem, Resizer, TabBar, useEscape, useMinWidth, useStored } from "@/components/ui/kit";
 
@@ -312,6 +313,12 @@ export default function LabPage() {
                 <button onClick={() => showInspector(true)} title="Show the inspector" aria-label="Show the inspector" className="absolute right-0 top-1/2 z-40 -translate-y-1/2 rounded-l-md border border-r-0 border-edge bg-panel px-1 py-3 text-muted shadow hover:text-fg">
                   <PanelRightOpen size={15} />
                 </button>
+              )}
+              {/* bottom right: the corner the devices use least, and the canvas fits them away from it */}
+              {!deviceViewOpen && player.hops.length > 0 && (
+                <div className="absolute bottom-14 left-3 right-3 z-30 flex justify-end sm:bottom-3 sm:left-auto">
+                  <HopCard p={player} />
+                </div>
               )}
               <PacketClock />
             </section>
