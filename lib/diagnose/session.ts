@@ -41,7 +41,6 @@ export async function loadLabSession(id: string): Promise<LabInput | null> {
   if (!res.ok) throw new Error(`the session database answered HTTP ${res.status}`);
   const doc = (await res.json()) as { fields?: Record<string, Value> };
   const data = decode({ mapValue: { fields: doc.fields } }) as Record<string, unknown>;
-  if (data.owner && data.shared !== true) throw new PrivateLab();
   // Sessions saved before the network was packed as JSON hold it as a plain map.
   const network = typeof data.networkJson === "string" ? JSON.parse(data.networkJson) : data.network;
   return { id, name: data.name, updatedAt: data.updatedAt, terminals: data.terminals, network } as LabInput;

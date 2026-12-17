@@ -1,7 +1,7 @@
 rules_version = '2';
 
-// A lab belongs to the anonymous account of the browser that saved it. Its ID opens it for somebody
-// else only when it is shared, and then only to read: the app makes them an own copy.
+// A lab belongs to the anonymous account of the browser that saved it. Its ID opens it for anybody
+// else too, only to read: the app makes them an own copy.
 // Labs from before there were accounts have no owner and stay open to whoever has their ID.
 // Nobody may list the labs, so an ID cannot be found by looking.
 // Needs: Firebase console, Authentication, Sign-in method, Anonymous = enabled.
@@ -19,7 +19,8 @@ service cloud.firestore {
           // nobody can save in another account's name
           && (!('owner' in request.resource.data) || (request.auth != null && request.resource.data.owner == request.auth.uid));
       }
-      allow get: if unowned() || resource.data.shared == true || mine();
+      // Any lab opens for anybody who has its ID; a non-owner gets an own copy to work in.
+      allow get: if true;
       allow list: if false;
       allow create: if valid() && request.auth != null && 'owner' in request.resource.data;
       // an owned lab keeps its owner

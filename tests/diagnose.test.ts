@@ -175,14 +175,12 @@ describe("/api/diagnose", () => {
     expect((await get("session_1_abc")).status).toBe(502);
   });
 
-  it("GET does not report on a private lab, also when the old rules still hand it out", async () => {
+  it("GET reports on any lab by ID, also one its owner never shared", async () => {
     vi.stubGlobal("fetch", async () => new Response("", { status: 403 }));
     expect((await get("session_1_abc")).status).toBe(403);
     const doc = { fields: { owner: { stringValue: "somebody" }, shared: { booleanValue: false }, networkJson: { stringValue: JSON.stringify(lan2().state) } } };
     vi.stubGlobal("fetch", async () => Response.json(doc));
-    const r = await get("session_1_abc");
-    expect(r.status).toBe(403);
-    expect(await r.text()).not.toContain("somebody");
+    expect((await get("session_1_abc")).status).toBe(200);
   });
 
   it("POST accepts the lab's Export file and rejects anything else", async () => {

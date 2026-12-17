@@ -337,7 +337,6 @@ export async function loadSession(sessionId: string): Promise<CloudSessionData> 
     return { ...local, storage: "browser", access: "private" };
   }
   if (owner && owner !== me) {
-    if (data.access === "private") throw new LoadError("private", "This lab is private. Its owner can share it with the Share button in the top bar");
     return { ...data, id: newSessionId(), access: "private", storage: "browser", copied: true };
   }
   if (local && local.updatedAt > data.updatedAt) return { ...local, access: data.access, storage: "cloud", storageNote: "The last changes are in this browser only. Press Save to put them in the cloud" };
